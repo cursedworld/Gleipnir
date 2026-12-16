@@ -12,14 +12,12 @@ export interface DirEntry {
 }
 
 export interface FileStat {
-  exists: boolLike;
-  is_dir: boolLike;
-  is_file: boolLike;
+  exists: boolean;
+  is_dir: boolean;
+  is_file: boolean;
   size: number;
   modified_ms: number;
 }
-
-type boolLike = boolean;
 
 export interface SearchMatch {
   path: string;

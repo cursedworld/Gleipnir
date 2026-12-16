@@ -1,0 +1,288 @@
+import {
+  isPathInsideWorkspace,
+  resolveWorkspacePath,
+  type AgentTool,
+} from "./types";
+
+function findAllOccurrences(haystack: string, needle: string): number[] {
+  const positions: number[] = [];
+  if (!needle) return positions;
+  let idx = haystack.indexOf(needle);
+  while (idx !== -1) {
+    positions.push(idx);
+    idx = haystack.indexOf(needle, idx + 1);
+  }
+  return positions;
+}
+
+export interface SingleEdit {
+  Target: string;
+  Replacement: string;
+}
+
+export function applyAtomicEdits(original: string, edits: SingleEdit[]): { ok: true; content: string; count: number } | { ok: false; error: string } {
+  if (edits.length === 0) {
+    return { ok: false, error: "No edits provided." };
+  }
+
+  // Normalize CRLF -> LF internally if needed while preserving file line endings
+  const useCrlf = original.includes("\r\n");
+  const normOrig = useCrlf ? original.replace(/\r\n/g, "\n") : original;
+
+  const located: Array<{ start: number; end: number; replacement: string; index: number }> = [];
+  const errors: string[] = [];
+
+  for (let i = 0; i < edits.length; i++) {
+    const edit = edits[i];
+    if (typeof edit.Target !== "string" || edit.Target.length === 0) {
+      errors.push(`Edit #${i + 1}: Target must be a non-empty string.`);
+      continue;
+    }
+    if (typeof edit.Replacement !== "string") {
+      errors.push(`Edit #${i + 1}: Replacement must be a string.`);
+      continue;
+    }
+
+    const normTarget = useCrlf ? edit.Target.replace(/\r\n/g, "\n") : edit.Target;
+    const normReplacement = useCrlf ? edit.Replacement.replace(/\r\n/g, "\n") : edit.Replacement;
+
+    const positions = findAllOccurrences(normOrig, normTarget);
+    if (positions.length === 0) {
+      errors.push(`Edit #${i + 1}: Target not found in file.`);
+    } else if (positions.length > 1) {
+      errors.push(
+        `Edit #${i + 1}: Target matched ${positions.length} times; provide more surrounding context so it matches uniquely.`,
+      );
+    } else {
+      located.push({
+        start: positions[0],
+        end: positions[0] + normTarget.length,
+        replacement: normReplacement,
+        index: i,
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, error: `No edits were applied:\n${errors.join("\n")}` };
+  }
+
+  // Check for overlapping spans
+  const sortedAsc = [...located].sort((a, b) => a.start - b.start);
+  for (let i = 1; i < sortedAsc.length; i++) {
+    if (sortedAsc[i].start < sortedAsc[i - 1].end) {
+      return {
+        ok: false,
+        error: `No edits were applied: Edit #${sortedAsc[i - 1].index + 1} and Edit #${sortedAsc[i].index + 1} overlap.`,
+      };
+    }
+  }
+
+  // Apply from highest offset to lowest so indices stay valid
+  let updated = normOrig;
+  for (let i = sortedAsc.length - 1; i >= 0; i--) {
+    const { start, end, replacement } = sortedAsc[i];
+    updated = updated.slice(0, start) + replacement + updated.slice(end);
+  }
+
+  const finalContent = useCrlf ? updated.replace(/\n/g, "\r\n") : updated;
+  return { ok: true, content: finalContent, count: located.length };
+}
+
+export function createFsTools(): AgentTool[] {
+  const readFileTool: AgentTool = {
+    name: "read_file",
+    description: "Read a UTF-8 text file, optionally specifying 1-based StartLine and EndLine.",
+    readOnly: true,
+    planAllowed: true,
+    parameters: {
+      type: "object",
+      properties: {
+        Path: { type: "string", description: "File path (absolute or relative to workspace)" },
+        StartLine: { type: "integer", description: "1-based start line (optional)" },
+        EndLine: { type: "integer", description: "1-based end line inclusive (optional)" },
+      },
+      required: ["Path"],
+    },
+    async execute(args, ctx) {
+      const fullPath = resolveWorkspacePath(ctx.workspacePath, String(args.Path ?? ""));
+      const start = typeof args.StartLine === "number" ? args.StartLine : undefined;
+      const end = typeof args.EndLine === "number" ? args.EndLine : undefined;
+      const res = await ctx.bridge.fsReadText(fullPath, start, end);
+      const effectiveStart = start ?? 1;
+      const lines = res.content ? res.content.split("\n") : [];
+      const numbered = lines.map((l, i) => `${effectiveStart + i}: ${l}`).join("\n");
+      return `File: ${fullPath} (total lines: ${res.total_lines})\n${numbered}`;
+    },
+  };
+
+  const writeFileTool: AgentTool = {
+    name: "write_file",
+    description: "Create or overwrite/append a text file. Parent directories are created automatically.",
+    readOnly: false,
+    planAllowed: false,
+    parameters: {
+      type: "object",
+      properties: {
+        Path: { type: "string", description: "Target file path" },
+        Content: { type: "string", description: "Text content to write" },
+        Overwrite: { type: "boolean", description: "Overwrite if file already exists" },
+        Append: { type: "boolean", description: "Append to end of file" },
+      },
+      required: ["Path", "Content"],
+    },
+    async execute(args, ctx) {
+      const fullPath = resolveWorkspacePath(ctx.workspacePath, String(args.Path ?? ""));
+      const content = String(args.Content ?? "");
+      const overwrite = Boolean(args.Overwrite ?? false);
+      const append = Boolean(args.Append ?? false);
+
+      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath)) {
+        const decision = await ctx.requestApproval({
+          kind: "write-outside",
+          title: `Write outside workspace`,
+          detail: fullPath,
+        });
+        if (decision === "deny") {
+          return `User denied writing file outside workspace: ${fullPath}`;
+        }
+      }
+
+      await ctx.bridge.fsWriteText(fullPath, content, overwrite, append);
+      return `Wrote ${content.length} chars to ${fullPath}.`;
+    },
+  };
+
+  const editFileTool: AgentTool = {
+    name: "edit_file",
+    description:
+      "Replace exact Target text with Replacement in an existing file, or apply multiple atomic Edits[].",
+    readOnly: false,
+    planAllowed: false,
+    parameters: {
+      type: "object",
+      properties: {
+        Path: { type: "string", description: "File path to edit" },
+        Target: { type: "string", description: "Exact unique text to replace" },
+        Replacement: { type: "string", description: "Replacement text" },
+        Edits: {
+          type: "array",
+          description: "List of atomic {Target, Replacement} edits",
+          items: {
+            type: "object",
+            properties: {
+              Target: { type: "string" },
+              Replacement: { type: "string" },
+            },
+            required: ["Target", "Replacement"],
+          },
+        },
+      },
+      required: ["Path"],
+    },
+    async execute(args, ctx) {
+      const fullPath = resolveWorkspacePath(ctx.workspacePath, String(args.Path ?? ""));
+
+      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath)) {
+        const decision = await ctx.requestApproval({
+          kind: "write-outside",
+          title: `Edit outside workspace`,
+          detail: fullPath,
+        });
+        if (decision === "deny") {
+          return `User denied editing file outside workspace: ${fullPath}`;
+        }
+      }
+
+      const { content: original } = await ctx.bridge.fsReadText(fullPath);
+      const edits: SingleEdit[] = Array.isArray(args.Edits)
+        ? (args.Edits as SingleEdit[])
+        : [
+            {
+              Target: String(args.Target ?? ""),
+              Replacement: String(args.Replacement ?? ""),
+            },
+          ];
+
+      const applied = applyAtomicEdits(original, edits);
+      if (!applied.ok) {
+        return `Error editing ${fullPath}: ${applied.error}`;
+      }
+
+      await ctx.bridge.fsWriteText(fullPath, applied.content, true, false);
+      return `Applied ${applied.count} edit(s) to ${fullPath}.`;
+    },
+  };
+
+  const listDirTool: AgentTool = {
+    name: "list_dir",
+    description: "List files and subdirectories in a directory.",
+    readOnly: true,
+    planAllowed: true,
+    parameters: {
+      type: "object",
+      properties: {
+        Path: { type: "string", description: "Directory path" },
+      },
+      required: ["Path"],
+    },
+    async execute(args, ctx) {
+      const fullPath = resolveWorkspacePath(ctx.workspacePath, String(args.Path ?? "."));
+      const entries = await ctx.bridge.fsListDir(fullPath);
+      if (entries.length === 0) return `${fullPath} is empty.`;
+      return entries
+        .map((e) => (e.is_dir ? `[DIR]  ${e.name}` : `[FILE] ${e.name} (${e.size} B)`))
+        .join("\n");
+    },
+  };
+
+  const findFilesTool: AgentTool = {
+    name: "find_files",
+    description: "Find files matching a glob pattern (e.g. '*.ts', '**/*.py').",
+    readOnly: true,
+    planAllowed: true,
+    parameters: {
+      type: "object",
+      properties: {
+        Root: { type: "string", description: "Root directory to search" },
+        Glob: { type: "string", description: "Glob pattern" },
+      },
+      required: ["Root", "Glob"],
+    },
+    async execute(args, ctx) {
+      const root = resolveWorkspacePath(ctx.workspacePath, String(args.Root ?? "."));
+      const glob = String(args.Glob ?? "*");
+      const files = await ctx.bridge.findFiles(root, glob, 500);
+      if (files.length === 0) return `No files matching '${glob}' under ${root}.`;
+      return files.join("\n");
+    },
+  };
+
+  const searchTextTool: AgentTool = {
+    name: "search_text",
+    description: "Search text or regex across files in a directory (respects .gitignore).",
+    readOnly: true,
+    planAllowed: true,
+    parameters: {
+      type: "object",
+      properties: {
+        Root: { type: "string", description: "Root directory" },
+        Pattern: { type: "string", description: "Text or regex pattern" },
+        IsRegex: { type: "boolean", description: "Treat Pattern as regex (default false)" },
+        Glob: { type: "string", description: "Optional file glob filter (e.g. '*.ts')" },
+      },
+      required: ["Root", "Pattern"],
+    },
+    async execute(args, ctx) {
+      const root = resolveWorkspacePath(ctx.workspacePath, String(args.Root ?? "."));
+      const pattern = String(args.Pattern ?? "");
+      const isRegex = Boolean(args.IsRegex ?? false);
+      const glob = typeof args.Glob === "string" && args.Glob ? args.Glob : undefined;
+      const matches = await ctx.bridge.searchText(root, pattern, isRegex, glob, 200);
+      if (matches.length === 0) return `No matches for '${pattern}' in ${root}.`;
+      return matches.map((m) => `${m.path}:${m.line}: ${m.text}`).join("\n");
+    },
+  };
+
+  return [readFileTool, writeFileTool, editFileTool, listDirTool, findFilesTool, searchTextTool];
+}

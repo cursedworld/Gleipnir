@@ -1,0 +1,113 @@
+import { estimateTokens, type ChatMessage, type LlmClient } from "./llm";
+
+export const OUTPUT_RESERVE_TOKENS = 4096;
+
+export function estimateMessageTokens(msg: ChatMessage): number {
+  let chars = (msg.content ?? "").length + 16;
+  if (msg.tool_calls) {
+    chars += JSON.stringify(msg.tool_calls).length;
+  }
+  if (msg.tool_call_id) {
+    chars += msg.tool_call_id.length;
+  }
+  return estimateTokens("x".repeat(chars));
+}
+
+export function estimateTotalTokens(messages: ChatMessage[]): number {
+  return messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+}
+
+/**
+ * Find a safe index `cut` in `messages` (starting from index 1, after system prompt)
+ * that keeps roughly `keepTail` messages while NEVER separating an assistant tool_calls
+ * message from its following role:"tool" responses.
+ */
+export function findSafeCompactionSplit(messages: ChatMessage[], keepTail = 8): number {
+  if (messages.length <= keepTail + 2) return -1;
+  let cut = Math.max(1, messages.length - keepTail);
+
+  // Move cut backwards while messages[cut] is a tool response
+  while (cut > 1 && messages[cut].role === "tool") {
+    cut--;
+  }
+  // If we landed right after an assistant message that requested tool calls, include that assistant too
+  if (cut > 1 && messages[cut - 1].role === "assistant" && (messages[cut - 1].tool_calls?.length ?? 0) > 0) {
+    cut--;
+  }
+
+  // Need at least 2 messages to summarize
+  if (cut <= 2) return -1;
+  return cut;
+}
+
+export interface CompactionOptions {
+  maxContext: number;
+  baseUrl: string;
+  model: string;
+  llm: LlmClient;
+  signal?: AbortSignal;
+  keepTail?: number;
+}
+
+export async function compactMessagesIfNeeded(
+  messages: ChatMessage[],
+  opts: CompactionOptions,
+): Promise<{ messages: ChatMessage[]; compacted: boolean; estimatedTokens: number }> {
+  const threshold = Math.floor(opts.maxContext * 0.75);
+  const currentTokens = estimateTotalTokens(messages);
+  if (currentTokens <= threshold) {
+    return { messages, compacted: false, estimatedTokens: currentTokens };
+  }
+
+  const cut = findSafeCompactionSplit(messages, opts.keepTail ?? 8);
+  if (cut === -1) {
+    return { messages, compacted: false, estimatedTokens: currentTokens };
+  }
+
+  const systemMsg = messages[0];
+  const toSummarize = messages.slice(1, cut);
+  const tail = messages.slice(cut);
+
+  const transcript = toSummarize
+    .map((m) => {
+      const tc = m.tool_calls?.length
+        ? ` [tools: ${m.tool_calls.map((t) => `${t.function.name}(${t.function.arguments.slice(0, 120)})`).join(", ")}]`
+        : "";
+      const body = (m.content ?? "").slice(0, 1500);
+      return `${m.role.toUpperCase()}${tc}: ${body}`;
+    })
+    .join("\n\n");
+
+  const summaryPrompt: ChatMessage[] = [
+    {
+      role: "system",
+      content:
+        "You compress an ongoing coding-agent conversation. Summarize progress, key decisions, files read/modified, command outcomes, and open TODOs concisely in bullet points.",
+    },
+    {
+      role: "user",
+      content: `Summarize the following earlier conversation turns:\n\n${transcript}`,
+    },
+  ];
+
+  const summaryRes = await opts.llm.chatCompletion({
+    baseUrl: opts.baseUrl,
+    model: opts.model,
+    messages: summaryPrompt,
+    temperature: 0.2,
+    maxTokens: 1024,
+    signal: opts.signal,
+  });
+
+  const summaryMessage: ChatMessage = {
+    role: "user",
+    content: `[Conversation summary]\n${summaryRes.content.trim()}`,
+  };
+
+  const nextMessages = [systemMsg, summaryMessage, ...tail];
+  return {
+    messages: nextMessages,
+    compacted: true,
+    estimatedTokens: estimateTotalTokens(nextMessages),
+  };
+}

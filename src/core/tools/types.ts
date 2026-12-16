@@ -1,0 +1,97 @@
+import type { HostBridge } from "../bridge";
+import type { ToolDefinition } from "../llm";
+import type { AgentMode } from "../systemPrompt";
+
+export type ApprovalDecision = "allow" | "deny" | "allow-always";
+
+export interface ApprovalRequest {
+  id: string;
+  kind: "command" | "write-outside";
+  title: string;
+  detail: string;
+}
+
+export interface QuestionItem {
+  question: string;
+  options: string[];
+  is_multi_select?: boolean;
+}
+
+export interface StepItem {
+  title: string;
+  status: "pending" | "in_progress" | "done" | "skipped" | "failed";
+}
+
+export interface ArtifactInfo {
+  name: string;
+  path: string;
+  content: string;
+}
+
+export interface ToolContext {
+  bridge: HostBridge;
+  workspacePath: string;
+  artifactsDir: string;
+  conversationId: string;
+  mode: AgentMode;
+  signal?: AbortSignal;
+  requestApproval: (req: Omit<ApprovalRequest, "id">) => Promise<ApprovalDecision>;
+  askQuestion: (questions: QuestionItem[]) => Promise<string>;
+  onSteps: (steps: StepItem[]) => void;
+  onArtifact: (artifact: ArtifactInfo) => void;
+  onPlan: (planMarkdown: string, artifactPath: string) => void;
+  signalStopAfterTool: () => void;
+}
+
+export interface AgentTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  readOnly: boolean;
+  planAllowed: boolean;
+  execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<string>;
+}
+
+export function toToolDefinition(tool: AgentTool): ToolDefinition {
+  return {
+    type: "function",
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    },
+  };
+}
+
+export function resolveWorkspacePath(workspacePath: string, inputPath: string): string {
+  const trimmed = inputPath.trim();
+  if (!trimmed) return workspacePath;
+  // Windows absolute (C:\..., C:/..., \\server\...) or POSIX absolute (/...)
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("/")) {
+    return trimmed;
+  }
+  const sep = workspacePath.includes("\\") ? "\\" : "/";
+  const base = workspacePath.replace(/[\\/]+$/, "");
+  const rel = trimmed.replace(/^[\\/]+/, "").replace(/[\\/]+/g, sep);
+  return `${base}${sep}${rel}`;
+}
+
+function normalizeForCompare(p: string): string {
+  const parts = p.replace(/\\/g, "/").split("/");
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length > 1) stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return stack.join("/").toLowerCase();
+}
+
+export function isPathInsideWorkspace(workspacePath: string, targetPath: string): boolean {
+  const normWs = normalizeForCompare(workspacePath);
+  const normTarget = normalizeForCompare(resolveWorkspacePath(workspacePath, targetPath));
+  return normTarget === normWs || normTarget.startsWith(`${normWs}/`);
+}
