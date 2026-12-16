@@ -7,6 +7,7 @@ export const ModelTab: React.FC = () => {
   const modelStatus = useAppStore((s) => s.modelStatus);
   const lastTps = useAppStore((s) => s.lastTps);
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
+  const ecoMode = useAppStore((s) => s.settings.model.ecoMode);
   const baseUrl = useAppStore((s) => s.settings.model.baseUrl);
   const startModel = useAppStore((s) => s.startModel);
   const stopModel = useAppStore((s) => s.stopModel);
@@ -55,7 +56,9 @@ export const ModelTab: React.FC = () => {
         </div>
         <div className="info-row">
           <span className="muted">{t("model.contextLimit")}</span>
-          <span className="mono">{maxContext.toLocaleString()}</span>
+          <span className="mono">
+            {maxContext.toLocaleString()} · {ecoMode ? t("model.profileEco") : t("model.profileFull")}
+          </span>
         </div>
         {modelStatus.error && <div className="notice-bar notice-error">{modelStatus.error}</div>}
         <div className="btn-row">

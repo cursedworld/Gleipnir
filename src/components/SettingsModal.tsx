@@ -166,6 +166,24 @@ export const SettingsModal: React.FC = () => {
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  checked={draft.model.ecoMode}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      model: {
+                        ...draft.model,
+                        ecoMode: e.target.checked,
+                        maxContext: e.target.checked ? 32768 : 65536,
+                      },
+                    })
+                  }
+                />
+                <span>{t("settings.ecoMode")}</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
                   checked={draft.model.autoStart}
                   onChange={(e) =>
                     setDraft({ ...draft, model: { ...draft.model, autoStart: e.target.checked } })

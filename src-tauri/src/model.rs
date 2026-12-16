@@ -11,6 +11,8 @@ use crate::shell::kill_process_tree;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(windows)]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
 
 #[derive(Default)]
 struct ModelProcessState {
@@ -21,6 +23,19 @@ struct ModelProcessState {
 #[derive(Default)]
 pub struct ModelManager {
     inner: Arc<Mutex<ModelProcessState>>,
+}
+
+impl ModelManager {
+    pub fn stop_sync(&self) {
+        let pid = self
+            .inner
+            .try_lock()
+            .ok()
+            .and_then(|mut guard| guard.pid.take());
+        if let Some(pid) = pid {
+            kill_process_tree(pid);
+        }
+    }
 }
 
 fn resolve_log_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -130,7 +145,7 @@ pub async fn model_start(
         .stderr(Stdio::from(log_file));
 
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
 
     let mut child = cmd
         .spawn()

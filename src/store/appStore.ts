@@ -147,6 +147,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       baseUrl: settings.model.baseUrl,
       scriptPath: settings.model.scriptPath,
       scriptArgs: settings.model.scriptArgs,
+      ecoMode: settings.model.ecoMode,
     });
 
     modelManager.subscribe((status) => {
@@ -674,6 +675,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       baseUrl: s.baseUrl,
       scriptPath: s.scriptPath,
       scriptArgs: s.scriptArgs,
+      ecoMode: s.ecoMode,
     });
     await modelManager.start();
   },
@@ -732,6 +734,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       baseUrl: next.model.baseUrl,
       scriptPath: next.model.scriptPath,
       scriptArgs: next.model.scriptArgs,
+      ecoMode: next.model.ecoMode,
     });
     set({ settings: next });
   },

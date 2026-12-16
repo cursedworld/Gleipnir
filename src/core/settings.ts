@@ -10,6 +10,7 @@ export interface AppSettings {
     scriptPath: string;
     scriptArgs: string[];
     autoStart: boolean;
+    ecoMode: boolean;
     maxContext: number;
     temperature: number;
     maxSteps: number;
@@ -36,8 +37,9 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
       baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
       scriptPath: DEFAULT_MODEL_CONFIG.scriptPath,
       scriptArgs: [...DEFAULT_MODEL_CONFIG.scriptArgs],
-      autoStart: true,
-      maxContext: 65536,
+      autoStart: false,
+      ecoMode: true,
+      maxContext: 32768,
       temperature: 0.6,
       maxSteps: 60,
     },

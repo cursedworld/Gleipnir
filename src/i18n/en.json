@@ -67,6 +67,8 @@
     "modelId": "Model",
     "speed": "Speed",
     "contextLimit": "Context",
+    "profileEco": "Eco",
+    "profileFull": "Full (64K)",
     "logs": "Server log (tail)",
     "noLogs": "Log is empty"
   },
@@ -83,6 +85,7 @@
     "scriptPath": "Launch script",
     "scriptArgs": "Launch arguments (space-separated)",
     "autoStart": "Auto-start model on app launch",
+    "ecoMode": "Eco mode (32K context, 2.5 GB VRAM reserve, below-normal CPU priority)",
     "maxContext": "Max context (tokens)",
     "temperature": "Temperature",
     "maxSteps": "Max agent steps",

@@ -22,6 +22,7 @@ interface CliArgs {
   mode: AgentMode;
   prompt: string;
   listSkills: boolean;
+  startModel: boolean;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -29,6 +30,7 @@ function parseCliArgs(argv: string[]): CliArgs {
   let yes = false;
   let mode: AgentMode = "execute";
   let listSkills = false;
+  let startModel = false;
   const positional: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -41,6 +43,8 @@ function parseCliArgs(argv: string[]): CliArgs {
       mode = "plan";
     } else if (a === "--list-skills") {
       listSkills = true;
+    } else if (a === "--start-model") {
+      startModel = true;
     } else {
       positional.push(a);
     }
@@ -52,14 +56,20 @@ function parseCliArgs(argv: string[]): CliArgs {
     mode,
     prompt: positional.join(" ").trim(),
     listSkills,
+    startModel,
   };
 }
 
-async function ensureModelReady(bridge: NodeBridge): Promise<string> {
+async function ensureModelReady(bridge: NodeBridge, allowStart: boolean): Promise<string> {
   const manager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
   let status = await manager.checkNow();
   if (status.state !== "ready") {
-    console.error("Model not running, starting Strata...");
+    if (!allowStart) {
+      throw new Error(
+        `Model server is not running at ${DEFAULT_MODEL_CONFIG.baseUrl}. Start it from Gleipnir or pass --start-model.`,
+      );
+    }
+    console.error("Model not running, starting Strata (Eco mode)...");
     await manager.start();
     const deadline = Date.now() + 300_000;
     while (Date.now() < deadline) {
@@ -114,7 +124,7 @@ async function main() {
   const conversationId = crypto.randomUUID().slice(0, 8);
   const artifactsDir = path.join(appDataDir, "brain", conversationId);
 
-  const modelId = await ensureModelReady(bridge);
+  const modelId = await ensureModelReady(bridge, args.startModel);
   const llm = new LlmClient(bridge);
 
   const extraTools = [createSkillSearchTool(() => skills)];
