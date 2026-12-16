@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import { AsyncMutex, LlmClient, createSseAccumulator, processSseDataLine } from "../llm";
+import type { HostBridge } from "../bridge";
+
+function sseResponse(lines: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const l of lines) {
+        controller.enqueue(encoder.encode(`${l}\n`));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+function makeFakeBridge(fetchImpl: (input: string, init?: RequestInit) => Promise<Response>): HostBridge {
+  return {
+    fetch: fetchImpl,
+  } as unknown as HostBridge;
+}
+
+describe("LlmClient SSE parsing", () => {
+  it("accumulates streamed text, reasoning, and structured tool_calls", async () => {
+    const chunks: string[] = [];
+    const bridge = makeFakeBridge(async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"reasoning_content":"think "}}]}',
+        'data: {"choices":[{"delta":{"content":"Hello "}}]}',
+        'data: {"choices":[{"delta":{"content":"world"}}]}',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"get_weather","arguments":"{\\"ci"}}]}}]}',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ty\\":\\"Kyiv\\"}"}}]}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20,"completion_tokens":15,"total_tokens":35}}',
+        "data: [DONE]",
+      ]),
+    );
+
+    const client = new LlmClient(bridge);
+    const res = await client.chatCompletion({
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "test",
+      messages: [{ role: "user", content: "hi" }],
+      onTextDelta: (d) => chunks.push(d),
+    });
+
+    expect(chunks.join("")).toBe("Hello world");
+    expect(res.content).toBe("Hello world");
+    expect(res.reasoningContent).toBe("think ");
+    expect(res.metrics.toolCallSource).toBe("structured");
+    expect(res.toolCalls).toEqual([
+      { id: "call_1", name: "get_weather", argumentsRaw: '{"city":"Kyiv"}' },
+    ]);
+    expect(res.usage).toEqual({
+      promptTokens: 20,
+      completionTokens: 15,
+      totalTokens: 35,
+      estimated: false,
+    });
+  });
+
+  it("falls back to parsing <tool_call> tags from content when structured tool_calls are empty", async () => {
+    const bridge = makeFakeBridge(async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"<tool_call><function=get_weather><parameter=city>Kyiv</parameter></function></tool_call>"}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+        "data: [DONE]",
+      ]),
+    );
+
+    const client = new LlmClient(bridge);
+    const res = await client.chatCompletion({
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "test",
+      messages: [{ role: "user", content: "weather?" }],
+    });
+
+    expect(res.metrics.toolCallSource).toBe("fallback");
+    expect(res.content).toBe("");
+    expect(res.toolCalls).toHaveLength(1);
+    expect(res.toolCalls[0].name).toBe("get_weather");
+    expect(JSON.parse(res.toolCalls[0].argumentsRaw)).toEqual({ city: "Kyiv" });
+    expect(res.usage.estimated).toBe(true);
+  });
+
+  it("serializes concurrent calls through AsyncMutex", async () => {
+    const mutex = new AsyncMutex();
+    const order: string[] = [];
+
+    const p1 = mutex.runExclusive(async () => {
+      order.push("start-1");
+      await new Promise((r) => setTimeout(r, 30));
+      order.push("end-1");
+    });
+    const p2 = mutex.runExclusive(async () => {
+      order.push("start-2");
+      order.push("end-2");
+    });
+
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["start-1", "end-1", "start-2", "end-2"]);
+  });
+
+  it("stops on [DONE] line in processSseDataLine", () => {
+    const acc = createSseAccumulator();
+    processSseDataLine(acc, "data: [DONE]", 100);
+    expect(acc.done).toBe(true);
+  });
+});

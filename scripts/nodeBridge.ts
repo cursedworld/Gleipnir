@@ -1,0 +1,471 @@
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
+import type {
+  DirEntry,
+  FileStat,
+  HostBridge,
+  McpExitEvent,
+  McpMessageEvent,
+  ReadTextResult,
+  SearchMatch,
+  ShellExitEvent,
+  ShellOutputEvent,
+  ShellTaskStatus,
+  UnlistenFn,
+} from "../src/core/bridge";
+
+const RING_LIMIT = 64 * 1024;
+
+function isBinaryBuffer(buf: Buffer): boolean {
+  const len = Math.min(buf.length, 8192);
+  for (let i = 0; i < len; i++) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+
+function globToRegex(glob: string): RegExp {
+  const escaped = glob
+    .replace(/\\/g, "/")
+    .replace(/[.+^${}()|[\]]/g, "\\$&")
+    .replace(/\*\*/g, "__DOUBLE_STAR__")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, "[^/]")
+    .replace(/__DOUBLE_STAR__/g, ".*");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+function killTree(pid: number): void {
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
+  } else {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // ignore
+    }
+  }
+}
+
+interface NodeShellTask {
+  command: string;
+  cwd: string;
+  proc: ChildProcess;
+  running: boolean;
+  exitCode: number | null;
+  output: string;
+}
+
+export class NodeBridge implements HostBridge {
+  private readonly dataDir: string;
+  private shellTasks = new Map<string, NodeShellTask>();
+  private shellOutputListeners = new Set<(ev: ShellOutputEvent) => void>();
+  private shellExitListeners = new Set<(ev: ShellExitEvent) => void>();
+  private mcpProcs = new Map<string, ChildProcess>();
+  private mcpMsgListeners = new Set<(ev: McpMessageEvent) => void>();
+  private mcpExitListeners = new Set<(ev: McpExitEvent) => void>();
+  private modelPid: number | null = null;
+
+  constructor(dataDir?: string) {
+    this.dataDir = dataDir ?? path.join(os.homedir(), "AppData", "Roaming", "com.denis.gleipnir");
+  }
+
+  async getAppDataDir(): Promise<string> {
+    await fsp.mkdir(this.dataDir, { recursive: true });
+    return this.dataDir;
+  }
+
+  async fsReadText(filePath: string, startLine?: number, endLine?: number): Promise<ReadTextResult> {
+    const buf = await fsp.readFile(filePath);
+    if (isBinaryBuffer(buf)) {
+      throw new Error(`Cannot read '${filePath}': file appears to be binary (contains NUL byte)`);
+    }
+    let text = buf.toString("utf8");
+    if (text.startsWith("\uFEFF")) text = text.slice(1);
+    if (text.length === 0) {
+      return { content: "", total_lines: 0 };
+    }
+    const lines = text.split(/\r?\n/);
+    if (lines.length > 0 && lines[lines.length - 1] === "" && text.endsWith("\n")) {
+      lines.pop();
+    }
+    const total_lines = lines.length;
+    const start = Math.max(1, startLine ?? 1);
+    const end = Math.min(total_lines, endLine ?? total_lines);
+    if (start > end || total_lines === 0) {
+      return { content: "", total_lines };
+    }
+    return {
+      content: lines.slice(start - 1, end).join("\n"),
+      total_lines,
+    };
+  }
+
+  async fsWriteText(
+    filePath: string,
+    content: string,
+    overwrite = false,
+    append = false,
+  ): Promise<void> {
+    if (overwrite && append) {
+      throw new Error("Cannot set both overwrite and append");
+    }
+    const exists = fs.existsSync(filePath);
+    if (exists && !overwrite && !append) {
+      throw new Error(`File '${filePath}' already exists and neither overwrite nor append is true`);
+    }
+    await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    if (append) {
+      await fsp.appendFile(filePath, content, "utf8");
+    } else {
+      await fsp.writeFile(filePath, content, "utf8");
+    }
+  }
+
+  async fsListDir(dirPath: string): Promise<DirEntry[]> {
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    const out: DirEntry[] = [];
+    for (const ent of entries) {
+      const full = path.join(dirPath, ent.name);
+      let size = 0;
+      let modified_ms = 0;
+      let is_dir = ent.isDirectory();
+      try {
+        const st = await fsp.stat(full);
+        size = st.size;
+        modified_ms = Math.floor(st.mtimeMs);
+        is_dir = st.isDirectory();
+      } catch {
+        // ignore broken symlink
+      }
+      out.push({ name: ent.name, path: full, is_dir, size, modified_ms });
+    }
+    out.sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    });
+    return out;
+  }
+
+  async fsStat(targetPath: string): Promise<FileStat> {
+    try {
+      const st = await fsp.stat(targetPath);
+      return {
+        exists: true,
+        is_dir: st.isDirectory(),
+        is_file: st.isFile(),
+        size: st.size,
+        modified_ms: Math.floor(st.mtimeMs),
+      };
+    } catch {
+      return { exists: false, is_dir: false, is_file: false, size: 0, modified_ms: 0 };
+    }
+  }
+
+  async fsRemoveFile(targetPath: string): Promise<void> {
+    await fsp.unlink(targetPath);
+  }
+
+  private async walkFiles(root: string, out: string[], maxFiles = 10000): Promise<void> {
+    if (out.length >= maxFiles) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = await fsp.readdir(root, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (out.length >= maxFiles) break;
+      if (ent.isDirectory()) {
+        if (ent.name === ".git" || ent.name === "node_modules" || ent.name === "target") continue;
+        await this.walkFiles(path.join(root, ent.name), out, maxFiles);
+      } else if (ent.isFile()) {
+        out.push(path.join(root, ent.name));
+      }
+    }
+  }
+
+  async searchText(
+    root: string,
+    pattern: string,
+    isRegex = false,
+    glob?: string,
+    maxResults = 200,
+  ): Promise<SearchMatch[]> {
+    const re = isRegex
+      ? new RegExp(pattern)
+      : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const globRe = glob ? globToRegex(glob) : null;
+    const files: string[] = [];
+    await this.walkFiles(root, files);
+    const matches: SearchMatch[] = [];
+
+    for (const file of files) {
+      if (matches.length >= maxResults) break;
+      if (globRe) {
+        const rel = path.relative(root, file).replace(/\\/g, "/");
+        const base = path.basename(file);
+        if (!globRe.test(rel) && (glob!.includes("/") || !globRe.test(base))) continue;
+      }
+      let buf: Buffer;
+      try {
+        const st = await fsp.stat(file);
+        if (st.size > 5 * 1024 * 1024) continue;
+        buf = await fsp.readFile(file);
+      } catch {
+        continue;
+      }
+      if (isBinaryBuffer(buf)) continue;
+      const lines = buf.toString("utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (re.test(lines[i])) {
+          matches.push({ path: file, line: i + 1, text: lines[i].slice(0, 400) });
+          if (matches.length >= maxResults) break;
+        }
+      }
+    }
+    return matches;
+  }
+
+  async findFiles(root: string, glob: string, maxResults = 500): Promise<string[]> {
+    const globRe = globToRegex(glob);
+    const files: string[] = [];
+    await this.walkFiles(root, files);
+    const out: string[] = [];
+    for (const file of files) {
+      if (out.length >= maxResults) break;
+      const rel = path.relative(root, file).replace(/\\/g, "/");
+      const base = path.basename(file);
+      if (globRe.test(rel) || (!glob.includes("/") && globRe.test(base))) {
+        out.push(file);
+      }
+    }
+    return out;
+  }
+
+  async shellStart(command: string, cwd: string): Promise<string> {
+    const taskId = crypto.randomUUID();
+    const wrapped = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; ${command}`;
+    const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", wrapped], {
+      cwd,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const task: NodeShellTask = {
+      command,
+      cwd,
+      proc,
+      running: true,
+      exitCode: null,
+      output: "",
+    };
+    this.shellTasks.set(taskId, task);
+
+    const append = (stream: "stdout" | "stderr", chunk: Buffer) => {
+      const str = chunk.toString("utf8");
+      task.output += str;
+      if (task.output.length > RING_LIMIT) {
+        task.output = task.output.slice(task.output.length - RING_LIMIT);
+      }
+      for (const cb of this.shellOutputListeners) {
+        cb({ task_id: taskId, stream, chunk: str });
+      }
+    };
+
+    proc.stdout?.on("data", (d: Buffer) => append("stdout", d));
+    proc.stderr?.on("data", (d: Buffer) => append("stderr", d));
+    proc.on("close", (code) => {
+      task.running = false;
+      task.exitCode = code ?? -1;
+      for (const cb of this.shellExitListeners) {
+        cb({ task_id: taskId, code: task.exitCode });
+      }
+    });
+
+    return taskId;
+  }
+
+  async shellWriteStdin(taskId: string, input: string): Promise<void> {
+    const task = this.shellTasks.get(taskId);
+    if (!task) throw new Error(`Unknown task_id: ${taskId}`);
+    if (!task.proc.stdin || task.proc.stdin.destroyed) {
+      throw new Error("Task stdin is closed");
+    }
+    task.proc.stdin.write(input);
+  }
+
+  async shellKill(taskId: string): Promise<void> {
+    const task = this.shellTasks.get(taskId);
+    if (!task) throw new Error(`Unknown task_id: ${taskId}`);
+    if (task.proc.pid) killTree(task.proc.pid);
+  }
+
+  async shellStatus(taskId: string): Promise<ShellTaskStatus> {
+    const task = this.shellTasks.get(taskId);
+    if (!task) throw new Error(`Unknown task_id: ${taskId}`);
+    return {
+      task_id: taskId,
+      command: task.command,
+      cwd: task.cwd,
+      running: task.running,
+      exit_code: task.exitCode,
+      output: task.output,
+    };
+  }
+
+  async shellList(): Promise<ShellTaskStatus[]> {
+    return Array.from(this.shellTasks.entries()).map(([id, task]) => ({
+      task_id: id,
+      command: task.command,
+      cwd: task.cwd,
+      running: task.running,
+      exit_code: task.exitCode,
+      output: task.output,
+    }));
+  }
+
+  async onShellOutput(cb: (ev: ShellOutputEvent) => void): Promise<UnlistenFn> {
+    this.shellOutputListeners.add(cb);
+    return () => this.shellOutputListeners.delete(cb);
+  }
+
+  async onShellExit(cb: (ev: ShellExitEvent) => void): Promise<UnlistenFn> {
+    this.shellExitListeners.add(cb);
+    return () => this.shellExitListeners.delete(cb);
+  }
+
+  async mcpSpawn(
+    id: string,
+    command: string,
+    args: string[],
+    env?: Record<string, string>,
+    cwd?: string,
+  ): Promise<void> {
+    await this.mcpKill(id);
+    const isAbsExe = path.isAbsolute(command) && command.toLowerCase().endsWith(".exe");
+    const proc =
+      process.platform === "win32" && !isAbsExe
+        ? spawn("cmd.exe", ["/d", "/c", command, ...args], {
+            cwd: cwd || undefined,
+            env: { ...process.env, ...(env ?? {}) },
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          })
+        : spawn(command, args, {
+            cwd: cwd || undefined,
+            env: { ...process.env, ...(env ?? {}) },
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+
+    this.mcpProcs.set(id, proc);
+
+    let buf = "";
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        for (const cb of this.mcpMsgListeners) {
+          cb({ id, line });
+        }
+      }
+    });
+    // Drain stderr
+    proc.stderr?.resume();
+    proc.on("close", (code) => {
+      this.mcpProcs.delete(id);
+      for (const cb of this.mcpExitListeners) {
+        cb({ id, code: code ?? -1 });
+      }
+    });
+  }
+
+  async mcpSend(id: string, line: string): Promise<void> {
+    const proc = this.mcpProcs.get(id);
+    if (!proc || !proc.stdin) throw new Error(`MCP server '${id}' is not running`);
+    proc.stdin.write(line.endsWith("\n") ? line : `${line}\n`);
+  }
+
+  async mcpKill(id: string): Promise<void> {
+    const proc = this.mcpProcs.get(id);
+    if (proc) {
+      this.mcpProcs.delete(id);
+      if (proc.pid) killTree(proc.pid);
+    }
+  }
+
+  async onMcpMessage(cb: (ev: McpMessageEvent) => void): Promise<UnlistenFn> {
+    this.mcpMsgListeners.add(cb);
+    return () => this.mcpMsgListeners.delete(cb);
+  }
+
+  async onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn> {
+    this.mcpExitListeners.add(cb);
+    return () => this.mcpExitListeners.delete(cb);
+  }
+
+  async modelStart(scriptPath: string, args: string[]): Promise<number> {
+    if (this.modelPid) return this.modelPid;
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`Model launch script not found: ${scriptPath}`);
+    }
+    const logsDir = path.join(await this.getAppDataDir(), "logs");
+    await fsp.mkdir(logsDir, { recursive: true });
+    const logPath = path.join(logsDir, "model.log");
+    const logFd = fs.openSync(logPath, "w");
+    fs.writeSync(logFd, `=== Starting model: ${scriptPath} ${args.join(" ")} ===\n`);
+
+    const ext = path.extname(scriptPath).toLowerCase();
+    let proc: ChildProcess;
+    if (process.platform === "win32" && (ext === ".cmd" || ext === ".bat")) {
+      const joinedArgs = args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ");
+      const cmdLine = joinedArgs ? `""${scriptPath}" ${joinedArgs}"` : `""${scriptPath}""`;
+      proc = spawn("cmd.exe", ["/d", "/s", "/c", cmdLine], {
+        cwd: path.dirname(scriptPath),
+        windowsVerbatimArguments: true,
+        windowsHide: true,
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+    } else {
+      proc = spawn(scriptPath, args, {
+        cwd: path.dirname(scriptPath),
+        windowsHide: true,
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+    }
+    fs.closeSync(logFd);
+    proc.unref();
+    this.modelPid = proc.pid ?? 0;
+    proc.on("exit", () => {
+      if (this.modelPid === proc.pid) this.modelPid = null;
+    });
+    return this.modelPid;
+  }
+
+  async modelStop(): Promise<boolean> {
+    if (!this.modelPid) return false;
+    const pid = this.modelPid;
+    this.modelPid = null;
+    killTree(pid);
+    return true;
+  }
+
+  async modelLogTail(lines = 100): Promise<string> {
+    const logPath = path.join(await this.getAppDataDir(), "logs", "model.log");
+    if (!fs.existsSync(logPath)) return "";
+    const text = await fsp.readFile(logPath, "utf8");
+    const all = text.split(/\r?\n/);
+    return all.slice(Math.max(0, all.length - lines)).join("\n");
+  }
+
+  fetch(input: string, init?: RequestInit): Promise<Response> {
+    return globalThis.fetch(input, init);
+  }
+}

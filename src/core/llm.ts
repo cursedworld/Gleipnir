@@ -1,0 +1,362 @@
+import type { HostBridge } from "./bridge";
+import { extractFallbackToolCalls, type ParsedToolCall } from "./toolParse";
+
+export type ChatRole = "system" | "user" | "assistant" | "tool";
+
+export interface OpenAIToolCall {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface ChatMessage {
+  role: ChatRole;
+  content: string | null;
+  tool_calls?: OpenAIToolCall[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface ToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface LlmUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimated: boolean;
+}
+
+export interface LlmMetrics {
+  ttftMs: number | null;
+  totalMs: number;
+  decodeTps: number;
+  toolCallSource: "none" | "structured" | "fallback";
+}
+
+export interface LlmResponse {
+  content: string;
+  reasoningContent: string;
+  toolCalls: ParsedToolCall[];
+  usage: LlmUsage;
+  metrics: LlmMetrics;
+  finishReason: string | null;
+}
+
+export interface LlmCallOptions {
+  baseUrl: string;
+  model: string;
+  messages: ChatMessage[];
+  tools?: ToolDefinition[];
+  toolChoice?: "auto" | "none";
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
+  onReasoningDelta?: (delta: string) => void;
+}
+
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(text.length / 3.5);
+}
+
+/**
+ * Simple FIFO async mutex ensuring at most one concurrent LLM call
+ * (required for Strata single-slot `parallel: 1` serving).
+ */
+export class AsyncMutex {
+  private chain: Promise<void> = Promise.resolve();
+
+  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = this.chain;
+    this.chain = prev.then(() => next);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+}
+
+export interface SseAccumulator {
+  content: string;
+  reasoningContent: string;
+  toolCallsByIndex: Map<number, { id: string; name: string; argumentsRaw: string }>;
+  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
+  finishReason: string | null;
+  firstTokenAtMs: number | null;
+  done: boolean;
+}
+
+export function createSseAccumulator(): SseAccumulator {
+  return {
+    content: "",
+    reasoningContent: "",
+    toolCallsByIndex: new Map(),
+    usage: null,
+    finishReason: null,
+    firstTokenAtMs: null,
+    done: false,
+  };
+}
+
+/**
+ * Process a single SSE `data:` payload line into the accumulator.
+ */
+export function processSseDataLine(
+  acc: SseAccumulator,
+  rawLine: string,
+  nowMs: number,
+  callbacks?: {
+    onTextDelta?: (delta: string) => void;
+    onReasoningDelta?: (delta: string) => void;
+  },
+): void {
+  const line = rawLine.trim();
+  if (!line || !line.startsWith("data:")) return;
+  const payload = line.slice(5).trim();
+  if (!payload) return;
+  if (payload === "[DONE]") {
+    acc.done = true;
+    return;
+  }
+
+  let parsed: {
+    choices?: Array<{
+      delta?: {
+        content?: string | null;
+        reasoning_content?: string | null;
+        tool_calls?: Array<{
+          index?: number;
+          id?: string;
+          function?: {
+            name?: string;
+            arguments?: string;
+          };
+        }>;
+      };
+      finish_reason?: string | null;
+    }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  };
+
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return;
+  }
+
+  if (parsed.usage) {
+    acc.usage = parsed.usage;
+  }
+
+  const choice = parsed.choices?.[0];
+  if (!choice) return;
+
+  if (choice.finish_reason) {
+    acc.finishReason = choice.finish_reason;
+  }
+
+  const delta = choice.delta;
+  if (!delta) return;
+
+  if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+    if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
+    acc.reasoningContent += delta.reasoning_content;
+    callbacks?.onReasoningDelta?.(delta.reasoning_content);
+  }
+
+  if (typeof delta.content === "string" && delta.content.length > 0) {
+    if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
+    acc.content += delta.content;
+    callbacks?.onTextDelta?.(delta.content);
+  }
+
+  if (Array.isArray(delta.tool_calls)) {
+    for (const tc of delta.tool_calls) {
+      if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
+      const idx = typeof tc.index === "number" ? tc.index : 0;
+      let existing = acc.toolCallsByIndex.get(idx);
+      if (!existing) {
+        existing = {
+          id: tc.id || `call_${idx + 1}`,
+          name: "",
+          argumentsRaw: "",
+        };
+        acc.toolCallsByIndex.set(idx, existing);
+      }
+      if (tc.id) existing.id = tc.id;
+      if (tc.function?.name) existing.name += tc.function.name;
+      if (tc.function?.arguments) existing.argumentsRaw += tc.function.arguments;
+    }
+  }
+}
+
+export class LlmClient {
+  private readonly bridge: HostBridge;
+  private readonly mutex = new AsyncMutex();
+
+  constructor(bridge: HostBridge) {
+    this.bridge = bridge;
+  }
+
+  async chatCompletion(opts: LlmCallOptions): Promise<LlmResponse> {
+    return this.mutex.runExclusive(() => this.chatCompletionUnlocked(opts));
+  }
+
+  private async chatCompletionUnlocked(opts: LlmCallOptions): Promise<LlmResponse> {
+    const url = `${opts.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const body: Record<string, unknown> = {
+      model: opts.model,
+      messages: opts.messages,
+      stream: true,
+      temperature: opts.temperature ?? 0.6,
+      max_tokens: opts.maxTokens ?? 4096,
+    };
+    if (opts.tools && opts.tools.length > 0) {
+      body.tools = opts.tools;
+      body.tool_choice = opts.toolChoice ?? "auto";
+    }
+
+    const startedAt = Date.now();
+    const res = await this.bridge.fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: opts.signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`LLM HTTP ${res.status}: ${errText.slice(0, 500)}`);
+    }
+
+    const acc = createSseAccumulator();
+    const reader = res.body?.getReader();
+
+    if (reader) {
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            processSseDataLine(acc, line, Date.now(), {
+              onTextDelta: opts.onTextDelta,
+              onReasoningDelta: opts.onReasoningDelta,
+            });
+            if (acc.done) break;
+          }
+          if (acc.done) break;
+        }
+        if (buffer.trim() && !acc.done) {
+          processSseDataLine(acc, buffer, Date.now(), {
+            onTextDelta: opts.onTextDelta,
+            onReasoningDelta: opts.onReasoningDelta,
+          });
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      // Fallback if response body is not a ReadableStream
+      const text = await res.text();
+      for (const line of text.split(/\r?\n/)) {
+        processSseDataLine(acc, line, Date.now(), {
+          onTextDelta: opts.onTextDelta,
+          onReasoningDelta: opts.onReasoningDelta,
+        });
+      }
+    }
+
+    const endedAt = Date.now();
+    const totalMs = Math.max(1, endedAt - startedAt);
+    const ttftMs = acc.firstTokenAtMs !== null ? Math.max(0, acc.firstTokenAtMs - startedAt) : null;
+
+    let toolCalls: ParsedToolCall[] = Array.from(acc.toolCallsByIndex.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, tc]) => ({
+        id: tc.id,
+        name: tc.name.trim(),
+        argumentsRaw: tc.argumentsRaw,
+      }))
+      .filter((tc) => tc.name.length > 0);
+
+    let finalContent = acc.content;
+    let toolCallSource: LlmMetrics["toolCallSource"] =
+      toolCalls.length > 0 ? "structured" : "none";
+
+    if (toolCalls.length === 0 && finalContent.includes("<tool_call>")) {
+      const fallback = extractFallbackToolCalls(finalContent);
+      if (fallback.toolCalls.length > 0) {
+        toolCalls = fallback.toolCalls;
+        finalContent = fallback.content;
+        toolCallSource = "fallback";
+      }
+    }
+
+    const promptChars = opts.messages.reduce(
+      (sum, m) => sum + (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0),
+      0,
+    );
+    const completionChars =
+      acc.content.length +
+      acc.reasoningContent.length +
+      toolCalls.reduce((s, tc) => s + tc.name.length + tc.argumentsRaw.length, 0);
+
+    const hasUsage =
+      acc.usage !== null &&
+      typeof acc.usage.prompt_tokens === "number" &&
+      typeof acc.usage.completion_tokens === "number";
+
+    const promptTokens = hasUsage ? acc.usage!.prompt_tokens! : estimateTokens("x".repeat(promptChars));
+    const completionTokens = hasUsage
+      ? acc.usage!.completion_tokens!
+      : estimateTokens("x".repeat(completionChars));
+    const totalTokens = hasUsage
+      ? acc.usage!.total_tokens ?? promptTokens + completionTokens
+      : promptTokens + completionTokens;
+
+    const decodeMs =
+      acc.firstTokenAtMs !== null ? Math.max(1, endedAt - acc.firstTokenAtMs) : totalMs;
+    const decodeTps = completionTokens > 0 ? Number(((completionTokens * 1000) / decodeMs).toFixed(1)) : 0;
+
+    return {
+      content: finalContent,
+      reasoningContent: acc.reasoningContent,
+      toolCalls,
+      usage: {
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        estimated: !hasUsage,
+      },
+      metrics: {
+        ttftMs,
+        totalMs,
+        decodeTps,
+        toolCallSource,
+      },
+      finishReason: acc.finishReason,
+    };
+  }
+}

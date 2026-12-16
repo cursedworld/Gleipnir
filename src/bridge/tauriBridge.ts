@@ -1,0 +1,146 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import type {
+  DirEntry,
+  FileStat,
+  HostBridge,
+  McpExitEvent,
+  McpMessageEvent,
+  ReadTextResult,
+  SearchMatch,
+  ShellExitEvent,
+  ShellOutputEvent,
+  ShellTaskStatus,
+  UnlistenFn,
+} from "../core/bridge";
+
+export class TauriBridge implements HostBridge {
+  getAppDataDir(): Promise<string> {
+    return invoke<string>("get_app_data_dir");
+  }
+
+  fsReadText(path: string, startLine?: number, endLine?: number): Promise<ReadTextResult> {
+    return invoke<ReadTextResult>("fs_read_text", {
+      path,
+      startLine: startLine ?? null,
+      endLine: endLine ?? null,
+    });
+  }
+
+  fsWriteText(path: string, content: string, overwrite = false, append = false): Promise<void> {
+    return invoke<void>("fs_write_text", { path, content, overwrite, append });
+  }
+
+  fsListDir(path: string): Promise<DirEntry[]> {
+    return invoke<DirEntry[]>("fs_list_dir", { path });
+  }
+
+  fsStat(path: string): Promise<FileStat> {
+    return invoke<FileStat>("fs_stat", { path });
+  }
+
+  fsRemoveFile(path: string): Promise<void> {
+    return invoke<void>("fs_remove_file", { path });
+  }
+
+  searchText(
+    root: string,
+    pattern: string,
+    isRegex = false,
+    glob?: string,
+    maxResults?: number,
+  ): Promise<SearchMatch[]> {
+    return invoke<SearchMatch[]>("search_text", {
+      root,
+      pattern,
+      isRegex,
+      glob: glob ?? null,
+      maxResults: maxResults ?? null,
+    });
+  }
+
+  findFiles(root: string, glob: string, maxResults?: number): Promise<string[]> {
+    return invoke<string[]>("find_files", {
+      root,
+      glob,
+      maxResults: maxResults ?? null,
+    });
+  }
+
+  shellStart(command: string, cwd: string): Promise<string> {
+    return invoke<string>("shell_start", { command, cwd });
+  }
+
+  shellWriteStdin(taskId: string, input: string): Promise<void> {
+    return invoke<void>("shell_write_stdin", { taskId, input });
+  }
+
+  shellKill(taskId: string): Promise<void> {
+    return invoke<void>("shell_kill", { taskId });
+  }
+
+  shellStatus(taskId: string): Promise<ShellTaskStatus> {
+    return invoke<ShellTaskStatus>("shell_status", { taskId });
+  }
+
+  shellList(): Promise<ShellTaskStatus[]> {
+    return invoke<ShellTaskStatus[]>("shell_list");
+  }
+
+  async onShellOutput(cb: (ev: ShellOutputEvent) => void): Promise<UnlistenFn> {
+    return listen<ShellOutputEvent>("shell-output", (e) => cb(e.payload));
+  }
+
+  async onShellExit(cb: (ev: ShellExitEvent) => void): Promise<UnlistenFn> {
+    return listen<ShellExitEvent>("shell-exit", (e) => cb(e.payload));
+  }
+
+  mcpSpawn(
+    id: string,
+    command: string,
+    args: string[],
+    env?: Record<string, string>,
+    cwd?: string,
+  ): Promise<void> {
+    return invoke<void>("mcp_spawn", {
+      id,
+      command,
+      args,
+      env: env ?? null,
+      cwd: cwd ?? null,
+    });
+  }
+
+  mcpSend(id: string, line: string): Promise<void> {
+    return invoke<void>("mcp_send", { id, line });
+  }
+
+  mcpKill(id: string): Promise<void> {
+    return invoke<void>("mcp_kill", { id });
+  }
+
+  async onMcpMessage(cb: (ev: McpMessageEvent) => void): Promise<UnlistenFn> {
+    return listen<McpMessageEvent>("mcp-message", (e) => cb(e.payload));
+  }
+
+  async onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn> {
+    return listen<McpExitEvent>("mcp-exit", (e) => cb(e.payload));
+  }
+
+  modelStart(scriptPath: string, args: string[]): Promise<number> {
+    return invoke<number>("model_start", { scriptPath, args });
+  }
+
+  modelStop(): Promise<boolean> {
+    return invoke<boolean>("model_stop");
+  }
+
+  modelLogTail(lines?: number): Promise<string> {
+    return invoke<string>("model_log_tail", { lines: lines ?? null });
+  }
+
+  fetch(input: string, init?: RequestInit): Promise<Response> {
+    return tauriFetch(input, init);
+  }
+}

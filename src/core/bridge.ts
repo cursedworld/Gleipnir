@@ -1,0 +1,105 @@
+export interface ReadTextResult {
+  content: string;
+  total_lines: number;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified_ms: number;
+}
+
+export interface FileStat {
+  exists: boolLike;
+  is_dir: boolLike;
+  is_file: boolLike;
+  size: number;
+  modified_ms: number;
+}
+
+type boolLike = boolean;
+
+export interface SearchMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+export interface ShellTaskStatus {
+  task_id: string;
+  command: string;
+  cwd: string;
+  running: boolean;
+  exit_code: number | null;
+  output: string;
+}
+
+export interface ShellOutputEvent {
+  task_id: string;
+  stream: "stdout" | "stderr" | string;
+  chunk: string;
+}
+
+export interface ShellExitEvent {
+  task_id: string;
+  code: number;
+}
+
+export interface McpMessageEvent {
+  id: string;
+  line: string;
+}
+
+export interface McpExitEvent {
+  id: string;
+  code: number;
+}
+
+export type UnlistenFn = () => void;
+
+export interface HostBridge {
+  getAppDataDir(): Promise<string>;
+
+  fsReadText(path: string, startLine?: number, endLine?: number): Promise<ReadTextResult>;
+  fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean): Promise<void>;
+  fsListDir(path: string): Promise<DirEntry[]>;
+  fsStat(path: string): Promise<FileStat>;
+  fsRemoveFile(path: string): Promise<void>;
+
+  searchText(
+    root: string,
+    pattern: string,
+    isRegex?: boolean,
+    glob?: string,
+    maxResults?: number,
+  ): Promise<SearchMatch[]>;
+  findFiles(root: string, glob: string, maxResults?: number): Promise<string[]>;
+
+  shellStart(command: string, cwd: string): Promise<string>;
+  shellWriteStdin(taskId: string, input: string): Promise<void>;
+  shellKill(taskId: string): Promise<void>;
+  shellStatus(taskId: string): Promise<ShellTaskStatus>;
+  shellList(): Promise<ShellTaskStatus[]>;
+  onShellOutput(cb: (ev: ShellOutputEvent) => void): Promise<UnlistenFn>;
+  onShellExit(cb: (ev: ShellExitEvent) => void): Promise<UnlistenFn>;
+
+  mcpSpawn(
+    id: string,
+    command: string,
+    args: string[],
+    env?: Record<string, string>,
+    cwd?: string,
+  ): Promise<void>;
+  mcpSend(id: string, line: string): Promise<void>;
+  mcpKill(id: string): Promise<void>;
+  onMcpMessage(cb: (ev: McpMessageEvent) => void): Promise<UnlistenFn>;
+  onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn>;
+
+  modelStart(scriptPath: string, args: string[]): Promise<number>;
+  modelStop(): Promise<boolean>;
+  modelLogTail(lines?: number): Promise<string>;
+
+  fetch(input: string, init?: RequestInit): Promise<Response>;
+}
