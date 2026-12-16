@@ -2,6 +2,7 @@ import type { AgentMode } from "../systemPrompt";
 import { createAgentTools } from "./agentTools";
 import { createFsTools } from "./fsTools";
 import { createShellTools } from "./shellTools";
+import { createSubagentTools } from "./subagentTools";
 import type { AgentTool } from "./types";
 
 export interface ToolRegistryOptions {
@@ -15,6 +16,7 @@ export function buildToolList(opts: ToolRegistryOptions): AgentTool[] {
     ...createFsTools(),
     ...createShellTools(),
     ...createAgentTools(),
+    ...createSubagentTools(),
     ...(opts.extraTools ?? []),
   ];
 

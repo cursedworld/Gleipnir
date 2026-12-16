@@ -1,4 +1,5 @@
 import type { HostBridge } from "../bridge";
+import type { AgentEvent } from "../events";
 import type { ToolDefinition } from "../llm";
 import type { AgentMode } from "../systemPrompt";
 
@@ -41,6 +42,13 @@ export interface ToolContext {
   onArtifact: (artifact: ArtifactInfo) => void;
   onPlan: (planMarkdown: string, artifactPath: string) => void;
   signalStopAfterTool: () => void;
+  emitEvent?: (ev: AgentEvent) => void;
+  runSubagent?: (opts: {
+    typeName: "research" | "self";
+    role: string;
+    prompt: string;
+  }) => Promise<string>;
+  runAggregate?: (instruction: string, resultsText: string) => Promise<string>;
 }
 
 export interface AgentTool {

@@ -188,6 +188,12 @@ async function main() {
             `[METRICS] ${ev.metrics.decodeTps} tok/s | TTFT=${ev.metrics.ttftMs}ms | prompt=${ev.usage.promptTokens} comp=${ev.usage.completionTokens} | ctx~${ev.estimatedContextTokens}`,
           );
           break;
+        case "subagent-start":
+          console.log(`\n[SUBAGENT START] ${ev.role} (${ev.typeName}): ${ev.prompt.slice(0, 120)}`);
+          break;
+        case "subagent-end":
+          console.log(`\n[SUBAGENT END] ${ev.role}: ${ev.output.slice(0, 300)}`);
+          break;
         case "done":
           console.log(`\n[DONE] steps=${ev.stepsUsed} stoppedForPlan=${ev.stoppedForPlan}`);
           break;

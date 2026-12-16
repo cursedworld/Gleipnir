@@ -1,6 +1,7 @@
 import type { HostBridge } from "./bridge";
 import { compactMessagesIfNeeded, estimateTotalTokens, OUTPUT_RESERVE_TOKENS } from "./context";
-import type { ChatMessage, LlmClient, LlmMetrics, LlmUsage, OpenAIToolCall } from "./llm";
+import type { AgentEvent } from "./events";
+import type { ChatMessage, LlmClient, OpenAIToolCall } from "./llm";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { parseToolArguments } from "./toolParse";
 import { buildToolList } from "./tools/registry";
@@ -9,13 +10,51 @@ import {
   type AgentTool,
   type ApprovalDecision,
   type ApprovalRequest,
-  type ArtifactInfo,
   type QuestionItem,
-  type StepItem,
   type ToolContext,
 } from "./tools/types";
 
+export type { AgentEvent } from "./events";
+
 export const TOOL_RESULT_MAX_CHARS = 12_000;
+export const SUBAGENT_RESULT_MAX_CHARS = 8_000;
+
+const RESEARCH_TOOL_NAMES = new Set([
+  "read_file",
+  "list_dir",
+  "find_files",
+  "search_text",
+  "skill_search",
+  "search_web",
+  "read_url",
+]);
+
+const SUBAGENT_EXCLUDED_TOOLS = new Set([
+  "invoke_subagent",
+  "run_workflow",
+  "ask_question",
+  "exit_plan_mode",
+]);
+
+function buildSubagentSystemPrompt(
+  role: string,
+  typeName: "research" | "self",
+  workspacePath: string,
+  artifactsDir: string,
+): string {
+  return [
+    `# Subagent Role: ${role} (${typeName})`,
+    "You are a focused Gleipnir subagent running with fresh context.",
+    typeName === "research"
+      ? "You have read-only inspection tools. Do not attempt to edit files or run shell commands."
+      : "Complete the assigned subtask cleanly and verify your work.",
+    "Return a concise, factual final report directly answering the prompt.",
+    "## Environment",
+    `- Workspace root: \`${workspacePath}\``,
+    `- Artifacts directory: \`${artifactsDir}\``,
+    "- OS: Windows, Shell: PowerShell 5.1 (no `&&`).",
+  ].join("\n");
+}
 
 export function truncateToolResult(text: string, maxChars = TOOL_RESULT_MAX_CHARS): string {
   if (text.length <= maxChars) return text;
@@ -27,25 +66,6 @@ export interface ApprovalState {
   allowAllCommands: boolean;
   allowOutsideWrites: boolean;
 }
-
-export type AgentEvent =
-  | { type: "text-delta"; delta: string }
-  | { type: "reasoning-delta"; delta: string }
-  | { type: "assistant-message"; content: string; reasoning?: string }
-  | { type: "tool-start"; callId: string; name: string; argumentsRaw: string }
-  | { type: "tool-result"; callId: string; name: string; output: string; isError: boolean }
-  | { type: "approval-request"; request: ApprovalRequest }
-  | { type: "steps"; steps: StepItem[] }
-  | { type: "artifact"; artifact: ArtifactInfo }
-  | { type: "plan"; plan: string; path: string }
-  | { type: "question"; questions: QuestionItem[] }
-  | { type: "compacted"; estimatedTokens: number }
-  | { type: "usage"; usage: LlmUsage; metrics: LlmMetrics; estimatedContextTokens: number }
-  | { type: "subagent-start"; id: string; role: string; typeName: string; prompt: string }
-  | { type: "subagent-event"; id: string; event: AgentEvent }
-  | { type: "subagent-end"; id: string; role: string; output: string }
-  | { type: "done"; finalText: string; stepsUsed: number; stoppedForPlan: boolean }
-  | { type: "error"; message: string };
 
 export interface RunAgentOptions {
   bridge: HostBridge;
@@ -62,6 +82,7 @@ export interface RunAgentOptions {
   mcpSection?: string;
   extraTools?: AgentTool[];
   toolFilter?: (tool: AgentTool) => boolean;
+  isSubagent?: boolean;
   maxSteps?: number;
   maxContext?: number;
   temperature?: number;
@@ -90,10 +111,16 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     allowOutsideWrites: false,
   };
 
+  const effectiveFilter = (tool: AgentTool): boolean => {
+    if (opts.isSubagent && SUBAGENT_EXCLUDED_TOOLS.has(tool.name)) return false;
+    if (opts.toolFilter && !opts.toolFilter(tool)) return false;
+    return true;
+  };
+
   const tools = buildToolList({
     mode: opts.mode,
     extraTools: opts.extraTools,
-    filter: opts.toolFilter,
+    filter: effectiveFilter,
   });
   const toolMap = new Map<string, AgentTool>(tools.map((t) => [t.name, t]));
   const toolDefs = tools.map(toToolDefinition);
@@ -116,6 +143,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   }
 
   let approvalSeq = 0;
+  let subagentSeq = 0;
   let stopAfterTool = false;
   let finalText = "";
   let stepsUsed = 0;
@@ -127,6 +155,76 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     conversationId: opts.conversationId,
     mode: opts.mode,
     signal: opts.signal,
+    emitEvent: emit,
+    runSubagent: opts.isSubagent
+      ? undefined
+      : async ({ typeName, role, prompt }) => {
+          const subId = `sub_${Date.now().toString(36)}_${++subagentSeq}`;
+          emit({ type: "subagent-start", id: subId, role, typeName, prompt });
+          const childMode: AgentMode = typeName === "self" ? "execute" : "plan";
+          const childFilter = (tool: AgentTool): boolean => {
+            if (SUBAGENT_EXCLUDED_TOOLS.has(tool.name)) return false;
+            if (typeName === "research") {
+              return RESEARCH_TOOL_NAMES.has(tool.name);
+            }
+            return true;
+          };
+          const childResult = await runAgent({
+            bridge: opts.bridge,
+            llm: opts.llm,
+            baseUrl: opts.baseUrl,
+            model: opts.model,
+            workspacePath: opts.workspacePath,
+            artifactsDir: opts.artifactsDir,
+            conversationId: opts.conversationId,
+            mode: childMode,
+            messages: [{ role: "user", content: prompt }],
+            systemPromptOverride: buildSubagentSystemPrompt(
+              role,
+              typeName,
+              opts.workspacePath,
+              opts.artifactsDir,
+            ),
+            extraTools: opts.extraTools,
+            toolFilter: childFilter,
+            isSubagent: true,
+            maxSteps: Math.min(20, maxSteps),
+            maxContext,
+            temperature: opts.temperature,
+            signal: opts.signal,
+            approvalState,
+            commandPolicy: opts.commandPolicy,
+            outsideWorkspaceWritePolicy: opts.outsideWorkspaceWritePolicy,
+            onApprovalRequest: opts.onApprovalRequest,
+            onQuestion: async () => "Subagents cannot ask the user; make a reasonable assumption.",
+            onEvent: (childEv) => emit({ type: "subagent-event", id: subId, event: childEv }),
+          });
+          const truncated = truncateToolResult(childResult.finalText, SUBAGENT_RESULT_MAX_CHARS);
+          emit({ type: "subagent-end", id: subId, role, output: truncated });
+          return truncated;
+        },
+    runAggregate: opts.isSubagent
+      ? undefined
+      : async (instruction, resultsText) => {
+          const aggRes = await opts.llm.chatCompletion({
+            baseUrl: opts.baseUrl,
+            model: opts.model,
+            messages: [
+              {
+                role: "system",
+                content: "Synthesize the sequential subagent reports concisely according to the instruction.",
+              },
+              {
+                role: "user",
+                content: `Instruction: ${instruction}\n\nSubagent reports:\n\n${resultsText}`,
+              },
+            ],
+            temperature: opts.temperature ?? 0.4,
+            maxTokens: OUTPUT_RESERVE_TOKENS,
+            signal: opts.signal,
+          });
+          return truncateToolResult(aggRes.content, SUBAGENT_RESULT_MAX_CHARS);
+        },
     requestApproval: async (req) => {
       if (req.kind === "command") {
         if (opts.commandPolicy === "auto" || approvalState.allowAllCommands) {
