@@ -14,6 +14,7 @@ import {
   type UiTimelineItem,
 } from "../core/conversations";
 import { LlmClient } from "../core/llm";
+import { createCallMcpTool, McpHub, type McpServerStatus } from "../core/mcp";
 import {
   importAntigravityPluginMcps,
   loadMcpConfig,
@@ -54,6 +55,7 @@ export interface PendingQuestion {
 const bridge: HostBridge = new TauriBridge();
 const llm = new LlmClient(bridge);
 const modelManager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
+const mcpHub = new McpHub(bridge);
 
 let abortController: AbortController | null = null;
 const approvalStatesByChat = new Map<string, ApprovalState>();
@@ -68,6 +70,7 @@ interface AppStoreState {
   settings: AppSettings;
   skills: SkillEntry[];
   mcpConfig: McpConfigFile;
+  mcpStatuses: McpServerStatus[];
   modelStatus: ModelStatusSnapshot;
   lastTps: number;
   lastContextTokens: number;
@@ -123,6 +126,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   settings: initialSettings,
   skills: [],
   mcpConfig: { mcpServers: {} },
+  mcpStatuses: [],
   modelStatus: { state: "stopped", modelId: null, error: null },
   lastTps: 0,
   lastContextTokens: 0,
@@ -156,6 +160,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     modelManager.startPolling(2000);
 
     const mcpConfig = await loadMcpConfig(bridge);
+    mcpHub.subscribe((statuses) => {
+      set({ mcpStatuses: statuses });
+    });
+    void mcpHub.startAll(mcpConfig);
     const conversations = await listConversations(bridge);
     let activeConv: ConversationData;
     if (conversations.length > 0) {
@@ -361,6 +369,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const skills = get().skills;
     const skillsPrompt = formatSkillsForPrompt(skills, 6000);
     const extraTools = [createSkillSearchTool(() => get().skills)];
+    if (mcpHub.hasReadyServers()) {
+      extraTools.push(createCallMcpTool(mcpHub));
+    }
+    const mcpSection = mcpHub.describeForPrompt();
 
     let approvalState = approvalStatesByChat.get(convUpdated.id);
     if (!approvalState) {
@@ -571,6 +583,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         mode: convUpdated.mode,
         messages: nextMessages,
         skillsSection: skillsPrompt.text,
+        mcpSection: mcpSection || undefined,
         extraTools,
         maxSteps: settings.model.maxSteps,
         maxContext: settings.model.maxContext,
@@ -747,6 +760,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   saveMcpConfigObj: async (cfg) => {
     await saveMcpConfig(bridge, cfg);
     set({ mcpConfig: cfg });
+    await mcpHub.startAll(cfg);
   },
 
   importPluginMcps: async () => {

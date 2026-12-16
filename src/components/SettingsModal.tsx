@@ -11,6 +11,7 @@ export const SettingsModal: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
   const skills = useAppStore((s) => s.skills);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
+  const mcpStatuses = useAppStore((s) => s.mcpStatuses);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const reloadSkills = useAppStore((s) => s.reloadSkills);
   const toggleSkill = useAppStore((s) => s.toggleSkill);
@@ -297,6 +298,23 @@ export const SettingsModal: React.FC = () => {
 
           {section === "mcp" && (
             <div className="form-grid">
+              {mcpStatuses.length > 0 && (
+                <div className="mcp-status-list">
+                  {mcpStatuses.map((st) => (
+                    <div key={st.name} className="info-row">
+                      <span className="mono">{st.name}</span>
+                      <span
+                        className={`tool-status ${
+                          st.status === "ready" ? "ok" : st.status === "error" ? "err" : "run"
+                        }`}
+                        title={st.error ?? undefined}
+                      >
+                        {st.status} ({st.toolCount})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="btn-row">
                 <button className="btn btn-secondary btn-sm" onClick={() => void handleImportMcps()}>
                   {t("settings.importPlugins")}

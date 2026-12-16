@@ -4,6 +4,8 @@ import crypto from "node:crypto";
 import { NodeBridge } from "./nodeBridge";
 import { runAgent } from "../src/core/agent";
 import { estimateTokens, LlmClient } from "../src/core/llm";
+import { createCallMcpTool, McpHub } from "../src/core/mcp";
+import { loadMcpConfig, type McpConfigFile } from "../src/core/mcpConfig";
 import { DEFAULT_MODEL_CONFIG, ModelManager } from "../src/core/model";
 import { buildSystemPrompt, type AgentMode } from "../src/core/systemPrompt";
 import { loadSettings } from "../src/core/settings";
@@ -23,6 +25,7 @@ interface CliArgs {
   prompt: string;
   listSkills: boolean;
   startModel: boolean;
+  mcpConfigPath?: string;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -31,6 +34,7 @@ function parseCliArgs(argv: string[]): CliArgs {
   let mode: AgentMode = "execute";
   let listSkills = false;
   let startModel = false;
+  let mcpConfigPath: string | undefined;
   const positional: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -45,6 +49,8 @@ function parseCliArgs(argv: string[]): CliArgs {
       listSkills = true;
     } else if (a === "--start-model") {
       startModel = true;
+    } else if (a === "--mcp-config" && argv[i + 1]) {
+      mcpConfigPath = argv[++i];
     } else {
       positional.push(a);
     }
@@ -57,6 +63,7 @@ function parseCliArgs(argv: string[]): CliArgs {
     prompt: positional.join(" ").trim(),
     listSkills,
     startModel,
+    mcpConfigPath,
   };
 }
 
@@ -127,85 +134,101 @@ async function main() {
   const modelId = await ensureModelReady(bridge, args.startModel);
   const llm = new LlmClient(bridge);
 
-  const extraTools = [createSkillSearchTool(() => skills)];
-  const sysPrompt = buildSystemPrompt({
-    workspacePath: args.workspace,
-    artifactsDir,
-    mode: args.mode,
-    skillsSection: skillsPrompt.text,
-  });
-  const toolDefs = buildToolList({ mode: args.mode, extraTools }).map(toToolDefinition);
-  const sysTokens = estimateTokens(sysPrompt);
-  const toolTokens = estimateTokens(JSON.stringify(toolDefs));
-  console.log(
-    `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys+skills=${sysTokens} tok, tools=${toolTokens} tok, total=${sysTokens + toolTokens} tok, skills=${skillsPrompt.includedCount}/${skills.length})`,
-  );
+  const mcpCfg: McpConfigFile = args.mcpConfigPath
+    ? (JSON.parse(fs.readFileSync(args.mcpConfigPath, "utf8")) as McpConfigFile)
+    : await loadMcpConfig(bridge);
+  const mcpHub = new McpHub(bridge);
+  await mcpHub.startAll(mcpCfg);
 
-  let streamedOnLine = false;
-  const result = await runAgent({
-    bridge,
-    llm,
-    baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
-    model: modelId,
-    workspacePath: args.workspace,
-    artifactsDir,
-    conversationId,
-    mode: args.mode,
-    messages: [{ role: "user", content: args.prompt }],
-    skillsSection: skillsPrompt.text,
-    extraTools,
-    commandPolicy: args.yes ? "auto" : "ask",
-    outsideWorkspaceWritePolicy: args.yes ? "auto" : "ask",
-    onApprovalRequest: async (req) => {
-      if (args.yes) return "allow";
-      console.log(`\n[APPROVAL DENIED in non-interactive CLI] ${req.title}: ${req.detail}`);
-      return "deny";
-    },
-    onEvent: (ev) => {
-      switch (ev.type) {
-        case "text-delta":
-          process.stdout.write(ev.delta);
-          streamedOnLine = true;
-          break;
-        case "tool-start":
-          if (streamedOnLine) {
-            process.stdout.write("\n");
-            streamedOnLine = false;
-          }
-          console.log(`\n[TOOL] ${ev.name}(${ev.argumentsRaw.slice(0, 200)})`);
-          break;
-        case "tool-result":
-          console.log(
-            `[RESULT${ev.isError ? " ERR" : ""}] ${ev.name}:\n${ev.output.slice(0, 600)}`,
-          );
-          break;
-        case "usage":
-          if (streamedOnLine) {
-            process.stdout.write("\n");
-            streamedOnLine = false;
-          }
-          console.log(
-            `[METRICS] ${ev.metrics.decodeTps} tok/s | TTFT=${ev.metrics.ttftMs}ms | prompt=${ev.usage.promptTokens} comp=${ev.usage.completionTokens} | ctx~${ev.estimatedContextTokens}`,
-          );
-          break;
-        case "subagent-start":
-          console.log(`\n[SUBAGENT START] ${ev.role} (${ev.typeName}): ${ev.prompt.slice(0, 120)}`);
-          break;
-        case "subagent-end":
-          console.log(`\n[SUBAGENT END] ${ev.role}: ${ev.output.slice(0, 300)}`);
-          break;
-        case "done":
-          console.log(`\n[DONE] steps=${ev.stepsUsed} stoppedForPlan=${ev.stoppedForPlan}`);
-          break;
-        case "error":
-          console.error(`\n[ERROR] ${ev.message}`);
-          break;
-      }
-    },
-  });
+  try {
+    const extraTools = [createSkillSearchTool(() => skills)];
+    if (mcpHub.hasReadyServers()) {
+      extraTools.push(createCallMcpTool(mcpHub));
+    }
+    const mcpSection = mcpHub.describeForPrompt();
+    const sysPrompt = buildSystemPrompt({
+      workspacePath: args.workspace,
+      artifactsDir,
+      mode: args.mode,
+      skillsSection: skillsPrompt.text,
+      mcpSection: mcpSection || undefined,
+    });
+    const toolDefs = buildToolList({ mode: args.mode, extraTools }).map(toToolDefinition);
+    const sysTokens = estimateTokens(sysPrompt);
+    const toolTokens = estimateTokens(JSON.stringify(toolDefs));
+    console.log(
+      `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys+skills=${sysTokens} tok, tools=${toolTokens} tok, total=${sysTokens + toolTokens} tok, skills=${skillsPrompt.includedCount}/${skills.length})`,
+    );
 
-  if (!result.finalText && result.stepsUsed === 0) {
-    process.exit(1);
+    let streamedOnLine = false;
+    const result = await runAgent({
+      bridge,
+      llm,
+      baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
+      model: modelId,
+      workspacePath: args.workspace,
+      artifactsDir,
+      conversationId,
+      mode: args.mode,
+      messages: [{ role: "user", content: args.prompt }],
+      skillsSection: skillsPrompt.text,
+      mcpSection: mcpSection || undefined,
+      extraTools,
+      commandPolicy: args.yes ? "auto" : "ask",
+      outsideWorkspaceWritePolicy: args.yes ? "auto" : "ask",
+      onApprovalRequest: async (req) => {
+        if (args.yes) return "allow";
+        console.log(`\n[APPROVAL DENIED in non-interactive CLI] ${req.title}: ${req.detail}`);
+        return "deny";
+      },
+      onEvent: (ev) => {
+        switch (ev.type) {
+          case "text-delta":
+            process.stdout.write(ev.delta);
+            streamedOnLine = true;
+            break;
+          case "tool-start":
+            if (streamedOnLine) {
+              process.stdout.write("\n");
+              streamedOnLine = false;
+            }
+            console.log(`\n[TOOL] ${ev.name}(${ev.argumentsRaw.slice(0, 200)})`);
+            break;
+          case "tool-result":
+            console.log(
+              `[RESULT${ev.isError ? " ERR" : ""}] ${ev.name}:\n${ev.output.slice(0, 600)}`,
+            );
+            break;
+          case "usage":
+            if (streamedOnLine) {
+              process.stdout.write("\n");
+              streamedOnLine = false;
+            }
+            console.log(
+              `[METRICS] ${ev.metrics.decodeTps} tok/s | TTFT=${ev.metrics.ttftMs}ms | prompt=${ev.usage.promptTokens} comp=${ev.usage.completionTokens} | ctx~${ev.estimatedContextTokens}`,
+            );
+            break;
+          case "subagent-start":
+            console.log(`\n[SUBAGENT START] ${ev.role} (${ev.typeName}): ${ev.prompt.slice(0, 120)}`);
+            break;
+          case "subagent-end":
+            console.log(`\n[SUBAGENT END] ${ev.role}: ${ev.output.slice(0, 300)}`);
+            break;
+          case "done":
+            console.log(`\n[DONE] steps=${ev.stepsUsed} stoppedForPlan=${ev.stoppedForPlan}`);
+            break;
+          case "error":
+            console.error(`\n[ERROR] ${ev.message}`);
+            break;
+        }
+      },
+    });
+
+    if (!result.finalText && result.stepsUsed === 0) {
+      process.exit(1);
+    }
+  } finally {
+    await mcpHub.stopAll();
   }
 }
 
