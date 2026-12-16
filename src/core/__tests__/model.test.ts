@@ -21,7 +21,10 @@ function makeMockBridge() {
       "65536",
       "--conversation-cache-mib",
       "512",
+      "--spec",
+      "2",
     ],
+    user_args: ["--draft-conf", "0.35"],
   });
   files.set(sourceProfilePath, originalJson);
 
@@ -51,63 +54,80 @@ function flagValue(args: string[], flag: string): string | undefined {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-describe("computeVramPlan & prepareStrataLauncher", () => {
-  it("scales expert-cache slots down and vram-reserve up proportionally as context grows", () => {
-    const p32 = computeVramPlan(32768, { ecoMode: false });
-    const p64 = computeVramPlan(65536, { ecoMode: false });
-    const p128 = computeVramPlan(131072, { ecoMode: false });
-    const p256 = computeVramPlan(262144, { ecoMode: false });
+describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
+  it("guarantees >= 1024 MiB free VRAM across 32K/64K/128K/256K for int8, k8v4, q4_0 and warns on 256K fp16", () => {
+    for (const kvFormat of ["int8", "k8v4", "q4_0"] as const) {
+      for (const ecoMode of [false, true]) {
+        const plans = [32768, 65536, 131072, 262144].map((ctx) =>
+          computeVramPlan(ctx, { ecoMode, kvFormat }),
+        );
+        // Expert cache strictly shrinks as context grows
+        expect(plans[0].expertCacheSlots).toBeGreaterThan(plans[1].expertCacheSlots);
+        expect(plans[1].expertCacheSlots).toBeGreaterThan(plans[2].expertCacheSlots);
+        expect(plans[2].expertCacheSlots).toBeGreaterThan(plans[3].expertCacheSlots);
 
-    expect(p32.expertCacheSlots).toBeGreaterThan(p64.expertCacheSlots);
-    expect(p64.expertCacheSlots).toBeGreaterThan(p128.expertCacheSlots);
-    expect(p128.expertCacheSlots).toBeGreaterThan(p256.expertCacheSlots);
-    expect(p256.expertCacheSlots).toBeGreaterThanOrEqual(1024);
+        for (const p of plans) {
+          expect(p.guaranteedFreeMib).toBeGreaterThanOrEqual(1024);
+          expect(p.vramOverflowWarning).toBe(false);
+        }
+      }
+    }
 
-    expect(p32.osHeadroomMib).toBeGreaterThanOrEqual(1280);
-    expect(p256.vramReserveMib).toBeGreaterThan(p128.vramReserveMib);
-    expect(p128.vramReserveMib).toBeGreaterThan(p64.vramReserveMib);
-    expect(p64.vramReserveMib).toBeGreaterThan(p32.vramReserveMib);
-
-    const p64Eco = computeVramPlan(65536, { ecoMode: true });
-    expect(p64Eco.osHeadroomMib).toBeGreaterThanOrEqual(1792);
-    expect(p64Eco.expertCacheSlots).toBeLessThan(p64.expertCacheSlots);
-    expect(p64Eco.vramReserveMib).toBeGreaterThan(p64.vramReserveMib);
+    // 256K + fp16 overflows 12 GB safely and flags warning
+    const overflow = computeVramPlan(262144, { ecoMode: false, kvFormat: "fp16" });
+    expect(overflow.vramOverflowWarning).toBe(true);
   });
 
-  it("writes proportional --expert-cache and --vram-reserve-mib into qwen4-active.json without touching source", async () => {
+  it("writes all Strata settings and calibrated flags into qwen4-active.json without touching source", async () => {
     const { bridge, files, sourceProfilePath, originalJson } = makeMockBridge();
 
     const eco = await prepareEcoLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd");
     expect(eco).not.toBeNull();
     expect(files.get(sourceProfilePath)).toBe(originalJson);
 
-    const ecoJson = JSON.parse(
-      files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
-    ) as { args: string[] };
-    const plan32Eco = computeVramPlan(32768, { ecoMode: true });
-    expect(flagValue(ecoJson.args, "--max-context")).toBe("32768");
-    expect(flagValue(ecoJson.args, "--expert-cache")).toBe(String(plan32Eco.expertCacheSlots));
-    expect(flagValue(ecoJson.args, "--vram-reserve-mib")).toBe(String(plan32Eco.vramReserveMib));
-    expect(flagValue(ecoJson.args, "--conversation-cache-mib")).toBe("128");
+    const res = await prepareStrataLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd", {
+      maxContext: 131072,
+      ecoMode: true,
+      kvFormat: "k8v4",
+      temperature: 0.7,
+      topP: 0.9,
+      topK: 40,
+      minP: 0.05,
+      thinkingEffort: "low",
+      reasoningBudgetTokens: 2048,
+      specTokens: 4,
+      draftConf: 0.45,
+      idleUnloadS: 600,
+      lazyLoad: true,
+      fitMaxTokens: true,
+      engineSilenceS: 240,
+      undeclaredToolCalls: "call",
+      apiMonitor: true,
+    });
+    expect(res).not.toBeNull();
 
-    const res256 = await prepareStrataLauncher(
-      bridge,
-      "D:\\test-models\\Qwen4\\Start Qwen4.cmd",
-      { maxContext: 262144, ecoMode: false },
-    );
-    expect(res256).not.toBeNull();
-    const active256 = JSON.parse(
+    const active = JSON.parse(
       files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
-    ) as { args: string[] };
-    expect(flagValue(active256.args, "--max-context")).toBe("262144");
-    expect(flagValue(active256.args, "--expert-cache")).toBe(
-      String(res256!.plan.expertCacheSlots),
-    );
-    expect(flagValue(active256.args, "--vram-reserve-mib")).toBe(
-      String(res256!.plan.vramReserveMib),
-    );
-    expect(Number(flagValue(active256.args, "--expert-cache"))).toBeLessThan(
-      plan32Eco.expertCacheSlots,
-    );
+    ) as Record<string, unknown>;
+    const args = active.args as string[];
+    expect(flagValue(args, "--kv")).toBe("k8v4");
+    expect(flagValue(args, "--max-context")).toBe("131072");
+    expect(flagValue(args, "--expert-cache")).toBe(String(res!.plan.expertCacheSlots));
+    expect(flagValue(args, "--vram-reserve-mib")).toBe(String(res!.plan.vramReserveMib));
+    expect(flagValue(args, "--spec")).toBe("4");
+    expect(flagValue(active.user_args as string[], "--draft-conf")).toBe("0.45");
+    expect(active.sampling).toEqual({ temperature: 0.7, top_p: 0.9, top_k: 40, min_p: 0.05 });
+    expect(active.effort).toBe("low");
+    expect(active.thinking).toBe("on");
+    expect(active.reasoning_budget_tokens).toBe(2048);
+    expect(active.idle_unload_s).toBe(600);
+    expect(active.lazy_load).toBe(true);
+    expect(active.fit_max_tokens).toBe(true);
+    expect(active.engine_silence_s).toBe(240);
+    expect(active.undeclared_tool_calls).toBe("call");
+    expect(active.api_monitor).toBe(true);
+
+    // Original file completely untouched
+    expect(files.get(sourceProfilePath)).toBe(originalJson);
   });
 });

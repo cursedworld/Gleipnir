@@ -24,6 +24,7 @@ import {
   type McpConfigFile,
 } from "../core/mcpConfig";
 import { DEFAULT_MODEL_CONFIG, ModelManager, type ModelStatusSnapshot } from "../core/model";
+import { fetchStrataMetrics, type StrataMetricsSnapshot } from "../core/strataMetrics";
 import {
   ensureProjectForPath,
   getDefaultSettings,
@@ -62,7 +63,53 @@ const modelManager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
 const mcpHub = new McpHub(bridge);
 
 let abortController: AbortController | null = null;
+let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
 const approvalStatesByChat = new Map<string, ApprovalState>();
+
+function syncModelManagerConfig(m: AppSettings["model"]): void {
+  modelManager.updateConfig({
+    baseUrl: m.baseUrl,
+    scriptPath: m.scriptPath,
+    scriptArgs: m.scriptArgs,
+    ecoMode: m.ecoMode,
+    maxContext: m.maxContext,
+    kvFormat: m.kvFormat,
+    customVramReserveMib: m.customVramReserveMib,
+    temperature: m.temperature,
+    topP: m.topP,
+    topK: m.topK,
+    minP: m.minP,
+    thinkingEffort: m.thinkingEffort,
+    reasoningBudgetTokens: m.reasoningBudgetTokens,
+    draftConf: m.draftConf,
+    specTokens: m.specTokens,
+    idleUnloadS: m.idleUnloadS,
+    lazyLoad: m.lazyLoad,
+    fitMaxTokens: m.fitMaxTokens,
+    engineSilenceS: m.engineSilenceS,
+    undeclaredToolCalls: m.undeclaredToolCalls,
+    apiMonitor: m.apiMonitor,
+  });
+}
+
+function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model"]): boolean {
+  return (
+    a.maxContext !== b.maxContext ||
+    a.kvFormat !== b.kvFormat ||
+    a.ecoMode !== b.ecoMode ||
+    a.customVramReserveMib !== b.customVramReserveMib ||
+    a.thinkingEffort !== b.thinkingEffort ||
+    a.reasoningBudgetTokens !== b.reasoningBudgetTokens ||
+    a.specTokens !== b.specTokens ||
+    a.draftConf !== b.draftConf ||
+    a.idleUnloadS !== b.idleUnloadS ||
+    a.lazyLoad !== b.lazyLoad ||
+    a.fitMaxTokens !== b.fitMaxTokens ||
+    a.engineSilenceS !== b.engineSilenceS ||
+    a.undeclaredToolCalls !== b.undeclaredToolCalls ||
+    a.apiMonitor !== b.apiMonitor
+  );
+}
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -92,6 +139,7 @@ interface AppStoreState {
   mcpConfig: McpConfigFile;
   mcpStatuses: McpServerStatus[];
   modelStatus: ModelStatusSnapshot;
+  strataMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
   liveTps: number;
   liveGeneratedTokens: number;
@@ -143,6 +191,7 @@ interface AppStoreState {
   stopModel: () => Promise<void>;
   restartModel: () => Promise<void>;
   getModelLogTail: (lines?: number) => Promise<string>;
+  refreshStrataMetrics: () => Promise<void>;
 
   reloadSkills: () => Promise<void>;
   toggleSkill: (skill: SkillEntry, enabled: boolean) => Promise<void>;
@@ -171,6 +220,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     launchedMaxContext: null,
     launchedEcoMode: null,
   },
+  strataMetrics: null,
   lastTps: 0,
   liveTps: 0,
   liveGeneratedTokens: 0,
@@ -198,18 +248,27 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const settings = await loadSettings(bridge);
     void i18n.changeLanguage(settings.language);
-    modelManager.updateConfig({
-      baseUrl: settings.model.baseUrl,
-      scriptPath: settings.model.scriptPath,
-      scriptArgs: settings.model.scriptArgs,
-      ecoMode: settings.model.ecoMode,
-      maxContext: settings.model.maxContext,
-    });
+    syncModelManagerConfig(settings.model);
 
     modelManager.subscribe((status) => {
-      set({ modelStatus: status });
+      if (status.state !== "ready") {
+        set({ modelStatus: status, strataMetrics: null });
+      } else {
+        set({ modelStatus: status });
+      }
     });
     modelManager.startPolling(2000);
+
+    if (!metricsIntervalId) {
+      metricsIntervalId = setInterval(() => {
+        const st = get();
+        if (st.modelStatus.state !== "ready") return;
+        const monitorVisible = st.rightPanelOpen && st.rightTab === "model";
+        if (monitorVisible || st.settings.ui.showGpuInHeader) {
+          void st.refreshStrataMetrics();
+        }
+      }, 1500);
+    }
 
     const mcpConfig = await loadMcpConfig(bridge);
     mcpHub.subscribe((statuses) => {
@@ -845,6 +904,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         autoCompactEnabled: settings.model.autoCompactEnabled,
         autoCompactPercent: settings.model.autoCompactPercent,
         temperature: settings.model.temperature,
+        topP: settings.model.topP,
+        topK: settings.model.topK,
+        minP: settings.model.minP,
         signal: abortController.signal,
         approvalState,
         commandPolicy: settings.approvals.commandPolicy,
@@ -1012,37 +1074,36 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   startModel: async () => {
-    const s = get().settings.model;
-    modelManager.updateConfig({
-      baseUrl: s.baseUrl,
-      scriptPath: s.scriptPath,
-      scriptArgs: s.scriptArgs,
-      ecoMode: s.ecoMode,
-      maxContext: s.maxContext,
-    });
+    syncModelManagerConfig(get().settings.model);
     set({ pendingRestartForContext: false });
     await modelManager.start();
   },
 
   stopModel: async () => {
-    set({ pendingRestartForContext: false });
+    set({ pendingRestartForContext: false, strataMetrics: null });
     await modelManager.stop();
   },
 
   restartModel: async () => {
-    const s = get().settings.model;
-    modelManager.updateConfig({
-      baseUrl: s.baseUrl,
-      scriptPath: s.scriptPath,
-      scriptArgs: s.scriptArgs,
-      ecoMode: s.ecoMode,
-      maxContext: s.maxContext,
-    });
+    syncModelManagerConfig(get().settings.model);
     set({ pendingRestartForContext: false });
     await modelManager.restart();
   },
 
   getModelLogTail: (lines = 120) => modelManager.logTail(lines),
+
+  refreshStrataMetrics: async () => {
+    if (get().modelStatus.state !== "ready") {
+      if (get().strataMetrics !== null) {
+        set({ strataMetrics: null });
+      }
+      return;
+    }
+    const snap = await fetchStrataMetrics(bridge, get().settings.model.baseUrl);
+    if (snap) {
+      set({ strataMetrics: snap });
+    }
+  },
 
   reloadSkills: async () => {
     const settings = get().settings;
@@ -1086,16 +1147,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   updateSettings: async (next) => {
+    const prev = get().settings;
     await saveSettings(bridge, next);
     void i18n.changeLanguage(next.language);
-    modelManager.updateConfig({
-      baseUrl: next.model.baseUrl,
-      scriptPath: next.model.scriptPath,
-      scriptArgs: next.model.scriptArgs,
-      ecoMode: next.model.ecoMode,
-      maxContext: next.model.maxContext,
-    });
-    set({ settings: next });
+    syncModelManagerConfig(next.model);
+    const needRestart =
+      get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, next.model);
+    set((s) => ({
+      settings: next,
+      pendingRestartForContext: needRestart ? true : s.pendingRestartForContext,
+    }));
   },
 
   setLanguage: async (lang) => {

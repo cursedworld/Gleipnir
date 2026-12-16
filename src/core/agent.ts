@@ -88,6 +88,9 @@ export interface RunAgentOptions {
   autoCompactEnabled?: boolean;
   autoCompactPercent?: number;
   temperature?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
   signal?: AbortSignal;
   approvalState?: ApprovalState;
   commandPolicy?: "ask" | "auto";
@@ -320,6 +323,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         tools: toolDefs.length > 0 ? toolDefs : undefined,
         toolChoice: toolDefs.length > 0 ? "auto" : undefined,
         temperature: opts.temperature ?? 0.6,
+        topP: opts.topP,
+        topK: opts.topK,
+        minP: opts.minP,
         maxTokens: OUTPUT_RESERVE_TOKENS,
         signal: opts.signal,
         onTextDelta: (delta) => emit({ type: "text-delta", delta }),

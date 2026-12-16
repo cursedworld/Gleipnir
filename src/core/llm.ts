@@ -70,6 +70,9 @@ export interface LlmCallOptions {
   tools?: ToolDefinition[];
   toolChoice?: "auto" | "none";
   temperature?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
   maxTokens?: number;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
@@ -288,6 +291,9 @@ export class LlmClient {
       temperature: opts.temperature ?? 0.6,
       max_tokens: opts.maxTokens ?? 4096,
     };
+    if (typeof opts.topP === "number") body.top_p = opts.topP;
+    if (typeof opts.topK === "number") body.top_k = opts.topK;
+    if (typeof opts.minP === "number" && opts.minP > 0) body.min_p = opts.minP;
     if (opts.tools && opts.tools.length > 0) {
       body.tools = opts.tools;
       body.tool_choice = opts.toolChoice ?? "auto";

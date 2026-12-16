@@ -6,7 +6,10 @@ import {
   CONTEXT_PRESETS,
   type AppSettings,
   type ApprovalPolicy,
+  type KvCacheFormat,
+  type ThinkingEffort,
   type UiLanguage,
+  type UndeclaredToolCallsMode,
 } from "../core/settings";
 import { useAppStore, type SettingsSection } from "../store/appStore";
 
@@ -62,7 +65,11 @@ export const SettingsModal: React.FC = () => {
   const compactThresholdTokens = Math.floor(
     draft.model.maxContext * (draft.model.autoCompactPercent / 100),
   );
-  const vramPlan = computeVramPlan(draft.model.maxContext, { ecoMode: draft.model.ecoMode });
+  const vramPlan = computeVramPlan(draft.model.maxContext, {
+    ecoMode: draft.model.ecoMode,
+    kvFormat: draft.model.kvFormat,
+    customVramReserveMib: draft.model.customVramReserveMib,
+  });
 
   const handleSave = async () => {
     let parsedMcp: McpConfigFile | null = null;
@@ -226,6 +233,67 @@ export const SettingsModal: React.FC = () => {
                 </label>
 
                 <label className="form-field">
+                  <span>{t("settings.kvFormat")}</span>
+                  <select
+                    className="text-input"
+                    value={draft.model.kvFormat}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: { ...draft.model, kvFormat: e.target.value as KvCacheFormat },
+                      })
+                    }
+                  >
+                    <option value="int8">int8 (default)</option>
+                    <option value="k8v4">k8v4 (compact)</option>
+                    <option value="q4_0">q4_0 (max context)</option>
+                    <option value="fp16">fp16 (high VRAM)</option>
+                  </select>
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.customVramReserve")}</span>
+                  <input
+                    type="number"
+                    min="512"
+                    max="8192"
+                    step="128"
+                    placeholder="auto"
+                    className="text-input"
+                    value={draft.model.customVramReserveMib ?? ""}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      setDraft({
+                        ...draft,
+                        model: {
+                          ...draft.model,
+                          customVramReserveMib: raw === "" ? null : Number(raw),
+                        },
+                      });
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className={`vram-plan-box ${vramPlan.vramOverflowWarning ? "vram-warn" : ""}`}>
+                <div className="vram-plan-title">{t("model.vramBudget")}</div>
+                <div className="vram-plan-text">
+                  {t("model.vramSummary", {
+                    kv: vramPlan.kvFormat,
+                    kvMib: vramPlan.kvMib.toLocaleString(),
+                    slots: vramPlan.expertCacheSlots.toLocaleString(),
+                    expGib: vramPlan.expertCacheGib.toFixed(2),
+                    freeGib: Math.max(0, vramPlan.guaranteedFreeMib / 1024).toFixed(2),
+                  })}
+                </div>
+                {vramPlan.vramOverflowWarning && (
+                  <div className="vram-overflow-msg">{t("model.vramOverflowWarning")}</div>
+                )}
+              </div>
+
+              <div className="settings-group-title">{t("settings.groupSampling")}</div>
+              <div className="form-row-4">
+                <label className="form-field">
                   <span>{t("settings.temperature")}</span>
                   <input
                     type="number"
@@ -244,9 +312,66 @@ export const SettingsModal: React.FC = () => {
                 </label>
 
                 <label className="form-field">
+                  <span>{t("settings.topP")}</span>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0"
+                    max="1"
+                    className="text-input"
+                    value={draft.model.topP}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: { ...draft.model, topP: Number(e.target.value) },
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.topK")}</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="64"
+                    className="text-input"
+                    value={draft.model.topK}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: { ...draft.model, topK: Number(e.target.value) || 20 },
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.minP")}</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="1"
+                    className="text-input"
+                    value={draft.model.minP}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: { ...draft.model, minP: Number(e.target.value) },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              <div className="form-row-2">
+                <label className="form-field">
                   <span>{t("settings.maxSteps")}</span>
                   <input
                     type="number"
+                    min="5"
+                    max="200"
                     className="text-input"
                     value={draft.model.maxSteps}
                     onChange={(e) =>
@@ -257,20 +382,188 @@ export const SettingsModal: React.FC = () => {
                     }
                   />
                 </label>
+
+                <label className="form-field">
+                  <span>{t("settings.undeclaredToolCalls")}</span>
+                  <select
+                    className="text-input"
+                    value={draft.model.undeclaredToolCalls}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: {
+                          ...draft.model,
+                          undeclaredToolCalls: e.target.value as UndeclaredToolCallsMode,
+                        },
+                      })
+                    }
+                  >
+                    <option value="text">text (strict)</option>
+                    <option value="call">call (permissive)</option>
+                  </select>
+                </label>
               </div>
 
-              <div className="vram-plan-box">
-                <div className="vram-plan-title">{t("model.vramBudget")}</div>
-                <div className="vram-plan-text">
-                  {t("model.vramSummary", {
-                    kv: vramPlan.kvFormat,
-                    kvMib: vramPlan.kvMib.toLocaleString(),
-                    slots: vramPlan.expertCacheSlots.toLocaleString(),
-                    expGib: vramPlan.expertCacheGib.toFixed(2),
-                    freeGib: (vramPlan.osHeadroomMib / 1024).toFixed(2),
-                  })}
-                </div>
+              <div className="settings-group-title">{t("settings.groupStrataEngine")}</div>
+              <div className="form-row-3">
+                <label className="form-field">
+                  <span>{t("settings.thinkingEffort")}</span>
+                  <select
+                    className="text-input"
+                    value={draft.model.thinkingEffort}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: { ...draft.model, thinkingEffort: e.target.value as ThinkingEffort },
+                      })
+                    }
+                  >
+                    <option value="off">off</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                  </select>
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.reasoningBudget")}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="512"
+                    className="text-input"
+                    value={draft.model.reasoningBudgetTokens}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: {
+                          ...draft.model,
+                          reasoningBudgetTokens: Math.max(0, Number(e.target.value) || 0),
+                        },
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.specTokens")}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="8"
+                    className="text-input"
+                    value={draft.model.specTokens}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: {
+                          ...draft.model,
+                          specTokens: Math.max(0, Math.min(8, Number(e.target.value) || 0)),
+                        },
+                      })
+                    }
+                  />
+                </label>
               </div>
+
+              <div className="form-row-3">
+                <label className="form-field">
+                  <span>{t("settings.draftConf")}</span>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0"
+                    max="1"
+                    className="text-input"
+                    value={draft.model.draftConf}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: { ...draft.model, draftConf: Number(e.target.value) },
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.idleUnloadS")}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="30"
+                    className="text-input"
+                    value={draft.model.idleUnloadS}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: {
+                          ...draft.model,
+                          idleUnloadS: Math.max(0, Number(e.target.value) || 0),
+                        },
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.engineSilenceS")}</span>
+                  <input
+                    type="number"
+                    min="30"
+                    step="30"
+                    className="text-input"
+                    value={draft.model.engineSilenceS}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: {
+                          ...draft.model,
+                          engineSilenceS: Math.max(30, Number(e.target.value) || 300),
+                        },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={draft.model.lazyLoad}
+                  onChange={(e) =>
+                    setDraft({ ...draft, model: { ...draft.model, lazyLoad: e.target.checked } })
+                  }
+                />
+                <span>{t("settings.lazyLoad")}</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={draft.model.fitMaxTokens}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      model: { ...draft.model, fitMaxTokens: e.target.checked },
+                    })
+                  }
+                />
+                <span>{t("settings.fitMaxTokens")}</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={draft.model.apiMonitor}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      model: { ...draft.model, apiMonitor: e.target.checked },
+                    })
+                  }
+                />
+                <span>{t("settings.apiMonitor")}</span>
+              </label>
 
               <div className="compact-box">
                 <label className="checkbox-row">
@@ -499,6 +792,34 @@ export const SettingsModal: React.FC = () => {
                   onChange={(e) => setDraft({ ...draft, webSearchEnabled: e.target.checked })}
                 />
                 <span>{t("settings.webSearch")}</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={draft.ui.showSpeedInHeader}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      ui: { ...draft.ui, showSpeedInHeader: e.target.checked },
+                    })
+                  }
+                />
+                <span>{t("settings.showSpeedInHeader")}</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={draft.ui.showGpuInHeader}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      ui: { ...draft.ui, showGpuInHeader: e.target.checked },
+                    })
+                  }
+                />
+                <span>{t("settings.showGpuInHeader")}</span>
               </label>
             </div>
           )}

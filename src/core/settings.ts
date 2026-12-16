@@ -3,6 +3,9 @@ import { DEFAULT_MODEL_CONFIG } from "./model";
 
 export type ApprovalPolicy = "ask" | "auto";
 export type UiLanguage = "ru" | "en";
+export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
+export type ThinkingEffort = "off" | "low" | "medium" | "high";
+export type UndeclaredToolCallsMode = "text" | "call";
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
@@ -21,10 +24,29 @@ export interface AppSettings {
     autoStart: boolean;
     ecoMode: boolean;
     maxContext: number;
+    kvFormat: KvCacheFormat;
+    customVramReserveMib: number | null;
     autoCompactEnabled: boolean;
     autoCompactPercent: number;
     temperature: number;
+    topP: number;
+    topK: number;
+    minP: number;
     maxSteps: number;
+    thinkingEffort: ThinkingEffort;
+    reasoningBudgetTokens: number;
+    draftConf: number;
+    specTokens: number;
+    idleUnloadS: number;
+    lazyLoad: boolean;
+    fitMaxTokens: boolean;
+    engineSilenceS: number;
+    undeclaredToolCalls: UndeclaredToolCallsMode;
+    apiMonitor: boolean;
+  };
+  ui: {
+    showSpeedInHeader: boolean;
+    showGpuInHeader: boolean;
   };
   skills: {
     roots: string[];
@@ -76,10 +98,29 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
       autoStart: false,
       ecoMode: true,
       maxContext: 65536,
+      kvFormat: "int8",
+      customVramReserveMib: null,
       autoCompactEnabled: true,
       autoCompactPercent: 80,
       temperature: 0.6,
+      topP: 0.95,
+      topK: 20,
+      minP: 0.0,
       maxSteps: 60,
+      thinkingEffort: "off",
+      reasoningBudgetTokens: 0,
+      draftConf: 0.35,
+      specTokens: 2,
+      idleUnloadS: 0,
+      lazyLoad: false,
+      fitMaxTokens: true,
+      engineSilenceS: 300,
+      undeclaredToolCalls: "text",
+      apiMonitor: false,
+    },
+    ui: {
+      showSpeedInHeader: true,
+      showGpuInHeader: true,
     },
     skills: {
       roots: [
@@ -138,6 +179,10 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
           40,
           Math.min(95, parsed.model?.autoCompactPercent ?? defaults.model.autoCompactPercent),
         ),
+      },
+      ui: {
+        ...defaults.ui,
+        ...(parsed.ui ?? {}),
       },
       skills: {
         ...defaults.skills,

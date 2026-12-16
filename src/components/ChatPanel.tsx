@@ -248,6 +248,9 @@ export const ChatPanel: React.FC = () => {
   const pendingQuestion = useAppStore((s) => s.pendingQuestion);
 
   const modelStatus = useAppStore((s) => s.modelStatus);
+  const strataMetrics = useAppStore((s) => s.strataMetrics);
+  const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
+  const showGpuInHeader = useAppStore((s) => s.settings.ui.showGpuInHeader);
   const lastTps = useAppStore((s) => s.lastTps);
   const liveTps = useAppStore((s) => s.liveTps);
   const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
@@ -469,7 +472,7 @@ export const ChatPanel: React.FC = () => {
         </div>
 
         <div className="topbar-right">
-          {displayedTps > 0 && (
+          {showSpeedInHeader && displayedTps > 0 && (
             <span
               className={`speed-pill ${isRunning && liveTps > 0 ? "live" : ""}`}
               title={t("model.speed")}
@@ -478,6 +481,27 @@ export const ChatPanel: React.FC = () => {
               {isRunning && liveGeneratedTokens > 0 ? ` · ${liveGeneratedTokens} tok` : ""}
             </span>
           )}
+
+          {showGpuInHeader &&
+            modelStatus.state === "ready" &&
+            strataMetrics &&
+            strataMetrics.hardware.gpuMemUsedBytes !== null && (
+              <button
+                className="gpu-pill"
+                onClick={() => openRightTab("model")}
+                title={strataMetrics.hardware.gpuName ?? t("tabs.model")}
+              >
+                <span>
+                  VRAM {(strataMetrics.hardware.gpuMemUsedBytes / 1024 ** 3).toFixed(1)}
+                  {strataMetrics.hardware.gpuMemTotalBytes
+                    ? `/${Math.round(strataMetrics.hardware.gpuMemTotalBytes / 1024 ** 3)}G`
+                    : "G"}
+                </span>
+                {strataMetrics.hardware.gpuTemp !== null && (
+                  <span>· {Math.round(strataMetrics.hardware.gpuTemp)}°C</span>
+                )}
+              </button>
+            )}
 
           <button
             className="model-pill"
@@ -558,7 +582,7 @@ export const ChatPanel: React.FC = () => {
               return (
                 <div key={item.id} className="msg msg-assistant">
                   <MarkdownView content={item.content} />
-                  {item.metrics && item.metrics.decodeTps > 0 && (
+                  {showSpeedInHeader && item.metrics && item.metrics.decodeTps > 0 && (
                     <div className="msg-metrics">
                       <span>⚡ {item.metrics.decodeTps} tok/s</span>
                       <span>· {item.metrics.completionTokens} tok</span>
@@ -618,7 +642,7 @@ export const ChatPanel: React.FC = () => {
           {streamingText && (
             <div className="msg msg-assistant streaming">
               <MarkdownView content={streamingText} enableMermaid={false} />
-              {liveTps > 0 && (
+              {showSpeedInHeader && liveTps > 0 && (
                 <div className="msg-metrics live">
                   <span>⚡ {liveTps} tok/s</span>
                   <span>· {liveGeneratedTokens} tok</span>
@@ -777,7 +801,7 @@ export const ChatPanel: React.FC = () => {
                 </button>
               )}
 
-              {displayedTps > 0 && (
+              {showSpeedInHeader && displayedTps > 0 && (
                 <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
                   ⚡ {displayedTps} tok/s
                 </span>

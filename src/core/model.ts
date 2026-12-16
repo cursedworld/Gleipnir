@@ -1,4 +1,5 @@
 import type { HostBridge } from "./bridge";
+import type { KvCacheFormat, ThinkingEffort, UndeclaredToolCallsMode } from "./settings";
 
 export type ModelState = "stopped" | "starting" | "ready" | "error";
 
@@ -10,12 +11,31 @@ export interface ModelStatusSnapshot {
   launchedEcoMode: boolean | null;
 }
 
-export interface ModelConfig {
+export interface StrataLaunchSettings {
+  maxContext: number;
+  ecoMode: boolean;
+  kvFormat?: KvCacheFormat;
+  customVramReserveMib?: number | null;
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
+  thinkingEffort?: ThinkingEffort;
+  reasoningBudgetTokens?: number;
+  draftConf?: number;
+  specTokens?: number;
+  idleUnloadS?: number;
+  lazyLoad?: boolean;
+  fitMaxTokens?: boolean;
+  engineSilenceS?: number;
+  undeclaredToolCalls?: UndeclaredToolCallsMode;
+  apiMonitor?: boolean;
+}
+
+export interface ModelConfig extends Partial<StrataLaunchSettings> {
   baseUrl: string;
   scriptPath: string;
   scriptArgs: string[];
-  ecoMode?: boolean;
-  maxContext?: number;
 }
 
 export interface VramBudgetPlan {
@@ -29,6 +49,9 @@ export interface VramBudgetPlan {
   expertCacheGib: number;
   conversationCacheMib: number;
   totalCardVramMib: number;
+  peakVramMib: number;
+  guaranteedFreeMib: number;
+  vramOverflowWarning: boolean;
 }
 
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
@@ -37,9 +60,10 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   scriptArgs: ["--server-only"],
   ecoMode: true,
   maxContext: 65536,
+  kvFormat: "int8",
 };
 
-// From Strata's qwen4_fit.py & measured strata-engine.log on RTX 4070 Super (12282 MiB)
+// Calibrated from Strata qwen4_fit.py + live RTX 4070 Super screenshot (10.5 GB / 12 GB with 4,336 experts @ 64K)
 const KV_BYTES_PER_TOKEN: Record<string, number> = {
   fp16: 20_480,
   int8: 10_560,
@@ -49,39 +73,56 @@ const KV_BYTES_PER_TOKEN: Record<string, number> = {
 };
 const INDEXER_BYTES_PER_TOKEN = 1_280;
 const GDN_STATE_BYTES = 62_914_560; // 30 * 32 * 128 * 128 * 4 (~60 MiB)
-const NON_EXPERT_FIXED_MIB = 5_376; // dense trunk + projections + CUDA ctx + DFlash2 draft + buffers
+const NON_EXPERT_FIXED_MIB = 5_760; // dense trunk + projections + CUDA ctx + DFlash2 draft + WDDM overhead
+const SAFETY_MARGIN_MIB = 256; // CUDA graph capture & prefill activation spikes
+const FIXED_TOTAL_MIB = NON_EXPERT_FIXED_MIB + SAFETY_MARGIN_MIB; // 6,016 MiB
 const EXPERT_SLOT_MIB = 1.13;
 const INITIAL_KV_GROW_MIB = 220; // elastic K/V starts around 16K cells (~0.20 GiB)
 
 /**
- * Computes a proportional VRAM budget for Qwen4-35B-A3B on Strata:
- * as maxContext grows (32K -> 64K -> 128K -> 256K), expert cache slots scale down
- * proportionally while reserving OS/desktop headroom (>= 1.25 GiB normal / >= 1.75 GiB eco)
- * plus elastic KV growth headroom so the GPU never OOMs or stalls Windows.
+ * Calibrated VRAM budget planner for Qwen4-35B-A3B on Strata (default RTX 4070 Super 12,282 MiB).
+ * Guarantees >= 1.25 GiB free VRAM in normal mode (>= 1.75 GiB in Eco) even at 100% context fill,
+ * and flags `vramOverflowWarning` if the chosen KV format + context exceeds the card safely.
  */
 export function computeVramPlan(
   maxContext: number,
-  opts?: { ecoMode?: boolean; totalVramMib?: number; kvFormat?: string },
+  opts?: {
+    ecoMode?: boolean;
+    totalVramMib?: number;
+    kvFormat?: string;
+    customVramReserveMib?: number | null;
+  },
 ): VramBudgetPlan {
   const ecoMode = opts?.ecoMode ?? true;
   const totalCardVramMib = opts?.totalVramMib ?? 12_282;
   const kvFormat = (opts?.kvFormat || "int8").toLowerCase();
   const kvBpt = KV_BYTES_PER_TOKEN[kvFormat] ?? KV_BYTES_PER_TOKEN.int8;
 
-  const kvMib = Math.ceil((maxContext * (kvBpt + INDEXER_BYTES_PER_TOKEN) + GDN_STATE_BYTES) / (1024 * 1024));
-  const osHeadroomMib = ecoMode ? 1_792 : 1_280;
-
-  const sharedPoolMib = Math.max(2_400, totalCardVramMib - NON_EXPERT_FIXED_MIB);
-  const availableForExpertsMib = Math.max(1_152, sharedPoolMib - kvMib - osHeadroomMib);
-  const expertCacheSlots = Math.max(
-    1_024,
-    Math.min(5_600, Math.floor(availableForExpertsMib / EXPERT_SLOT_MIB)),
+  const kvMib = Math.ceil(
+    (maxContext * (kvBpt + INDEXER_BYTES_PER_TOKEN) + GDN_STATE_BYTES) / (1024 * 1024),
   );
+  const osHeadroomMib =
+    opts?.customVramReserveMib != null && Number.isFinite(opts.customVramReserveMib)
+      ? Math.max(1_024, Math.floor(opts.customVramReserveMib))
+      : ecoMode
+        ? 1_792
+        : 1_280;
+
+  const rawAvailableForExpertsMib = totalCardVramMib - FIXED_TOTAL_MIB - kvMib - osHeadroomMib;
+  const vramOverflowWarning = rawAvailableForExpertsMib < 1_152;
+
+  const expertCacheSlots =
+    rawAvailableForExpertsMib <= 0
+      ? 512
+      : Math.max(1_024, Math.min(5_600, Math.floor(rawAvailableForExpertsMib / EXPERT_SLOT_MIB)));
   const expertCacheGib = Number(((expertCacheSlots * EXPERT_SLOT_MIB) / 1024).toFixed(2));
 
   const kvGrowthMib = Math.max(0, kvMib - INITIAL_KV_GROW_MIB);
   const vramReserveMib = osHeadroomMib + kvGrowthMib;
   const conversationCacheMib = ecoMode ? 128 : maxContext >= 131_072 ? 256 : 512;
+
+  const peakVramMib = FIXED_TOTAL_MIB + kvMib + Math.ceil(expertCacheSlots * EXPERT_SLOT_MIB);
+  const guaranteedFreeMib = totalCardVramMib - peakVramMib;
 
   return {
     maxContext,
@@ -94,6 +135,9 @@ export function computeVramPlan(
     expertCacheGib,
     conversationCacheMib,
     totalCardVramMib,
+    peakVramMib,
+    guaranteedFreeMib,
+    vramOverflowWarning,
   };
 }
 
@@ -132,13 +176,13 @@ function getCliFlagValue(args: string[], flag: string): string | null {
 
 /**
  * Generates an active Strata profile + wrapper script inside Gleipnir's appData dir
- * (never modifying D:\test-models) with proportional --expert-cache, --vram-reserve-mib,
- * --conversation-cache-mib, and --max-context.
+ * (never modifying D:\test-models) with calibrated VRAM/expert-cache settings
+ * and all user-configured Strata server parameters.
  */
 export async function prepareStrataLauncher(
   bridge: HostBridge,
   originalScriptPath: string,
-  opts: { maxContext: number; ecoMode: boolean },
+  opts: StrataLaunchSettings,
 ): Promise<{ scriptPath: string; args: string[]; plan: VramBudgetPlan } | null> {
   const modelDir = dirName(originalScriptPath);
   const sourceProfilePath = joinWin(modelDir, "Qwen4-DFlash2.json");
@@ -149,10 +193,15 @@ export async function prepareStrataLauncher(
   const profile = JSON.parse(content) as Record<string, unknown>;
   const existingArgs = Array.isArray(profile.args) ? (profile.args as string[]).map(String) : [];
 
-  const kvFormat = getCliFlagValue(existingArgs, "--kv") ?? "int8";
-  const plan = computeVramPlan(opts.maxContext, { ecoMode: opts.ecoMode, kvFormat });
+  const kvFormat = (opts.kvFormat ?? getCliFlagValue(existingArgs, "--kv") ?? "int8") as KvCacheFormat;
+  const plan = computeVramPlan(opts.maxContext, {
+    ecoMode: opts.ecoMode,
+    kvFormat,
+    customVramReserveMib: opts.customVramReserveMib,
+  });
 
-  let activeArgs = upsertCliFlag(existingArgs, "--max-context", String(plan.maxContext));
+  let activeArgs = upsertCliFlag(existingArgs, "--kv", plan.kvFormat);
+  activeArgs = upsertCliFlag(activeArgs, "--max-context", String(plan.maxContext));
   activeArgs = upsertCliFlag(activeArgs, "--expert-cache", String(plan.expertCacheSlots));
   activeArgs = upsertCliFlag(activeArgs, "--vram-reserve-mib", String(plan.vramReserveMib));
   activeArgs = upsertCliFlag(
@@ -160,11 +209,63 @@ export async function prepareStrataLauncher(
     "--conversation-cache-mib",
     String(plan.conversationCacheMib),
   );
+  if (typeof opts.specTokens === "number" && opts.specTokens >= 1) {
+    activeArgs = upsertCliFlag(activeArgs, "--spec", String(Math.floor(opts.specTokens)));
+  }
   if (!activeArgs.includes("--kv-grow")) {
     activeArgs.push("--kv-grow");
   }
 
-  const activeProfile = { ...profile, args: activeArgs };
+  const activeProfile: Record<string, unknown> = {
+    ...profile,
+    args: activeArgs,
+  };
+
+  if (typeof opts.draftConf === "number" && Number.isFinite(opts.draftConf)) {
+    const existingUserArgs = Array.isArray(profile.user_args)
+      ? (profile.user_args as string[]).map(String)
+      : [];
+    activeProfile.user_args = upsertCliFlag(existingUserArgs, "--draft-conf", String(opts.draftConf));
+  }
+
+  const sampling: Record<string, number> = {};
+  if (typeof opts.temperature === "number") sampling.temperature = opts.temperature;
+  if (typeof opts.topP === "number") sampling.top_p = opts.topP;
+  if (typeof opts.topK === "number") sampling.top_k = Math.max(1, Math.min(64, Math.round(opts.topK)));
+  if (typeof opts.minP === "number") sampling.min_p = opts.minP;
+  if (Object.keys(sampling).length > 0) {
+    activeProfile.sampling = sampling;
+  }
+
+  if (opts.thinkingEffort) {
+    activeProfile.effort = opts.thinkingEffort;
+    const thinkOnOff = opts.thinkingEffort === "off" ? "off" : "on";
+    activeProfile.thinking = thinkOnOff;
+    activeProfile.ui_thinking_written = thinkOnOff;
+  }
+
+  if (typeof opts.reasoningBudgetTokens === "number" && opts.reasoningBudgetTokens > 0) {
+    activeProfile.reasoning_budget_tokens = Math.floor(opts.reasoningBudgetTokens);
+  } else {
+    delete activeProfile.reasoning_budget_tokens;
+  }
+
+  if (typeof opts.idleUnloadS === "number" && opts.idleUnloadS > 0) {
+    activeProfile.idle_unload_s = opts.idleUnloadS;
+  } else {
+    delete activeProfile.idle_unload_s;
+  }
+
+  if (typeof opts.lazyLoad === "boolean") activeProfile.lazy_load = opts.lazyLoad;
+  if (typeof opts.fitMaxTokens === "boolean") activeProfile.fit_max_tokens = opts.fitMaxTokens;
+  if (typeof opts.engineSilenceS === "number" && opts.engineSilenceS >= 0) {
+    activeProfile.engine_silence_s = opts.engineSilenceS;
+  }
+  if (opts.undeclaredToolCalls) {
+    activeProfile.undeclared_tool_calls = opts.undeclaredToolCalls;
+  }
+  if (typeof opts.apiMonitor === "boolean") activeProfile.api_monitor = opts.apiMonitor;
+
   const appDataDir = await bridge.getAppDataDir();
   const profilePath = joinWin(appDataDir, "profiles", "qwen4-active.json");
   const cmdPath = joinWin(appDataDir, "profiles", "start-qwen4-active.cmd");
@@ -337,6 +438,22 @@ export class ModelManager {
       const generated = await prepareStrataLauncher(this.bridge, this.config.scriptPath, {
         maxContext: desiredContext,
         ecoMode: desiredEco,
+        kvFormat: this.config.kvFormat,
+        customVramReserveMib: this.config.customVramReserveMib,
+        temperature: this.config.temperature,
+        topP: this.config.topP,
+        topK: this.config.topK,
+        minP: this.config.minP,
+        thinkingEffort: this.config.thinkingEffort,
+        reasoningBudgetTokens: this.config.reasoningBudgetTokens,
+        draftConf: this.config.draftConf,
+        specTokens: this.config.specTokens,
+        idleUnloadS: this.config.idleUnloadS,
+        lazyLoad: this.config.lazyLoad,
+        fitMaxTokens: this.config.fitMaxTokens,
+        engineSilenceS: this.config.engineSilenceS,
+        undeclaredToolCalls: this.config.undeclaredToolCalls,
+        apiMonitor: this.config.apiMonitor,
       }).catch(() => null);
       if (generated) {
         launchScript = generated.scriptPath;
