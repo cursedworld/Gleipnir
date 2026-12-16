@@ -1,7 +1,89 @@
-# Tauri + React + Typescript
+# Gleipnir
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+**Gleipnir** — локальное десктопное приложение-агент в стиле Antigravity для локальных LLM (ориентировано на **Qwen4-35B-A3B** через сервер **Strata** на `127.0.0.1:8088`, но совместимо с любым OpenAI-совместимым сервером). Построено на **Tauri v2 (Rust)** + **React + TypeScript**.
 
-## Recommended IDE Setup
+## Возможности
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+- **Агент с инструментами**: чтение, запись и атомарные правки файлов (`read_file`, `write_file`, `edit_file`), поиск по файлам и тексту с учётом `.gitignore` (`list_dir`, `find_files`, `search_text`), выполнение команд Windows PowerShell 5.1 в UTF-8 (`run_command`, `manage_task`).
+- **Подтверждения (Approvals)**: команды терминала и запись файлов за пределами выбранной рабочей папки требуют подтверждения (кнопки *Разрешить / Отклонить / Разрешать всегда в этом чате*; политика настраивается).
+- **Режим планирования и артефакты**: переключение *План / Выполнение*, интерактивный список шагов (`update_steps`), вопросы пользователю (`ask_question`), Markdown-артефакты с рендером диаграмм **Mermaid** (`write_artifact`, `exit_plan_mode` + кнопка *Выполнить план*).
+- **Скиллы (`SKILL.md`)**: автоматическое сканирование существующих папок скиллов (`C:\Users\Example\.agents\skills`, `C:\Users\Example\.gemini\config\plugins`, `%APPDATA%\com.denis.gleipnir\skills`, `<workspace>\.gleipnir\skills`), исключение встроенных Antigravity-скиллов, отключение deprecated-скиллов по умолчанию, бюджет 6000 токенов в системном промпте + инструмент `skill_search`.
+- **Последовательные субагенты и воркфлоу**: `invoke_subagent` (`research` и `self`) и `run_workflow` с опциональной агрегацией — выполняются строго последовательно под один слот локальной модели.
+- **MCP (Model Context Protocol)**: встроенный stdio JSON-RPC 2.0 клиент (`McpHub`), инструмент `call_mcp_tool`, редактор `mcp_config.json` и кнопка импорта серверов из плагинов Antigravity (в отключённом виде с `cwd` плагина).
+- **Веб-поиск и чтение страниц**: `search_web` (DuckDuckGo HTML) и `read_url` (с защитой от CAPTCHA/anti-bot без попыток обхода).
+- **Встроенный редактор и панели**: дерево файлов проекта + локальный **Monaco Editor** (работает полностью оффлайн, сохранение по `Ctrl+S`), вкладки *Артефакты*, *Модель* и *Задачи*.
+- **Интерфейс RU / EN**: переключатель языка в статусной строке и в настройках.
+
+## Требования
+
+- Windows 10/11 (x64) с WebView2 Runtime
+- Node.js 20+ и npm
+- Rust (stable MSVC) + Visual Studio Build Tools (C++) — для сборки из исходников
+- Локальный сервер Strata + модель `D:\test-models\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` (или другой OpenAI-совместимый API)
+
+## Установка и запуск
+
+```powershell
+cd D:\sample-project
+npm install
+
+# Запуск в режиме разработки
+npm run tauri dev
+
+# Релизная сборка (.exe и установщик)
+$env:CARGO_BUILD_JOBS='4'
+npm run tauri build
+```
+
+## Управление моделью и щадящий режим (Eco mode)
+
+Чтобы локальная модель на 35B не перегружала ПК (особенно на 12 ГБ VRAM / 32 ГБ RAM):
+
+- **Автозапуск выключен по умолчанию** (`autoStart: false`) — запуск модели происходит вручную кнопкой *«Запустить модель»* на вкладке **Модель** (или можно включить автозапуск в *Настройках*).
+- **Щадящий режим (Eco mode, включён по умолчанию)**: Gleipnir читает исходный `Qwen4-DFlash2.json` только на чтение (папка `D:\test-models` никогда не изменяется) и генерирует облегчённый профиль `%APPDATA%\com.denis.gleipnir\profiles\qwen4-eco.json` с параметрами:
+  - `--max-context 32768` (вместо 65536)
+  - `--vram-reserve-mib 2560` (вместо 1536 — больше свободной VRAM для Windows и браузера)
+  - `--conversation-cache-mib 128` (вместо 512)
+- **Пониженный приоритет CPU**: процесс модели запускается с флагом `BELOW_NORMAL_PRIORITY_CLASS`, чтобы потоки инференса не вызывали фризы звука и интерфейса Windows.
+- **Автоостановка при выходе**: если Strata была запущена самим Gleipnir, при закрытии приложения дерево процесса автоматически останавливается (внешне запущенный сервер не затрагивается).
+
+## Где хранятся данные
+
+Все пользовательские данные Gleipnir лежат в `%APPDATA%\com.denis.gleipnir`:
+
+- `settings.json` — настройки модели, папок скиллов, политик подтверждения и языка
+- `mcp_config.json` — конфигурация MCP-серверов
+- `skills/` — пользовательские скиллы приложения
+- `conversations/<id>.json` — история чатов
+- `brain/<id>/` — артефакты и сохранённые планы (`plan.md`)
+- `profiles/` — автоматически создаваемый Eco-профиль запуска Strata
+- `logs/model.log` — лог запускаемого сервером процесса модели
+
+## Headless CLI и тесты
+
+Ядро агента можно запускать без графического окна из терминала (полезно для отладки и автоматизации):
+
+```powershell
+# Список найденных скиллов и оценка бюджета токенов
+npm run cli -- --list-skills
+
+# Выполнение задачи (сервер модели должен быть уже запущен, либо добавьте --start-model)
+npm run cli -- --workspace D:\sample-project\sandbox --yes "Создай hello.py и запусти его"
+
+# Режим планирования и кастомный MCP-конфиг
+npm run cli -- --workspace D:\sample-project\sandbox --plan --mcp-config .\mcp.json "Составь план рефакторинга"
+```
+
+Проверка кода и тестов:
+
+```powershell
+npm run typecheck
+npm test
+$env:CARGO_BUILD_JOBS='4'; cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+## Известные ограничения
+
+- **Один слот модели (`parallel: 1`)**: все вызовы LLM (сжатие контекста, субагенты, агрегация `run_workflow`) сериализуются через `AsyncMutex` и выполняются по очереди.
+- **Веб-поиск через DuckDuckGo HTML**: при частых запросах DuckDuckGo может вернуть антибот/CAPTCHA-страницу — в этом случае инструмент возвращает ошибку `search blocked` и не пытается её обходить; чтение конкретных страниц через `read_url` продолжает работать.
+- **Контекстное окно**: при заполнении >75% лимита (`maxContext`) старые реплики автоматически сжимаются в сводку с сохранением целостности пар `tool_calls` ↔ `tool`.
