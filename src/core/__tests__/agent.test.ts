@@ -1,0 +1,252 @@
+import { describe, expect, it } from "vitest";
+import { runAgent, truncateToolResult } from "../agent";
+import type { HostBridge } from "../bridge";
+import { compactMessagesIfNeeded, findSafeCompactionSplit } from "../context";
+import type { ChatMessage, LlmCallOptions, LlmClient, LlmResponse } from "../llm";
+import { applyAtomicEdits } from "../tools/fsTools";
+import { buildToolList } from "../tools/registry";
+
+function createMemoryBridge(initialFiles: Record<string, string> = {}): {
+  bridge: HostBridge;
+  files: Map<string, string>;
+  shellCalls: string[];
+} {
+  const files = new Map<string, string>(Object.entries(initialFiles));
+  const shellCalls: string[] = [];
+
+  const bridge = {
+    getAppDataDir: async () => "E:\\AppData\\gleipnir",
+    fsReadText: async (p: string) => {
+      const content = files.get(p);
+      if (content === undefined) throw new Error(`File not found: ${p}`);
+      return { content, total_lines: content ? content.split("\n").length : 0 };
+    },
+    fsWriteText: async (p: string, content: string, overwrite = false, append = false) => {
+      if (files.has(p) && !overwrite && !append) throw new Error("Exists");
+      if (append && files.has(p)) {
+        files.set(p, files.get(p)! + content);
+      } else {
+        files.set(p, content);
+      }
+    },
+    fsListDir: async () => [],
+    fsStat: async (p: string) => ({
+      exists: files.has(p),
+      is_dir: false,
+      is_file: files.has(p),
+      size: files.get(p)?.length ?? 0,
+      modified_ms: 0,
+    }),
+    fsRemoveFile: async (p: string) => {
+      files.delete(p);
+    },
+    searchText: async () => [],
+    findFiles: async () => [],
+    shellStart: async (cmd: string) => {
+      shellCalls.push(cmd);
+      return "task_1";
+    },
+    shellWriteStdin: async () => {},
+    shellKill: async () => {},
+    shellStatus: async () => ({
+      task_id: "task_1",
+      command: "",
+      cwd: "",
+      running: false,
+      exit_code: 0,
+      output: "ok",
+    }),
+    shellList: async () => [],
+    onShellOutput: async () => () => {},
+    onShellExit: async () => () => {},
+    mcpSpawn: async () => {},
+    mcpSend: async () => {},
+    mcpKill: async () => {},
+    onMcpMessage: async () => () => {},
+    onMcpExit: async () => () => {},
+    modelStart: async () => 1,
+    modelStop: async () => true,
+    modelLogTail: async () => "",
+    fetch: async () => new Response(""),
+  } as unknown as HostBridge;
+
+  return { bridge, files, shellCalls };
+}
+
+function createScriptedLlm(responses: Array<Partial<LlmResponse>>): {
+  llm: LlmClient;
+  seenCalls: LlmCallOptions[];
+} {
+  let idx = 0;
+  const seenCalls: LlmCallOptions[] = [];
+  const llm = {
+    chatCompletion: async (opts: LlmCallOptions): Promise<LlmResponse> => {
+      seenCalls.push(opts);
+      const next = responses[idx++] ?? { content: "done" };
+      return {
+        content: next.content ?? "",
+        reasoningContent: next.reasoningContent ?? "",
+        toolCalls: next.toolCalls ?? [],
+        usage: next.usage ?? {
+          promptTokens: 50,
+          completionTokens: 20,
+          totalTokens: 70,
+          estimated: true,
+        },
+        metrics: next.metrics ?? {
+          ttftMs: 10,
+          totalMs: 50,
+          decodeTps: 100,
+          toolCallSource: (next.toolCalls?.length ?? 0) > 0 ? "structured" : "none",
+        },
+        finishReason: next.finishReason ?? "stop",
+      };
+    },
+  } as unknown as LlmClient;
+  return { llm, seenCalls };
+}
+
+describe("edit_file atomic edits", () => {
+  it("handles success, not-found, multi-match, and atomic Edits[] rollback", () => {
+    const src = "alpha\nbeta\ngamma\nbeta\n";
+
+    // Single unique edit succeeds
+    const ok = applyAtomicEdits(src, [{ Target: "gamma", Replacement: "GAMMA" }]);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.content).toBe("alpha\nbeta\nGAMMA\nbeta\n");
+
+    // Target not found
+    const missing = applyAtomicEdits(src, [{ Target: "delta", Replacement: "x" }]);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error).toContain("not found");
+
+    // Multi-match rejected
+    const multi = applyAtomicEdits(src, [{ Target: "beta", Replacement: "B" }]);
+    expect(multi.ok).toBe(false);
+    if (!multi.ok) expect(multi.error).toContain("matched 2 times");
+
+    // Atomic multi-edit: all valid succeeds
+    const atomicOk = applyAtomicEdits(src, [
+      { Target: "alpha", Replacement: "ALPHA" },
+      { Target: "gamma", Replacement: "GAMMA" },
+    ]);
+    expect(atomicOk.ok).toBe(true);
+    if (atomicOk.ok) expect(atomicOk.content).toBe("ALPHA\nbeta\nGAMMA\nbeta\n");
+
+    // Atomic multi-edit: one failure rejects all
+    const atomicFail = applyAtomicEdits(src, [
+      { Target: "alpha", Replacement: "ALPHA" },
+      { Target: "missing", Replacement: "X" },
+    ]);
+    expect(atomicFail.ok).toBe(false);
+  });
+});
+
+describe("tool result truncation", () => {
+  it("truncates strings over 12000 chars with marker", () => {
+    const big = "a".repeat(12500);
+    const out = truncateToolResult(big);
+    expect(out.length).toBeLessThan(12100);
+    expect(out).toContain("[truncated 500 chars]");
+  });
+});
+
+describe("context compaction", () => {
+  it("never separates an assistant tool_calls message from its tool results", async () => {
+    const bigText = "x".repeat(2000);
+    const messages: ChatMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: `turn 1 ${bigText}` },
+      { role: "assistant", content: `reply 1 ${bigText}` },
+      { role: "user", content: `turn 2 ${bigText}` },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "tc_1", type: "function", function: { name: "read_file", arguments: "{}" } }],
+      },
+      { role: "tool", tool_call_id: "tc_1", content: "file content" },
+      { role: "assistant", content: "got it" },
+    ];
+
+    // keepTail=2 would naively land on the tool message (index 5); safe split must keep index 4 (assistant tool_calls) together with index 5 (tool)
+    const split = findSafeCompactionSplit(messages, 2);
+    expect(split).toBe(4);
+    expect(messages[split].role).toBe("assistant");
+    expect(messages[split].tool_calls?.length).toBe(1);
+
+    const { llm } = createScriptedLlm([{ content: "- Summary bullet" }]);
+    const compacted = await compactMessagesIfNeeded(messages, {
+      maxContext: 1000,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "m",
+      llm,
+      keepTail: 2,
+    });
+    expect(compacted.compacted).toBe(true);
+    expect(compacted.messages[0].role).toBe("system");
+    expect(compacted.messages[1].content).toContain("[Conversation summary]");
+    // Verify assistant tool_calls is still immediately followed by its tool response
+    const assistantIdx = compacted.messages.findIndex((m) => (m.tool_calls?.length ?? 0) > 0);
+    expect(assistantIdx).toBeGreaterThan(1);
+    expect(compacted.messages[assistantIdx + 1].role).toBe("tool");
+    expect(compacted.messages[assistantIdx + 1].tool_call_id).toBe("tc_1");
+  });
+});
+
+describe("plan mode tool filter", () => {
+  it("excludes mutating tools in plan mode and excludes exit_plan_mode in execute mode", () => {
+    const planTools = buildToolList({ mode: "plan" }).map((t) => t.name);
+    expect(planTools).toContain("read_file");
+    expect(planTools).toContain("search_text");
+    expect(planTools).toContain("write_artifact");
+    expect(planTools).toContain("ask_question");
+    expect(planTools).toContain("update_steps");
+    expect(planTools).toContain("exit_plan_mode");
+    expect(planTools).not.toContain("write_file");
+    expect(planTools).not.toContain("edit_file");
+    expect(planTools).not.toContain("run_command");
+
+    const execTools = buildToolList({ mode: "execute" }).map((t) => t.name);
+    expect(execTools).toContain("write_file");
+    expect(execTools).toContain("edit_file");
+    expect(execTools).toContain("run_command");
+    expect(execTools).not.toContain("exit_plan_mode");
+  });
+});
+
+describe("agent loop approval deny", () => {
+  it("returns user denied tool result without executing the shell command", async () => {
+    const { bridge, shellCalls } = createMemoryBridge();
+    const { llm } = createScriptedLlm([
+      {
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "run_command",
+            argumentsRaw: JSON.stringify({ CommandLine: "Remove-Item foo" }),
+          },
+        ],
+      },
+      { content: "Understood, I did not run the command." },
+    ]);
+
+    const res = await runAgent({
+      bridge,
+      llm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c1",
+      conversationId: "c1",
+      mode: "execute",
+      messages: [{ role: "user", content: "delete foo" }],
+      commandPolicy: "ask",
+      onApprovalRequest: async () => "deny",
+    });
+
+    expect(shellCalls).toHaveLength(0);
+    const toolMsg = res.messages.find((m) => m.role === "tool");
+    expect(toolMsg?.content).toContain("User denied");
+    expect(res.finalText).toContain("did not run");
+  });
+});

@@ -1,0 +1,168 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { NodeBridge } from "./nodeBridge";
+import { runAgent } from "../src/core/agent";
+import { estimateTokens, LlmClient } from "../src/core/llm";
+import { DEFAULT_MODEL_CONFIG, ModelManager } from "../src/core/model";
+import { buildSystemPrompt, type AgentMode } from "../src/core/systemPrompt";
+import { buildToolList } from "../src/core/tools/registry";
+import { toToolDefinition } from "../src/core/tools/types";
+
+interface CliArgs {
+  workspace: string;
+  yes: boolean;
+  mode: AgentMode;
+  prompt: string;
+  listSkills: boolean;
+}
+
+function parseCliArgs(argv: string[]): CliArgs {
+  let workspace = process.cwd();
+  let yes = false;
+  let mode: AgentMode = "execute";
+  let listSkills = false;
+  const positional: string[] = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--workspace" && argv[i + 1]) {
+      workspace = argv[++i];
+    } else if (a === "--yes" || a === "-y") {
+      yes = true;
+    } else if (a === "--plan") {
+      mode = "plan";
+    } else if (a === "--list-skills") {
+      listSkills = true;
+    } else {
+      positional.push(a);
+    }
+  }
+
+  return {
+    workspace: path.resolve(workspace),
+    yes,
+    mode,
+    prompt: positional.join(" ").trim(),
+    listSkills,
+  };
+}
+
+async function ensureModelReady(bridge: NodeBridge): Promise<string> {
+  const manager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
+  let status = await manager.checkNow();
+  if (status.state !== "ready") {
+    console.error("Model not running, starting Strata...");
+    await manager.start();
+    const deadline = Date.now() + 300_000;
+    while (Date.now() < deadline) {
+      status = await manager.checkNow();
+      if (status.state === "ready") break;
+      if (status.state === "error") throw new Error(status.error ?? "Model start error");
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  if (status.state !== "ready" || !status.modelId) {
+    throw new Error("Model server is not ready at " + DEFAULT_MODEL_CONFIG.baseUrl);
+  }
+  return status.modelId;
+}
+
+async function main() {
+  const args = parseCliArgs(process.argv.slice(2));
+  const bridge = new NodeBridge();
+
+  if (args.listSkills) {
+    console.log("Skills loader will be wired in Phase 4.");
+    return;
+  }
+
+  if (!args.prompt) {
+    console.error("Usage: npm run cli -- [--workspace DIR] [--yes] [--plan] \"<prompt>\"");
+    process.exit(1);
+  }
+
+  fs.mkdirSync(args.workspace, { recursive: true });
+  const appDataDir = await bridge.getAppDataDir();
+  const conversationId = crypto.randomUUID().slice(0, 8);
+  const artifactsDir = path.join(appDataDir, "brain", conversationId);
+
+  const modelId = await ensureModelReady(bridge);
+  const llm = new LlmClient(bridge);
+
+  const sysPrompt = buildSystemPrompt({
+    workspacePath: args.workspace,
+    artifactsDir,
+    mode: args.mode,
+  });
+  const toolDefs = buildToolList({ mode: args.mode }).map(toToolDefinition);
+  const sysTokens = estimateTokens(sysPrompt);
+  const toolTokens = estimateTokens(JSON.stringify(toolDefs));
+  console.log(
+    `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys=${sysTokens} tok, tools=${toolTokens} tok)`,
+  );
+
+  let streamedOnLine = false;
+  const result = await runAgent({
+    bridge,
+    llm,
+    baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
+    model: modelId,
+    workspacePath: args.workspace,
+    artifactsDir,
+    conversationId,
+    mode: args.mode,
+    messages: [{ role: "user", content: args.prompt }],
+    commandPolicy: args.yes ? "auto" : "ask",
+    outsideWorkspaceWritePolicy: args.yes ? "auto" : "ask",
+    onApprovalRequest: async (req) => {
+      if (args.yes) return "allow";
+      console.log(`\n[APPROVAL DENIED in non-interactive CLI] ${req.title}: ${req.detail}`);
+      return "deny";
+    },
+    onEvent: (ev) => {
+      switch (ev.type) {
+        case "text-delta":
+          process.stdout.write(ev.delta);
+          streamedOnLine = true;
+          break;
+        case "tool-start":
+          if (streamedOnLine) {
+            process.stdout.write("\n");
+            streamedOnLine = false;
+          }
+          console.log(`\n[TOOL] ${ev.name}(${ev.argumentsRaw.slice(0, 200)})`);
+          break;
+        case "tool-result":
+          console.log(
+            `[RESULT${ev.isError ? " ERR" : ""}] ${ev.name}:\n${ev.output.slice(0, 600)}`,
+          );
+          break;
+        case "usage":
+          if (streamedOnLine) {
+            process.stdout.write("\n");
+            streamedOnLine = false;
+          }
+          console.log(
+            `[METRICS] ${ev.metrics.decodeTps} tok/s | TTFT=${ev.metrics.ttftMs}ms | prompt=${ev.usage.promptTokens} comp=${ev.usage.completionTokens} | ctx~${ev.estimatedContextTokens}`,
+          );
+          break;
+        case "done":
+          console.log(`\n[DONE] steps=${ev.stepsUsed} stoppedForPlan=${ev.stoppedForPlan}`);
+          break;
+        case "error":
+          console.error(`\n[ERROR] ${ev.message}`);
+          break;
+      }
+    },
+  });
+
+  if (!result.finalText && result.stepsUsed === 0) {
+    process.exit(1);
+  }
+}
+
+main().catch((err) => {
+  console.error("CLI failed:", err);
+  process.exit(1);
+});
