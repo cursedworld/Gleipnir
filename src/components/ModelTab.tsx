@@ -104,8 +104,10 @@ export const ModelTab: React.FC = () => {
             {t("model.vramSummary", {
               kv: vramPlan.kvFormat,
               kvMib: vramPlan.kvMib.toLocaleString(),
+              startupSlots: vramPlan.startupExpertSlots.toLocaleString(),
               slots: vramPlan.expertCacheSlots.toLocaleString(),
               expGib: vramPlan.expertCacheGib.toFixed(2),
+              reserveMib: vramPlan.vramReserveMib.toLocaleString(),
               freeGib: Math.max(0, vramPlan.guaranteedFreeMib / 1024).toFixed(2),
             })}
           </div>

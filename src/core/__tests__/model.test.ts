@@ -67,6 +67,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
         expect(plans[2].expertCacheSlots).toBeGreaterThan(plans[3].expertCacheSlots);
 
         for (const p of plans) {
+          expect(p.startupExpertSlots).toBeGreaterThanOrEqual(p.expertCacheSlots);
           expect(p.guaranteedFreeMib).toBeGreaterThanOrEqual(1024);
           expect(p.vramOverflowWarning).toBe(false);
         }
@@ -76,6 +77,16 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     // 256K + fp16 overflows 12 GB safely and flags warning
     const overflow = computeVramPlan(262144, { ecoMode: false, kvFormat: "fp16" });
     expect(overflow.vramOverflowWarning).toBe(true);
+
+    // Custom 896 MiB reserve must NOT be clamped up to 1024 or inflated by kvGrowthMib
+    const custom896 = computeVramPlan(131072, {
+      ecoMode: false,
+      kvFormat: "int8",
+      customVramReserveMib: 896,
+    });
+    expect(custom896.vramReserveMib).toBe(896);
+    expect(custom896.peakVramMib).toBeGreaterThanOrEqual(11_000);
+    expect(custom896.guaranteedFreeMib).toBeGreaterThanOrEqual(896);
   });
 
   it("writes all Strata settings and calibrated flags into qwen4-active.json without touching source", async () => {
@@ -87,8 +98,9 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
 
     const res = await prepareStrataLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd", {
       maxContext: 131072,
-      ecoMode: true,
+      ecoMode: false,
       kvFormat: "k8v4",
+      customVramReserveMib: 896,
       temperature: 0.7,
       topP: 0.9,
       topK: 40,
@@ -112,8 +124,8 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     const args = active.args as string[];
     expect(flagValue(args, "--kv")).toBe("k8v4");
     expect(flagValue(args, "--max-context")).toBe("131072");
-    expect(flagValue(args, "--expert-cache")).toBe(String(res!.plan.expertCacheSlots));
-    expect(flagValue(args, "--vram-reserve-mib")).toBe(String(res!.plan.vramReserveMib));
+    expect(flagValue(args, "--expert-cache")).toBe("auto");
+    expect(flagValue(args, "--vram-reserve-mib")).toBe("896");
     expect(flagValue(args, "--spec")).toBe("4");
     expect(flagValue(active.user_args as string[], "--draft-conf")).toBe("0.45");
     expect(active.sampling).toEqual({ temperature: 0.7, top_p: 0.9, top_k: 40, min_p: 0.05 });

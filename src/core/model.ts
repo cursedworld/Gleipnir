@@ -45,6 +45,7 @@ export interface VramBudgetPlan {
   kvGrowthMib: number;
   osHeadroomMib: number;
   vramReserveMib: number;
+  startupExpertSlots: number;
   expertCacheSlots: number;
   expertCacheGib: number;
   conversationCacheMib: number;
@@ -63,7 +64,8 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   kvFormat: "int8",
 };
 
-// Calibrated from Strata qwen4_fit.py + live RTX 4070 Super screenshot (10.5 GB / 12 GB with 4,336 experts @ 64K)
+// Calibrated from Strata qwen4_fit.py + live RTX 4070 Super logs & screenshots:
+// 3,745 slots = 4.12 GiB (1.13 MiB/slot), init 16K int8 KV = 205 MiB, fixed trunk + DFlash2 + WDDM ≈ 5,632 MiB
 const KV_BYTES_PER_TOKEN: Record<string, number> = {
   fp16: 20_480,
   int8: 10_560,
@@ -73,16 +75,15 @@ const KV_BYTES_PER_TOKEN: Record<string, number> = {
 };
 const INDEXER_BYTES_PER_TOKEN = 1_280;
 const GDN_STATE_BYTES = 62_914_560; // 30 * 32 * 128 * 128 * 4 (~60 MiB)
-const NON_EXPERT_FIXED_MIB = 5_760; // dense trunk + projections + CUDA ctx + DFlash2 draft + WDDM overhead
-const SAFETY_MARGIN_MIB = 256; // CUDA graph capture & prefill activation spikes
-const FIXED_TOTAL_MIB = NON_EXPERT_FIXED_MIB + SAFETY_MARGIN_MIB; // 6,016 MiB
+const NON_EXPERT_FIXED_MIB = 5_632; // dense trunk + projections + CUDA ctx + DFlash2 draft + WDDM overhead
 const EXPERT_SLOT_MIB = 1.13;
-const INITIAL_KV_GROW_MIB = 220; // elastic K/V starts around 16K cells (~0.20 GiB)
+const INITIAL_KV_GROW_MIB = 205; // elastic K/V starts around 16K cells (~0.20 GiB)
 
 /**
  * Calibrated VRAM budget planner for Qwen4-35B-A3B on Strata (default RTX 4070 Super 12,282 MiB).
- * Guarantees >= 1.25 GiB free VRAM in normal mode (>= 1.75 GiB in Eco) even at 100% context fill,
- * and flags `vramOverflowWarning` if the chosen KV format + context exceeds the card safely.
+ * With Strata's `--kv-grow` + `--expert-cache auto`, elastic KV growth dynamically borrows cold
+ * expert slots inside the SAME VRAM ceiling (`totalCardVramMib - vramReserveMib`), so we pass the
+ * exact user/mode reserve to `--vram-reserve-mib` without double-counting KV growth.
  */
 export function computeVramPlan(
   maxContext: number,
@@ -103,25 +104,35 @@ export function computeVramPlan(
   );
   const osHeadroomMib =
     opts?.customVramReserveMib != null && Number.isFinite(opts.customVramReserveMib)
-      ? Math.max(1_024, Math.floor(opts.customVramReserveMib))
+      ? Math.max(512, Math.floor(opts.customVramReserveMib))
       : ecoMode
         ? 1_792
-        : 1_280;
+        : 1_024;
 
-  const rawAvailableForExpertsMib = totalCardVramMib - FIXED_TOTAL_MIB - kvMib - osHeadroomMib;
-  const vramOverflowWarning = rawAvailableForExpertsMib < 1_152;
+  // Elastic --kv-grow trades expert slots for KV cells inside the same VRAM cap,
+  // so Strata's --vram-reserve-mib must equal the exact desired free headroom.
+  const vramReserveMib = osHeadroomMib;
+  const kvGrowthMib = Math.max(0, kvMib - INITIAL_KV_GROW_MIB);
+
+  const initKvMib = Math.min(kvMib, INITIAL_KV_GROW_MIB);
+  const startupAvailableMib = totalCardVramMib - NON_EXPERT_FIXED_MIB - initKvMib - vramReserveMib;
+  const startupExpertSlots =
+    startupAvailableMib <= 0
+      ? 512
+      : Math.max(1_024, Math.min(6_000, Math.floor(startupAvailableMib / EXPERT_SLOT_MIB)));
+
+  const fullCtxAvailableMib = totalCardVramMib - NON_EXPERT_FIXED_MIB - kvMib - vramReserveMib;
+  const vramOverflowWarning = fullCtxAvailableMib < 1_152;
 
   const expertCacheSlots =
-    rawAvailableForExpertsMib <= 0
+    fullCtxAvailableMib <= 0
       ? 512
-      : Math.max(1_024, Math.min(5_600, Math.floor(rawAvailableForExpertsMib / EXPERT_SLOT_MIB)));
+      : Math.max(1_024, Math.min(startupExpertSlots, Math.floor(fullCtxAvailableMib / EXPERT_SLOT_MIB)));
   const expertCacheGib = Number(((expertCacheSlots * EXPERT_SLOT_MIB) / 1024).toFixed(2));
 
-  const kvGrowthMib = Math.max(0, kvMib - INITIAL_KV_GROW_MIB);
-  const vramReserveMib = osHeadroomMib + kvGrowthMib;
   const conversationCacheMib = ecoMode ? 128 : maxContext >= 131_072 ? 256 : 512;
 
-  const peakVramMib = FIXED_TOTAL_MIB + kvMib + Math.ceil(expertCacheSlots * EXPERT_SLOT_MIB);
+  const peakVramMib = NON_EXPERT_FIXED_MIB + kvMib + Math.ceil(expertCacheSlots * EXPERT_SLOT_MIB);
   const guaranteedFreeMib = totalCardVramMib - peakVramMib;
 
   return {
@@ -131,6 +142,7 @@ export function computeVramPlan(
     kvGrowthMib,
     osHeadroomMib,
     vramReserveMib,
+    startupExpertSlots,
     expertCacheSlots,
     expertCacheGib,
     conversationCacheMib,
@@ -202,7 +214,7 @@ export async function prepareStrataLauncher(
 
   let activeArgs = upsertCliFlag(existingArgs, "--kv", plan.kvFormat);
   activeArgs = upsertCliFlag(activeArgs, "--max-context", String(plan.maxContext));
-  activeArgs = upsertCliFlag(activeArgs, "--expert-cache", String(plan.expertCacheSlots));
+  activeArgs = upsertCliFlag(activeArgs, "--expert-cache", "auto");
   activeArgs = upsertCliFlag(activeArgs, "--vram-reserve-mib", String(plan.vramReserveMib));
   activeArgs = upsertCliFlag(
     activeArgs,

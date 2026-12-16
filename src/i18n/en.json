@@ -123,7 +123,7 @@
     "profileEco": "Eco",
     "profileFull": "Full",
     "vramBudget": "VRAM budget (12 GB)",
-    "vramSummary": "KV ({{kv}}): ~{{kvMib}} MiB · Experts: {{slots}} slots ({{expGib}} GiB) · Free: ≥{{freeGib}} GiB",
+    "vramSummary": "KV ({{kv}}): up to ~{{kvMib}} MiB (elastic) · Experts: ~{{startupSlots}} → {{slots}} · VRAM reserve: {{reserveMib}} MiB",
     "vramOverflowWarning": "Selected context and KV exceed 12 GB VRAM. Use int8 / k8v4 / q4_0 or lower context.",
     "logs": "Server log",
     "noLogs": "Log is empty"
