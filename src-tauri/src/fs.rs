@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -224,6 +225,52 @@ pub async fn fs_remove_file(path: String) -> Result<(), String> {
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+pub fn write_binary_impl(path: &str, base64_data: &str) -> Result<(), String> {
+    let bytes = BASE64
+        .decode(base64_data.trim())
+        .map_err(|e| format!("Invalid base64 payload: {}", e))?;
+    let p = Path::new(path);
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
+        }
+    }
+    fs::write(p, &bytes).map_err(|e| format!("Failed to write binary '{}': {}", path, e))
+}
+
+pub fn read_binary_base64_impl(path: &str, max_bytes: usize) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+    if meta.len() as usize > max_bytes {
+        return Err(format!(
+            "File '{}' ({} bytes) exceeds max limit of {} bytes",
+            path,
+            meta.len(),
+            max_bytes
+        ));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+    Ok(BASE64.encode(bytes))
+}
+
+#[tauri::command]
+pub async fn fs_write_binary(path: String, base64_data: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || write_binary_impl(&path, &base64_data))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn fs_read_binary_base64(
+    path: String,
+    max_bytes: Option<usize>,
+) -> Result<String, String> {
+    let limit = max_bytes.unwrap_or(10 * 1024 * 1024);
+    tokio::task::spawn_blocking(move || read_binary_base64_impl(&path, limit))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +338,22 @@ mod tests {
 
         let stat = stat_impl(&path).unwrap();
         assert!(stat.exists && stat.is_file && !stat.is_dir);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_binary_base64_roundtrip() {
+        let dir = temp_dir("bin_b64");
+        let file = dir.join("img.png");
+        let path = file.to_string_lossy().to_string();
+        let raw = vec![0x89u8, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0x10];
+        let encoded = BASE64.encode(&raw);
+
+        write_binary_impl(&path, &encoded).unwrap();
+        let read_back = read_binary_base64_impl(&path, 1024).unwrap();
+        assert_eq!(read_back, encoded);
+        assert!(read_binary_base64_impl(&path, 4).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

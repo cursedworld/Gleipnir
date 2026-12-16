@@ -85,6 +85,8 @@ export interface RunAgentOptions {
   isSubagent?: boolean;
   maxSteps?: number;
   maxContext?: number;
+  autoCompactEnabled?: boolean;
+  autoCompactPercent?: number;
   temperature?: number;
   signal?: AbortSignal;
   approvalState?: ApprovalState;
@@ -281,6 +283,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         model: opts.model,
         llm: opts.llm,
         signal: opts.signal,
+        autoCompactEnabled: opts.autoCompactEnabled,
+        autoCompactPercent: opts.autoCompactPercent,
       });
       messages = compacted.messages;
       if (compacted.compacted) {

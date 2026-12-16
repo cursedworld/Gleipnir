@@ -33,6 +33,8 @@ pub fn run() {
             fs::fs_list_dir,
             fs::fs_stat,
             fs::fs_remove_file,
+            fs::fs_write_binary,
+            fs::fs_read_binary_base64,
             search::search_text,
             search::find_files,
             shell::shell_start,

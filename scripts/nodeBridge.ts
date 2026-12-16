@@ -170,6 +170,21 @@ export class NodeBridge implements HostBridge {
     await fsp.unlink(targetPath);
   }
 
+  async fsWriteBinary(filePath: string, base64Data: string): Promise<void> {
+    await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    const buf = Buffer.from(base64Data.trim(), "base64");
+    await fsp.writeFile(filePath, buf);
+  }
+
+  async fsReadBinaryBase64(filePath: string, maxBytes = 10 * 1024 * 1024): Promise<string> {
+    const st = await fsp.stat(filePath);
+    if (st.size > maxBytes) {
+      throw new Error(`File '${filePath}' (${st.size} bytes) exceeds max limit of ${maxBytes} bytes`);
+    }
+    const buf = await fsp.readFile(filePath);
+    return buf.toString("base64");
+  }
+
   private async walkFiles(root: string, out: string[], maxFiles = 10000): Promise<void> {
     if (out.length >= maxFiles) return;
     let entries: fs.Dirent[];

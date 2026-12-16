@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CONTEXT_PRESETS } from "../core/settings";
 import { useAppStore } from "../store/appStore";
 
 export const ModelTab: React.FC = () => {
@@ -9,8 +10,11 @@ export const ModelTab: React.FC = () => {
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
   const ecoMode = useAppStore((s) => s.settings.model.ecoMode);
   const baseUrl = useAppStore((s) => s.settings.model.baseUrl);
+  const pendingRestartForContext = useAppStore((s) => s.pendingRestartForContext);
+  const setContextPreset = useAppStore((s) => s.setContextPreset);
   const startModel = useAppStore((s) => s.startModel);
   const stopModel = useAppStore((s) => s.stopModel);
+  const restartModel = useAppStore((s) => s.restartModel);
   const getModelLogTail = useAppStore((s) => s.getModelLogTail);
 
   const [logs, setLogs] = useState("");
@@ -56,9 +60,18 @@ export const ModelTab: React.FC = () => {
         </div>
         <div className="info-row">
           <span className="muted">{t("model.contextLimit")}</span>
-          <span className="mono">
-            {maxContext.toLocaleString()} · {ecoMode ? t("model.profileEco") : t("model.profileFull")}
-          </span>
+          <div className="ctx-preset-row">
+            {CONTEXT_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                className={`preset-pill ${maxContext === preset ? "active" : ""}`}
+                onClick={() => void setContextPreset(preset)}
+              >
+                {Math.round(preset / 1024)}K
+              </button>
+            ))}
+            <span className="muted">· {ecoMode ? t("model.profileEco") : t("model.profileFull")}</span>
+          </div>
         </div>
         {modelStatus.error && <div className="notice-bar notice-error">{modelStatus.error}</div>}
         <div className="btn-row">
@@ -76,6 +89,11 @@ export const ModelTab: React.FC = () => {
           >
             ■ {t("model.stop")}
           </button>
+          {(pendingRestartForContext || modelStatus.state === "ready") && (
+            <button className="btn btn-secondary btn-sm" onClick={() => void restartModel()}>
+              ↻ {t("model.restart")}
+            </button>
+          )}
         </div>
       </div>
 

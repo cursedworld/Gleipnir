@@ -6,6 +6,8 @@ export interface ModelStatusSnapshot {
   state: ModelState;
   modelId: string | null;
   error: string | null;
+  launchedMaxContext: number | null;
+  launchedEcoMode: boolean | null;
 }
 
 export interface ModelConfig {
@@ -13,6 +15,7 @@ export interface ModelConfig {
   scriptPath: string;
   scriptArgs: string[];
   ecoMode?: boolean;
+  maxContext?: number;
 }
 
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
@@ -20,6 +23,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   scriptPath: "D:\\test-models\\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS\\Start Qwen4.cmd",
   scriptArgs: ["--server-only"],
   ecoMode: true,
+  maxContext: 65536,
 };
 
 function dirName(filePath: string): string {
@@ -48,13 +52,14 @@ function upsertCliFlag(args: string[], flag: string, value: string): string[] {
 }
 
 /**
- * Generates an eco Strata profile + wrapper script inside Gleipnir's appData dir
- * (never modifying D:\test-models) with higher VRAM reserve (2560 MiB),
- * 32K context, and smaller conversation cache (128 MiB).
+ * Generates an active Strata profile + wrapper script inside Gleipnir's appData dir
+ * (never modifying D:\test-models) with the chosen --max-context (32K/64K/128K/256K)
+ * and optional Eco mode VRAM/cache settings.
  */
-export async function prepareEcoLauncher(
+export async function prepareStrataLauncher(
   bridge: HostBridge,
   originalScriptPath: string,
+  opts: { maxContext: number; ecoMode: boolean },
 ): Promise<{ scriptPath: string; args: string[] } | null> {
   const modelDir = dirName(originalScriptPath);
   const sourceProfilePath = joinWin(modelDir, "Qwen4-DFlash2.json");
@@ -65,16 +70,18 @@ export async function prepareEcoLauncher(
   const profile = JSON.parse(content) as Record<string, unknown>;
   const existingArgs = Array.isArray(profile.args) ? (profile.args as string[]).map(String) : [];
 
-  let ecoArgs = upsertCliFlag(existingArgs, "--max-context", "32768");
-  ecoArgs = upsertCliFlag(ecoArgs, "--vram-reserve-mib", "2560");
-  ecoArgs = upsertCliFlag(ecoArgs, "--conversation-cache-mib", "128");
+  let activeArgs = upsertCliFlag(existingArgs, "--max-context", String(opts.maxContext));
+  if (opts.ecoMode) {
+    activeArgs = upsertCliFlag(activeArgs, "--vram-reserve-mib", "2560");
+    activeArgs = upsertCliFlag(activeArgs, "--conversation-cache-mib", "128");
+  }
 
-  const ecoProfile = { ...profile, args: ecoArgs };
+  const activeProfile = { ...profile, args: activeArgs };
   const appDataDir = await bridge.getAppDataDir();
-  const ecoProfilePath = joinWin(appDataDir, "profiles", "qwen4-eco.json");
-  const ecoCmdPath = joinWin(appDataDir, "profiles", "start-qwen4-eco.cmd");
+  const profilePath = joinWin(appDataDir, "profiles", "qwen4-active.json");
+  const cmdPath = joinWin(appDataDir, "profiles", "start-qwen4-active.cmd");
 
-  await bridge.fsWriteText(ecoProfilePath, JSON.stringify(ecoProfile, null, 2), true, false);
+  await bridge.fsWriteText(profilePath, JSON.stringify(activeProfile, null, 2), true, false);
 
   const strataHome = joinWin(modelDir, "strata-state");
   const strataRuntime = joinWin(strataHome, "runtime");
@@ -92,14 +99,25 @@ export async function prepareEcoLauncher(
     "setlocal",
     `set "STRATA_HOME=${strataHome}"`,
     `set "STRATA_RUNTIME_DIR=${strataRuntime}"`,
-    "set \"PYTHONUTF8=1\"",
-    `call "${strataCmd}" serve --profile "${ecoProfilePath}" --host ${host} --port ${port} --offline`,
+    'set "PYTHONUTF8=1"',
+    `call "${strataCmd}" serve --profile "${profilePath}" --host ${host} --port ${port} --offline`,
     "exit /b %errorlevel%",
     "",
   ].join("\r\n");
 
-  await bridge.fsWriteText(ecoCmdPath, cmdScript, true, false);
-  return { scriptPath: ecoCmdPath, args: [] };
+  await bridge.fsWriteText(cmdPath, cmdScript, true, false);
+  return { scriptPath: cmdPath, args: [] };
+}
+
+/** Backwards-compatible helper for 32K Eco launcher */
+export function prepareEcoLauncher(
+  bridge: HostBridge,
+  originalScriptPath: string,
+): Promise<{ scriptPath: string; args: string[] } | null> {
+  return prepareStrataLauncher(bridge, originalScriptPath, {
+    maxContext: 32768,
+    ecoMode: true,
+  });
 }
 
 export class ModelManager {
@@ -109,6 +127,8 @@ export class ModelManager {
     state: "stopped",
     modelId: null,
     error: null,
+    launchedMaxContext: null,
+    launchedEcoMode: null,
   };
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<(s: ModelStatusSnapshot) => void>();
@@ -137,7 +157,9 @@ export class ModelManager {
     const changed =
       next.state !== this.snapshot.state ||
       next.modelId !== this.snapshot.modelId ||
-      next.error !== this.snapshot.error;
+      next.error !== this.snapshot.error ||
+      next.launchedMaxContext !== this.snapshot.launchedMaxContext ||
+      next.launchedEcoMode !== this.snapshot.launchedEcoMode;
     this.snapshot = next;
     if (changed) {
       for (const cb of this.listeners) cb(this.getSnapshot());
@@ -155,7 +177,13 @@ export class ModelManager {
         const id = json.data?.[0]?.id ?? null;
         if (id) {
           this.startingSince = null;
-          this.emit({ state: "ready", modelId: id, error: null });
+          this.emit({
+            state: "ready",
+            modelId: id,
+            error: null,
+            launchedMaxContext: this.snapshot.launchedMaxContext,
+            launchedEcoMode: this.snapshot.launchedEcoMode,
+          });
           return this.getSnapshot();
         }
       }
@@ -172,12 +200,26 @@ export class ModelManager {
           state: "error",
           modelId: null,
           error: "Timed out waiting for model server (>300s)",
+          launchedMaxContext: null,
+          launchedEcoMode: null,
         });
       } else {
-        this.emit({ state: "starting", modelId: null, error: null });
+        this.emit({
+          state: "starting",
+          modelId: null,
+          error: null,
+          launchedMaxContext: this.snapshot.launchedMaxContext,
+          launchedEcoMode: this.snapshot.launchedEcoMode,
+        });
       }
     } else if (this.snapshot.state !== "error") {
-      this.emit({ state: "stopped", modelId: null, error: null });
+      this.emit({
+        state: "stopped",
+        modelId: null,
+        error: null,
+        launchedMaxContext: null,
+        launchedEcoMode: null,
+      });
     }
     return this.getSnapshot();
   }
@@ -188,18 +230,28 @@ export class ModelManager {
       return current;
     }
 
+    const desiredContext = this.config.maxContext ?? 65536;
+    const desiredEco = this.config.ecoMode ?? true;
+
     this.startingSince = Date.now();
-    this.emit({ state: "starting", modelId: null, error: null });
+    this.emit({
+      state: "starting",
+      modelId: null,
+      error: null,
+      launchedMaxContext: desiredContext,
+      launchedEcoMode: desiredEco,
+    });
     try {
       let launchScript = this.config.scriptPath;
       let launchArgs = this.config.scriptArgs;
 
-      if (this.config.ecoMode) {
-        const eco = await prepareEcoLauncher(this.bridge, this.config.scriptPath).catch(() => null);
-        if (eco) {
-          launchScript = eco.scriptPath;
-          launchArgs = eco.args;
-        }
+      const generated = await prepareStrataLauncher(this.bridge, this.config.scriptPath, {
+        maxContext: desiredContext,
+        ecoMode: desiredEco,
+      }).catch(() => null);
+      if (generated) {
+        launchScript = generated.scriptPath;
+        launchArgs = generated.args;
       }
 
       await this.bridge.modelStart(launchScript, launchArgs);
@@ -209,6 +261,8 @@ export class ModelManager {
         state: "error",
         modelId: null,
         error: err instanceof Error ? err.message : String(err),
+        launchedMaxContext: null,
+        launchedEcoMode: null,
       });
     }
     return this.getSnapshot();
@@ -217,7 +271,20 @@ export class ModelManager {
   async stop(): Promise<void> {
     this.startingSince = null;
     await this.bridge.modelStop();
+    this.emit({
+      state: "stopped",
+      modelId: null,
+      error: null,
+      launchedMaxContext: null,
+      launchedEcoMode: null,
+    });
     await this.checkNow();
+  }
+
+  async restart(): Promise<ModelStatusSnapshot> {
+    await this.stop();
+    await new Promise((r) => setTimeout(r, 500));
+    return this.start();
   }
 
   async logTail(lines = 100): Promise<string> {

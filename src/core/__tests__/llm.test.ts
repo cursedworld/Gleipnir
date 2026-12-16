@@ -109,4 +109,41 @@ describe("LlmClient SSE parsing", () => {
     processSseDataLine(acc, "data: [DONE]", 100);
     expect(acc.done).toBe(true);
   });
+
+  it("retries multimodal image_url request as text fallback when server returns 400", async () => {
+    let attempts = 0;
+    let secondBody = "";
+    const bridge = makeFakeBridge(async (_url, init) => {
+      attempts++;
+      if (attempts === 1) {
+        return new Response("vision is not enabled", { status: 400 });
+      }
+      secondBody = String(init?.body ?? "");
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"Got path fallback."}}]}',
+        "data: [DONE]",
+      ]);
+    });
+
+    const client = new LlmClient(bridge);
+    const res = await client.chatCompletion({
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "test",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What is in this photo? (saved at E:\\img.png)" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+          ],
+        },
+      ],
+    });
+
+    expect(attempts).toBe(2);
+    expect(secondBody).not.toContain("image_url");
+    expect(secondBody).toContain("vision encoder");
+    expect(res.metrics.visionFallback).toBe(true);
+    expect(res.content).toBe("Got path fallback.");
+  });
 });

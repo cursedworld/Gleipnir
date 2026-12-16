@@ -3,6 +3,10 @@ import { extractFallbackToolCalls, type ParsedToolCall } from "./toolParse";
 
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export interface OpenAIToolCall {
   id: string;
   type: "function";
@@ -14,7 +18,7 @@ export interface OpenAIToolCall {
 
 export interface ChatMessage {
   role: ChatRole;
-  content: string | null;
+  content: string | ChatContentPart[] | null;
   tool_calls?: OpenAIToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -41,6 +45,7 @@ export interface LlmMetrics {
   totalMs: number;
   decodeTps: number;
   toolCallSource: "none" | "structured" | "fallback";
+  visionFallback?: boolean;
 }
 
 export interface LlmResponse {
@@ -68,6 +73,41 @@ export interface LlmCallOptions {
 export function estimateTokens(text: string): number {
   if (!text) return 0;
   return Math.ceil(text.length / 3.5);
+}
+
+export function extractTextFromContent(content: ChatMessage["content"]): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => (part.type === "text" ? part.text : "[image]"))
+    .join("\n");
+}
+
+export function countImageParts(content: ChatMessage["content"]): number {
+  if (!Array.isArray(content)) return 0;
+  return content.filter((p) => p.type === "image_url").length;
+}
+
+export function hasImageParts(messages: ChatMessage[]): boolean {
+  return messages.some((m) => countImageParts(m.content) > 0);
+}
+
+export function stripImagePartsForFallback(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    if (!Array.isArray(m.content)) return m;
+    const imgCount = countImageParts(m.content);
+    if (imgCount === 0) return m;
+    const textParts = m.content
+      .filter((p): p is { type: "text"; text: string } => p.type === "text")
+      .map((p) => p.text)
+      .join("\n");
+    const note =
+      "\n[System note: Image attachment(s) omitted because the active model does not have a vision encoder enabled. Inspect the saved attachment path(s) via tools if needed.]";
+    return {
+      ...m,
+      content: `${textParts}${note}`.trim(),
+    };
+  });
 }
 
 /**
@@ -216,10 +256,13 @@ export class LlmClient {
   }
 
   async chatCompletion(opts: LlmCallOptions): Promise<LlmResponse> {
-    return this.mutex.runExclusive(() => this.chatCompletionUnlocked(opts));
+    return this.mutex.runExclusive(() => this.chatCompletionUnlocked(opts, false));
   }
 
-  private async chatCompletionUnlocked(opts: LlmCallOptions): Promise<LlmResponse> {
+  private async chatCompletionUnlocked(
+    opts: LlmCallOptions,
+    isVisionRetry: boolean,
+  ): Promise<LlmResponse> {
     const url = `${opts.baseUrl.replace(/\/+$/, "")}/chat/completions`;
     const body: Record<string, unknown> = {
       model: opts.model,
@@ -242,6 +285,15 @@ export class LlmClient {
     });
 
     if (!res.ok) {
+      if (!isVisionRetry && (res.status === 400 || res.status === 422) && hasImageParts(opts.messages)) {
+        return this.chatCompletionUnlocked(
+          {
+            ...opts,
+            messages: stripImagePartsForFallback(opts.messages),
+          },
+          true,
+        );
+      }
       const errText = await res.text().catch(() => "");
       throw new Error(`LLM HTTP ${res.status}: ${errText.slice(0, 500)}`);
     }
@@ -278,7 +330,6 @@ export class LlmClient {
         reader.releaseLock();
       }
     } else {
-      // Fallback if response body is not a ReadableStream
       const text = await res.text();
       for (const line of text.split(/\r?\n/)) {
         processSseDataLine(acc, line, Date.now(), {
@@ -314,10 +365,14 @@ export class LlmClient {
       }
     }
 
-    const promptChars = opts.messages.reduce(
-      (sum, m) => sum + (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0),
+    const promptTextChars = opts.messages.reduce(
+      (sum, m) =>
+        sum +
+        extractTextFromContent(m.content).length +
+        (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0),
       0,
     );
+    const imageTokens = opts.messages.reduce((sum, m) => sum + countImageParts(m.content) * 256, 0);
     const completionChars =
       acc.content.length +
       acc.reasoningContent.length +
@@ -328,7 +383,9 @@ export class LlmClient {
       typeof acc.usage.prompt_tokens === "number" &&
       typeof acc.usage.completion_tokens === "number";
 
-    const promptTokens = hasUsage ? acc.usage!.prompt_tokens! : estimateTokens("x".repeat(promptChars));
+    const promptTokens = hasUsage
+      ? acc.usage!.prompt_tokens!
+      : estimateTokens("x".repeat(promptTextChars)) + imageTokens;
     const completionTokens = hasUsage
       ? acc.usage!.completion_tokens!
       : estimateTokens("x".repeat(completionChars));
@@ -338,7 +395,8 @@ export class LlmClient {
 
     const decodeMs =
       acc.firstTokenAtMs !== null ? Math.max(1, endedAt - acc.firstTokenAtMs) : totalMs;
-    const decodeTps = completionTokens > 0 ? Number(((completionTokens * 1000) / decodeMs).toFixed(1)) : 0;
+    const decodeTps =
+      completionTokens > 0 ? Number(((completionTokens * 1000) / decodeMs).toFixed(1)) : 0;
 
     return {
       content: finalContent,
@@ -355,6 +413,7 @@ export class LlmClient {
         totalMs,
         decodeTps,
         toolCallSource,
+        ...(isVisionRetry ? { visionFallback: true } : {}),
       },
       finishReason: acc.finishReason,
     };

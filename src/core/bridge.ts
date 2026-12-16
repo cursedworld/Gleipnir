@@ -65,6 +65,8 @@ export interface HostBridge {
   fsListDir(path: string): Promise<DirEntry[]>;
   fsStat(path: string): Promise<FileStat>;
   fsRemoveFile(path: string): Promise<void>;
+  fsWriteBinary(path: string, base64Data: string): Promise<void>;
+  fsReadBinaryBase64(path: string, maxBytes?: number): Promise<string>;
 
   searchText(
     root: string,

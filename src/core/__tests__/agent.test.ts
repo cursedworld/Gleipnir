@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { runAgent, truncateToolResult } from "../agent";
 import type { HostBridge } from "../bridge";
-import { compactMessagesIfNeeded, findSafeCompactionSplit } from "../context";
+import { compactMessagesIfNeeded, estimateMessageTokens, findSafeCompactionSplit } from "../context";
 import type { ChatMessage, LlmCallOptions, LlmClient, LlmResponse } from "../llm";
+import { buildSystemPrompt } from "../systemPrompt";
 import { applyAtomicEdits } from "../tools/fsTools";
 import { buildToolList } from "../tools/registry";
 
@@ -211,6 +212,92 @@ describe("plan mode tool filter", () => {
     expect(execTools).toContain("edit_file");
     expect(execTools).toContain("run_command");
     expect(execTools).not.toContain("exit_plan_mode");
+
+    const autoTools = buildToolList({ mode: "auto" }).map((t) => t.name);
+    expect(autoTools).toContain("write_file");
+    expect(autoTools).toContain("update_steps");
+    expect(autoTools).toContain("invoke_subagent");
+    expect(autoTools).not.toContain("exit_plan_mode");
+
+    const autoPrompt = buildSystemPrompt({
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\art",
+      mode: "auto",
+    });
+    expect(autoPrompt).toContain("AUTONOMOUS");
+  });
+
+  it("respects configurable autoCompactPercent, autoCompactEnabled, force, and multimodal token sizing", async () => {
+    // 100KB base64 image should NOT count as ~30,000 text tokens — only ~256 tokens + text
+    const imgMsg: ChatMessage = {
+      role: "user",
+      content: [
+        { type: "text", text: "Check screenshot" },
+        { type: "image_url", image_url: { url: "data:image/png;base64," + "A".repeat(100_000) } },
+      ],
+    };
+    const imgTokens = estimateMessageTokens(imgMsg);
+    expect(imgTokens).toBeLessThan(400);
+    expect(imgTokens).toBeGreaterThan(250);
+
+    // Custom threshold % test
+    const chunk = "z".repeat(700); // ~200 tokens each
+    const msgs: ChatMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: chunk },
+      { role: "assistant", content: chunk },
+      { role: "user", content: chunk },
+      { role: "assistant", content: chunk },
+      { role: "user", content: "tail" },
+    ];
+    // Total ~850 tokens; against maxContext 1000:
+    // - at 90% threshold (900 tok) => should NOT compact
+    // - at 80% threshold (800 tok) => SHOULD compact
+    // - with autoCompactEnabled: false => should NOT compact
+    // - with force: true => SHOULD compact
+    const { llm } = createScriptedLlm([{ content: "- Summary" }, { content: "- Forced" }]);
+
+    const skip90 = await compactMessagesIfNeeded(msgs, {
+      maxContext: 1000,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "m",
+      llm,
+      keepTail: 1,
+      autoCompactPercent: 90,
+    });
+    expect(skip90.compacted).toBe(false);
+
+    const disabled = await compactMessagesIfNeeded(msgs, {
+      maxContext: 1000,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "m",
+      llm,
+      keepTail: 1,
+      autoCompactEnabled: false,
+      autoCompactPercent: 50,
+    });
+    expect(disabled.compacted).toBe(false);
+
+    const trigger80 = await compactMessagesIfNeeded(msgs, {
+      maxContext: 1000,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "m",
+      llm,
+      keepTail: 1,
+      autoCompactPercent: 80,
+    });
+    expect(trigger80.compacted).toBe(true);
+
+    const forced = await compactMessagesIfNeeded(msgs, {
+      maxContext: 100000,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "m",
+      llm,
+      keepTail: 1,
+      autoCompactEnabled: false,
+      force: true,
+    });
+    expect(forced.compacted).toBe(true);
   });
 });
 

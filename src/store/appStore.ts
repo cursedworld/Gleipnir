@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { TauriBridge } from "../bridge/tauriBridge";
 import { runAgent, type AgentEvent, type ApprovalState } from "../core/agent";
 import type { HostBridge, ShellTaskStatus } from "../core/bridge";
+import { compactMessagesIfNeeded, estimateTotalTokens } from "../core/context";
 import {
   createEmptyConversation,
   deleteConversation,
@@ -9,11 +10,12 @@ import {
   listConversations,
   loadConversation,
   saveConversation,
+  type ChatAttachment,
   type ConversationData,
   type ConversationSummary,
   type UiTimelineItem,
 } from "../core/conversations";
-import { LlmClient } from "../core/llm";
+import { LlmClient, type ChatContentPart, type ChatMessage } from "../core/llm";
 import { createCallMcpTool, McpHub, type McpServerStatus } from "../core/mcp";
 import {
   importAntigravityPluginMcps,
@@ -23,6 +25,7 @@ import {
 } from "../core/mcpConfig";
 import { DEFAULT_MODEL_CONFIG, ModelManager, type ModelStatusSnapshot } from "../core/model";
 import {
+  ensureProjectForPath,
   getDefaultSettings,
   loadSettings,
   saveSettings,
@@ -36,12 +39,12 @@ import {
   loadSkills,
   type SkillEntry,
 } from "../core/skills";
-import type { AgentMode } from "../core/systemPrompt";
 import { createWebTools } from "../core/tools/webTools";
 import type { ApprovalDecision, ApprovalRequest, QuestionItem } from "../core/tools/types";
 import i18n from "../i18n";
 
 export type RightTab = "files" | "artifacts" | "model" | "tasks";
+export type SettingsSection = "model" | "skills" | "mcp" | "general";
 
 export interface PendingApproval {
   request: ApprovalRequest;
@@ -65,6 +68,22 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function joinPath(base: string, ...parts: string[]): string {
+  const sep = base.includes("\\") ? "\\" : "/";
+  return [base.replace(/[\\/]+$/, ""), ...parts.map((p) => p.replace(/^[\\/]+|[\\/]+$/g, ""))].join(
+    sep,
+  );
+}
+
+function sanitizeFileName(name: string): string {
+  return name.replace(/[<>:"/\\|?*]+/g, "_").replace(/^\.+/, "") || "attachment";
+}
+
+function dataUrlToBase64(dataUrl: string): string {
+  const comma = dataUrl.indexOf(",");
+  return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+}
+
 interface AppStoreState {
   initialized: boolean;
   bridge: HostBridge;
@@ -75,6 +94,13 @@ interface AppStoreState {
   modelStatus: ModelStatusSnapshot;
   lastTps: number;
   lastContextTokens: number;
+  pendingRestartForContext: boolean;
+
+  leftSidebarOpen: boolean;
+  rightPanelOpen: boolean;
+  rightTab: RightTab;
+  settingsOpen: boolean;
+  settingsSection: SettingsSection;
 
   conversations: ConversationSummary[];
   activeConversation: ConversationData;
@@ -84,28 +110,35 @@ interface AppStoreState {
   pendingQuestion: PendingQuestion | null;
 
   tasks: ShellTaskStatus[];
-  rightTab: RightTab;
-  settingsOpen: boolean;
 
   init: () => Promise<void>;
+  toggleLeftSidebar: () => void;
+  setRightPanelOpen: (open: boolean) => void;
+  openRightTab: (tab: RightTab) => void;
   setRightTab: (tab: RightTab) => void;
+  openSettings: (section?: SettingsSection) => void;
   setSettingsOpen: (open: boolean) => void;
 
-  newChat: () => Promise<void>;
+  addProject: (folderPath: string) => Promise<void>;
+  removeProject: (projectId: string) => Promise<void>;
+  selectProject: (projectPath: string) => Promise<void>;
+
+  newChat: (projectPath?: string) => Promise<void>;
   selectChat: (id: string) => Promise<void>;
   renameChat: (id: string, title: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
-  setWorkspace: (workspacePath: string) => Promise<void>;
-  setMode: (mode: AgentMode) => void;
 
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (text: string, attachments?: ChatAttachment[]) => Promise<void>;
   proceedPlan: (planItemId: string) => Promise<void>;
+  compactActiveChat: () => Promise<void>;
   stopAgent: () => void;
   resolveApproval: (decision: ApprovalDecision) => void;
   resolveQuestion: (answer: string) => void;
 
+  setContextPreset: (maxContext: number) => Promise<void>;
   startModel: () => Promise<void>;
   stopModel: () => Promise<void>;
+  restartModel: () => Promise<void>;
   getModelLogTail: (lines?: number) => Promise<string>;
 
   reloadSkills: () => Promise<void>;
@@ -128,20 +161,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   skills: [],
   mcpConfig: { mcpServers: {} },
   mcpStatuses: [],
-  modelStatus: { state: "stopped", modelId: null, error: null },
+  modelStatus: {
+    state: "stopped",
+    modelId: null,
+    error: null,
+    launchedMaxContext: null,
+    launchedEcoMode: null,
+  },
   lastTps: 0,
   lastContextTokens: 0,
+  pendingRestartForContext: false,
+
+  leftSidebarOpen: true,
+  rightPanelOpen: false,
+  rightTab: "files",
+  settingsOpen: false,
+  settingsSection: "model",
 
   conversations: [],
-  activeConversation: createEmptyConversation(initialSettings.lastWorkspace),
+  activeConversation: createEmptyConversation(initialSettings.lastWorkspace, "auto"),
   streamingText: "",
   isRunning: false,
   pendingApproval: null,
   pendingQuestion: null,
 
   tasks: [],
-  rightTab: "files",
-  settingsOpen: false,
 
   init: async () => {
     if (get().initialized) return;
@@ -153,6 +197,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       scriptPath: settings.model.scriptPath,
       scriptArgs: settings.model.scriptArgs,
       ecoMode: settings.model.ecoMode,
+      maxContext: settings.model.maxContext,
     });
 
     modelManager.subscribe((status) => {
@@ -165,33 +210,48 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ mcpStatuses: statuses });
     });
     void mcpHub.startAll(mcpConfig);
+
     const conversations = await listConversations(bridge);
-    let activeConv: ConversationData;
-    if (conversations.length > 0) {
-      const loaded = await loadConversation(bridge, conversations[0].id);
-      activeConv = loaded ?? createEmptyConversation(settings.lastWorkspace);
-    } else {
-      activeConv = createEmptyConversation(settings.lastWorkspace);
+    // Ensure all conversation workspaces exist in projects list
+    let projects = settings.projects;
+    for (const c of conversations) {
+      if (c.workspacePath) {
+        projects = ensureProjectForPath(projects, c.workspacePath);
+      }
+    }
+    const mergedSettings: AppSettings =
+      projects.length !== settings.projects.length ? { ...settings, projects } : settings;
+    if (mergedSettings !== settings) {
+      await saveSettings(bridge, mergedSettings);
     }
 
-    const roots = getSkillRootsForWorkspace(settings.skills.roots, activeConv.workspacePath);
+    let activeConv: ConversationData;
+    const defaultMode = mergedSettings.requirePlanApproval ? "plan" : "auto";
+    if (conversations.length > 0) {
+      const loaded = await loadConversation(bridge, conversations[0].id);
+      activeConv = loaded ?? createEmptyConversation(mergedSettings.lastWorkspace, defaultMode);
+    } else {
+      activeConv = createEmptyConversation(mergedSettings.lastWorkspace, defaultMode);
+    }
+
+    const roots = getSkillRootsForWorkspace(mergedSettings.skills.roots, activeConv.workspacePath);
     const skills = await loadSkills(
       bridge,
       roots,
-      settings.skills.disabled,
-      settings.skills.enabledOverrides,
+      mergedSettings.skills.disabled,
+      mergedSettings.skills.enabledOverrides,
     );
 
     set({
       initialized: true,
-      settings,
+      settings: mergedSettings,
       mcpConfig,
       skills,
       conversations,
       activeConversation: activeConv,
+      lastContextTokens: estimateTotalTokens(activeConv.messages),
     });
 
-    // Listen to live shell task updates
     await bridge.onShellOutput((ev) => {
       set((state) => {
         const exists = state.tasks.some((t) => t.task_id === ev.task_id);
@@ -214,7 +274,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
     await get().refreshTasks();
 
-    if (settings.model.autoStart) {
+    if (mergedSettings.model.autoStart) {
       const snap = await modelManager.checkNow();
       if (snap.state === "stopped") {
         void modelManager.start();
@@ -222,12 +282,74 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  setRightTab: (tab) => set({ rightTab: tab }),
+  toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
+  setRightPanelOpen: (open) => set({ rightPanelOpen: open }),
+  openRightTab: (tab) =>
+    set((s) => {
+      if (s.rightPanelOpen && s.rightTab === tab) {
+        return { rightPanelOpen: false };
+      }
+      return { rightPanelOpen: true, rightTab: tab };
+    }),
+  setRightTab: (tab) => set({ rightTab: tab, rightPanelOpen: true }),
+  openSettings: (section = "model") => set({ settingsOpen: true, settingsSection: section }),
   setSettingsOpen: (open) => set({ settingsOpen: open }),
 
-  newChat: async () => {
-    const ws = get().activeConversation.workspacePath || get().settings.lastWorkspace;
-    const conv = createEmptyConversation(ws);
+  addProject: async (folderPath) => {
+    const clean = folderPath.trim();
+    if (!clean) return;
+    const cur = get().settings;
+    const nextProjects = ensureProjectForPath(cur.projects, clean);
+    const nextSettings: AppSettings = {
+      ...cur,
+      projects: nextProjects,
+      lastWorkspace: clean,
+    };
+    await saveSettings(bridge, nextSettings);
+    const defaultMode = nextSettings.requirePlanApproval ? "plan" : "auto";
+    set({
+      settings: nextSettings,
+      activeConversation: createEmptyConversation(clean, defaultMode),
+      streamingText: "",
+      lastContextTokens: 0,
+    });
+    await get().reloadSkills();
+  },
+
+  removeProject: async (projectId) => {
+    const cur = get().settings;
+    const nextProjects = cur.projects.filter((p) => p.id !== projectId);
+    const nextSettings: AppSettings = { ...cur, projects: nextProjects };
+    await saveSettings(bridge, nextSettings);
+    set({ settings: nextSettings });
+  },
+
+  selectProject: async (projectPath) => {
+    if (get().isRunning) return;
+    const clean = projectPath.trim();
+    if (!clean) return;
+    const cur = get().settings;
+    const nextSettings: AppSettings = { ...cur, lastWorkspace: clean };
+    await saveSettings(bridge, nextSettings);
+    set({ settings: nextSettings });
+    // If current conversation is empty, switch its workspace; otherwise keep current chat until user picks/creates one
+    const active = get().activeConversation;
+    if (active.uiItems.length === 0) {
+      set({
+        activeConversation: { ...active, workspacePath: clean },
+      });
+      await get().reloadSkills();
+    }
+  },
+
+  newChat: async (projectPath) => {
+    if (get().isRunning) return;
+    const ws =
+      projectPath?.trim() ||
+      get().activeConversation.workspacePath ||
+      get().settings.lastWorkspace;
+    const defaultMode = get().settings.requirePlanApproval ? "plan" : "auto";
+    const conv = createEmptyConversation(ws, defaultMode);
     set({
       activeConversation: conv,
       streamingText: "",
@@ -235,6 +357,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       pendingApproval: null,
       pendingQuestion: null,
     });
+    await get().reloadSkills();
   },
 
   selectChat: async (id) => {
@@ -244,6 +367,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       activeConversation: loaded,
       streamingText: "",
+      lastContextTokens: estimateTotalTokens(loaded.messages),
       pendingApproval: null,
       pendingQuestion: null,
     });
@@ -274,17 +398,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (get().isRunning && get().activeConversation.id === id) return;
     await deleteConversation(bridge, id);
     const list = await listConversations(bridge);
+    const defaultMode = get().settings.requirePlanApproval ? "plan" : "auto";
     if (get().activeConversation.id === id) {
       if (list.length > 0) {
         const next = await loadConversation(bridge, list[0].id);
         set({
           conversations: list,
-          activeConversation: next ?? createEmptyConversation(get().settings.lastWorkspace),
+          activeConversation:
+            next ?? createEmptyConversation(get().settings.lastWorkspace, defaultMode),
         });
       } else {
         set({
           conversations: list,
-          activeConversation: createEmptyConversation(get().settings.lastWorkspace),
+          activeConversation: createEmptyConversation(get().settings.lastWorkspace, defaultMode),
         });
       }
     } else {
@@ -292,31 +418,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  setWorkspace: async (workspacePath) => {
-    const clean = workspacePath.trim();
-    if (!clean) return;
-    const nextSettings: AppSettings = { ...get().settings, lastWorkspace: clean };
-    await saveSettings(bridge, nextSettings);
-    set((state) => ({
-      settings: nextSettings,
-      activeConversation: {
-        ...state.activeConversation,
-        workspacePath: clean,
-        updatedAt: Date.now(),
-      },
-    }));
-    await get().reloadSkills();
-  },
-
-  setMode: (mode) => {
-    set((state) => ({
-      activeConversation: { ...state.activeConversation, mode },
-    }));
-  },
-
-  sendMessage: async (rawText) => {
+  sendMessage: async (rawText, attachments = []) => {
     const text = rawText.trim();
-    if (!text || get().isRunning) return;
+    if ((!text && attachments.length === 0) || get().isRunning) return;
 
     const status = await modelManager.checkNow();
     if (status.state !== "ready" || !status.modelId) {
@@ -339,19 +443,105 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const state0 = get();
     const conv0 = state0.activeConversation;
+    const artifactsDir = await getConversationArtifactsDir(bridge, conv0.id);
+    const attachmentsDir = joinPath(artifactsDir, "attachments");
+
+    // Persist attachments and build LLM message content
+    const savedAttachments: ChatAttachment[] = [];
+    const textBlocks: string[] = [];
+    const imageUrls: string[] = [];
+
+    if (text) {
+      textBlocks.push(text);
+    }
+
+    for (const att of attachments) {
+      const safeName = `${Date.now().toString(36)}_${sanitizeFileName(att.name)}`;
+      let finalPath = att.path;
+
+      if (att.isImage) {
+        let dataUrl = att.dataUrl;
+        if (dataUrl && !finalPath) {
+          finalPath = joinPath(attachmentsDir, safeName);
+          await bridge.fsWriteBinary(finalPath, dataUrlToBase64(dataUrl)).catch(() => {});
+        } else if (!dataUrl && finalPath) {
+          try {
+            const b64 = await bridge.fsReadBinaryBase64(finalPath, 10 * 1024 * 1024);
+            dataUrl = `data:${att.mimeType || "image/png"};base64,${b64}`;
+          } catch {
+            // fallback to path only
+          }
+        }
+        savedAttachments.push({ ...att, path: finalPath, dataUrl });
+        textBlocks.push(`[Attached image: ${att.name} | path: ${finalPath || "(in-memory)"}]`);
+        if (dataUrl) {
+          imageUrls.push(dataUrl);
+        }
+      } else {
+        // Non-image file
+        let inlined = false;
+        if (finalPath && att.size <= 16_384) {
+          try {
+            const { content } = await bridge.fsReadText(finalPath);
+            textBlocks.push(
+              `[Attached file: ${att.name} | path: ${finalPath}]\n\`\`\`\n${content}\n\`\`\``,
+            );
+            inlined = true;
+          } catch {
+            // Binary or unreadable as UTF-8
+          }
+        }
+        if (!inlined) {
+          if (!finalPath && att.dataUrl) {
+            finalPath = joinPath(attachmentsDir, safeName);
+            await bridge.fsWriteBinary(finalPath, dataUrlToBase64(att.dataUrl)).catch(() => {});
+          }
+          textBlocks.push(
+            `[Attached file: ${att.name} (${att.size} B) | path: ${finalPath || "(unsaved)"}]`,
+          );
+        }
+        savedAttachments.push({ ...att, path: finalPath });
+      }
+    }
+
+    const combinedText = textBlocks.join("\n\n");
+    const userLlmMessage: ChatMessage =
+      imageUrls.length > 0
+        ? {
+            role: "user",
+            content: [
+              { type: "text", text: combinedText },
+              ...imageUrls.map(
+                (url): ChatContentPart => ({
+                  type: "image_url",
+                  image_url: { url },
+                }),
+              ),
+            ],
+          }
+        : {
+            role: "user",
+            content: combinedText,
+          };
+
     const isFirstUserMsg = conv0.messages.filter((m) => m.role === "user").length === 0;
-    const nextTitle = isFirstUserMsg ? text.slice(0, 48) : conv0.title;
+    const titleSeed = text || savedAttachments[0]?.name || "Новый диалог";
+    const nextTitle = isFirstUserMsg ? titleSeed.slice(0, 52) : conv0.title;
 
     const userItem: UiTimelineItem = {
       id: makeId("user"),
       kind: "user",
       content: text,
+      attachments: savedAttachments.length > 0 ? savedAttachments : undefined,
       createdAt: Date.now(),
     };
 
-    const nextMessages = [...conv0.messages, { role: "user" as const, content: text }];
+    const nextMessages: ChatMessage[] = [...conv0.messages, userLlmMessage];
+    const effectiveMode =
+      conv0.mode === "plan" ? "plan" : state0.settings.requirePlanApproval ? "plan" : "auto";
     const convUpdated: ConversationData = {
       ...conv0,
+      mode: effectiveMode,
       title: nextTitle,
       updatedAt: Date.now(),
       messages: nextMessages,
@@ -365,7 +555,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       streamingText: "",
     });
 
-    const artifactsDir = await getConversationArtifactsDir(bridge, convUpdated.id);
     const settings = get().settings;
     const skills = get().skills;
     const skillsPrompt = formatSkillsForPrompt(skills, 6000);
@@ -383,6 +572,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       approvalState = { allowAllCommands: false, allowOutsideWrites: false };
       approvalStatesByChat.set(convUpdated.id, approvalState);
     }
+
+    let visionNoticeEmitted = false;
 
     const handleEvent = (ev: AgentEvent) => {
       switch (ev.type) {
@@ -560,6 +751,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             lastTps: ev.metrics.decodeTps,
             lastContextTokens: ev.estimatedContextTokens,
           });
+          if (ev.metrics.visionFallback && !visionNoticeEmitted) {
+            visionNoticeEmitted = true;
+            set((s) => ({
+              activeConversation: {
+                ...s.activeConversation,
+                uiItems: [
+                  ...s.activeConversation.uiItems,
+                  {
+                    id: makeId("vis"),
+                    kind: "notice",
+                    text: i18n.t("chat.visionFallbackNotice"),
+                  },
+                ],
+              },
+            }));
+          }
           break;
         case "error":
           set((s) => ({
@@ -591,6 +798,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         extraTools,
         maxSteps: settings.model.maxSteps,
         maxContext: settings.model.maxContext,
+        autoCompactEnabled: settings.model.autoCompactEnabled,
+        autoCompactPercent: settings.model.autoCompactPercent,
         temperature: settings.model.temperature,
         signal: abortController.signal,
         approvalState,
@@ -654,6 +863,44 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().sendMessage("Proceed: execute the approved plan.");
   },
 
+  compactActiveChat: async () => {
+    if (get().isRunning) return;
+    const status = await modelManager.checkNow();
+    if (status.state !== "ready" || !status.modelId) return;
+    const conv = get().activeConversation;
+    if (conv.messages.length < 4) return;
+
+    set({ isRunning: true });
+    try {
+      const res = await compactMessagesIfNeeded(conv.messages, {
+        maxContext: get().settings.model.maxContext,
+        baseUrl: get().settings.model.baseUrl,
+        model: status.modelId,
+        llm,
+        keepTail: 4,
+        force: true,
+      });
+      if (res.compacted) {
+        const updated: ConversationData = {
+          ...conv,
+          messages: res.messages,
+          updatedAt: Date.now(),
+          uiItems: [
+            ...conv.uiItems,
+            { id: makeId("cmp"), kind: "notice", text: i18n.t("chat.compacted") },
+          ],
+        };
+        set({
+          activeConversation: updated,
+          lastContextTokens: res.estimatedTokens,
+        });
+        await saveConversation(bridge, updated);
+      }
+    } finally {
+      set({ isRunning: false });
+    }
+  },
+
   stopAgent: () => {
     if (abortController) {
       abortController.abort();
@@ -686,6 +933,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  setContextPreset: async (maxContext) => {
+    const cur = get().settings;
+    const next: AppSettings = {
+      ...cur,
+      model: { ...cur.model, maxContext },
+    };
+    await get().updateSettings(next);
+    if (get().modelStatus.state === "ready") {
+      set({ pendingRestartForContext: true });
+    }
+  },
+
   startModel: async () => {
     const s = get().settings.model;
     modelManager.updateConfig({
@@ -693,12 +952,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       scriptPath: s.scriptPath,
       scriptArgs: s.scriptArgs,
       ecoMode: s.ecoMode,
+      maxContext: s.maxContext,
     });
+    set({ pendingRestartForContext: false });
     await modelManager.start();
   },
 
   stopModel: async () => {
+    set({ pendingRestartForContext: false });
     await modelManager.stop();
+  },
+
+  restartModel: async () => {
+    const s = get().settings.model;
+    modelManager.updateConfig({
+      baseUrl: s.baseUrl,
+      scriptPath: s.scriptPath,
+      scriptArgs: s.scriptArgs,
+      ecoMode: s.ecoMode,
+      maxContext: s.maxContext,
+    });
+    set({ pendingRestartForContext: false });
+    await modelManager.restart();
   },
 
   getModelLogTail: (lines = 120) => modelManager.logTail(lines),
@@ -752,6 +1027,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       scriptPath: next.model.scriptPath,
       scriptArgs: next.model.scriptArgs,
       ecoMode: next.model.ecoMode,
+      maxContext: next.model.maxContext,
     });
     set({ settings: next });
   },

@@ -1,4 +1,4 @@
-export type AgentMode = "plan" | "execute";
+export type AgentMode = "auto" | "plan" | "execute";
 
 export interface SystemPromptOptions {
   workspacePath: string;
@@ -16,14 +16,23 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
           "You are in read-only planning mode. Do NOT modify workspace files or run shell commands.",
           "Investigate the codebase with read/search tools, ask clarifying questions with `ask_question` when requirements are ambiguous, track progress with `update_steps`, and finish by calling `exit_plan_mode` with a clear, actionable Markdown plan.",
         ].join("\n")
-      : [
-          "## Mode: EXECUTE",
-          "Carry out the user's request end-to-end.",
-          "1. Inspect relevant files before editing; never guess file contents.",
-          "2. Prefer `edit_file` over `write_file` when modifying existing files.",
-          "3. Verify your changes by running build, test, or script commands via `run_command`.",
-          "4. Report concrete results concisely without fabricating command output.",
-        ].join("\n");
+      : opts.mode === "execute"
+        ? [
+            "## Mode: EXECUTE",
+            "Carry out the user's request end-to-end.",
+            "1. Inspect relevant files before editing; never guess file contents.",
+            "2. Prefer `edit_file` over `write_file` when modifying existing files.",
+            "3. Verify your changes by running build, test, or script commands via `run_command`.",
+            "4. Report concrete results concisely without fabricating command output.",
+          ].join("\n")
+        : [
+            "## Mode: AUTONOMOUS (Plan & Execute)",
+            "You autonomously plan and execute tasks end-to-end without waiting for a manual mode switch:",
+            "1. For simple questions or small edits, respond or act directly.",
+            "2. For multi-step or non-trivial tasks, first inspect the workspace, outline a concise step-by-step plan using `update_steps` (and optionally save complex plans via `write_artifact('plan.md', ...)`), and then immediately execute each step and verify your work via `run_command`.",
+            "3. Prefer `edit_file` over `write_file` when modifying existing files; never guess file contents.",
+            "4. Only pause to ask the user via `ask_question` when requirements are genuinely ambiguous.",
+          ].join("\n");
 
   const sections: string[] = [
     [

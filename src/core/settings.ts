@@ -4,6 +4,15 @@ import { DEFAULT_MODEL_CONFIG } from "./model";
 export type ApprovalPolicy = "ask" | "auto";
 export type UiLanguage = "ru" | "en";
 
+export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144] as const;
+export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
+
+export interface ProjectEntry {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface AppSettings {
   model: {
     baseUrl: string;
@@ -12,6 +21,8 @@ export interface AppSettings {
     autoStart: boolean;
     ecoMode: boolean;
     maxContext: number;
+    autoCompactEnabled: boolean;
+    autoCompactPercent: number;
     temperature: number;
     maxSteps: number;
   };
@@ -24,9 +35,34 @@ export interface AppSettings {
     commandPolicy: ApprovalPolicy;
     outsideWorkspaceWritePolicy: ApprovalPolicy;
   };
+  requirePlanApproval: boolean;
+  projects: ProjectEntry[];
   language: UiLanguage;
   webSearchEnabled: boolean;
   lastWorkspace: string;
+}
+
+export function basenameOfPath(p: string): string {
+  const cleaned = p.replace(/[\\/]+$/, "");
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || p;
+}
+
+export function ensureProjectForPath(projects: ProjectEntry[], targetPath: string): ProjectEntry[] {
+  const clean = targetPath.trim();
+  if (!clean) return projects;
+  const norm = clean.replace(/[\\/]+$/, "").toLowerCase();
+  if (projects.some((pr) => pr.path.replace(/[\\/]+$/, "").toLowerCase() === norm)) {
+    return projects;
+  }
+  return [
+    ...projects,
+    {
+      id: `proj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: basenameOfPath(clean),
+      path: clean,
+    },
+  ];
 }
 
 export function getDefaultSettings(appDataDir: string): AppSettings {
@@ -39,7 +75,9 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
       scriptArgs: [...DEFAULT_MODEL_CONFIG.scriptArgs],
       autoStart: false,
       ecoMode: true,
-      maxContext: 32768,
+      maxContext: 65536,
+      autoCompactEnabled: true,
+      autoCompactPercent: 80,
       temperature: 0.6,
       maxSteps: 60,
     },
@@ -56,6 +94,8 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
       commandPolicy: "ask",
       outsideWorkspaceWritePolicy: "ask",
     },
+    requirePlanApproval: false,
+    projects: [{ id: "proj_gleipnir", name: "Gleipnir", path: "D:\\sample-project" }],
     language: "ru",
     webSearchEnabled: true,
     lastWorkspace: "D:\\sample-project",
@@ -64,7 +104,9 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
 
 function joinPath(base: string, ...parts: string[]): string {
   const sep = base.includes("\\") ? "\\" : "/";
-  return [base.replace(/[\\/]+$/, ""), ...parts.map((p) => p.replace(/^[\\/]+|[\\/]+$/g, ""))].join(sep);
+  return [base.replace(/[\\/]+$/, ""), ...parts.map((p) => p.replace(/^[\\/]+|[\\/]+$/g, ""))].join(
+    sep,
+  );
 }
 
 export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
@@ -76,10 +118,27 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
     if (!stat.exists) return defaults;
     const { content } = await bridge.fsReadText(filePath);
     const parsed = JSON.parse(content) as Partial<AppSettings>;
+    const lastWs = parsed.lastWorkspace || defaults.lastWorkspace;
+    const rawProjects =
+      Array.isArray(parsed.projects) && parsed.projects.length > 0
+        ? parsed.projects
+        : defaults.projects;
+    const projects = ensureProjectForPath(rawProjects, lastWs);
     return {
       ...defaults,
       ...parsed,
-      model: { ...defaults.model, ...(parsed.model ?? {}) },
+      lastWorkspace: lastWs,
+      projects,
+      requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
+      model: {
+        ...defaults.model,
+        ...(parsed.model ?? {}),
+        autoCompactEnabled: parsed.model?.autoCompactEnabled ?? defaults.model.autoCompactEnabled,
+        autoCompactPercent: Math.max(
+          40,
+          Math.min(95, parsed.model?.autoCompactPercent ?? defaults.model.autoCompactPercent),
+        ),
+      },
       skills: {
         ...defaults.skills,
         ...(parsed.skills ?? {}),

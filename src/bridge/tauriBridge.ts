@@ -44,6 +44,17 @@ export class TauriBridge implements HostBridge {
     return invoke<void>("fs_remove_file", { path });
   }
 
+  fsWriteBinary(path: string, base64Data: string): Promise<void> {
+    return invoke<void>("fs_write_binary", { path, base64Data });
+  }
+
+  fsReadBinaryBase64(path: string, maxBytes?: number): Promise<string> {
+    return invoke<string>("fs_read_binary_base64", {
+      path,
+      maxBytes: maxBytes ?? null,
+    });
+  }
+
   searchText(
     root: string,
     pattern: string,

@@ -1,12 +1,20 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { McpConfigFile } from "../core/mcpConfig";
-import type { AppSettings, ApprovalPolicy, UiLanguage } from "../core/settings";
-import { useAppStore } from "../store/appStore";
+import {
+  CONTEXT_PRESETS,
+  type AppSettings,
+  type ApprovalPolicy,
+  type UiLanguage,
+} from "../core/settings";
+import { useAppStore, type SettingsSection } from "../store/appStore";
+
+const COMPACT_PRESETS = [60, 70, 80, 90];
 
 export const SettingsModal: React.FC = () => {
   const { t } = useTranslation();
   const open = useAppStore((s) => s.settingsOpen);
+  const initialSection = useAppStore((s) => s.settingsSection);
   const setOpen = useAppStore((s) => s.setSettingsOpen);
   const settings = useAppStore((s) => s.settings);
   const skills = useAppStore((s) => s.skills);
@@ -25,10 +33,11 @@ export const SettingsModal: React.FC = () => {
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpNotice, setMcpNotice] = useState<string | null>(null);
   const [skillQuery, setSkillQuery] = useState("");
-  const [section, setSection] = useState<"model" | "skills" | "mcp" | "general">("model");
+  const [section, setSection] = useState<SettingsSection>(initialSection);
 
   React.useEffect(() => {
     if (open) {
+      setSection(initialSection);
       setDraft(settings);
       setArgsText(settings.model.scriptArgs.join(" "));
       setRootsText(settings.skills.roots.join("\n"));
@@ -36,7 +45,7 @@ export const SettingsModal: React.FC = () => {
       setMcpError(null);
       setMcpNotice(null);
     }
-  }, [open, settings, mcpConfig]);
+  }, [open, initialSection, settings, mcpConfig]);
 
   const filteredSkills = useMemo(() => {
     const q = skillQuery.trim().toLowerCase();
@@ -49,6 +58,9 @@ export const SettingsModal: React.FC = () => {
   if (!open) return null;
 
   const enabledSkillsCount = skills.filter((s) => s.enabled).length;
+  const compactThresholdTokens = Math.floor(
+    draft.model.maxContext * (draft.model.autoCompactPercent / 100),
+  );
 
   const handleSave = async () => {
     let parsedMcp: McpConfigFile | null = null;
@@ -68,6 +80,7 @@ export const SettingsModal: React.FC = () => {
       ...draft,
       model: {
         ...draft.model,
+        autoCompactPercent: Math.max(40, Math.min(95, draft.model.autoCompactPercent)),
         scriptArgs: argsText.trim() ? argsText.trim().split(/\s+/) : [],
       },
       skills: {
@@ -171,11 +184,7 @@ export const SettingsModal: React.FC = () => {
                   onChange={(e) =>
                     setDraft({
                       ...draft,
-                      model: {
-                        ...draft.model,
-                        ecoMode: e.target.checked,
-                        maxContext: e.target.checked ? 32768 : 65536,
-                      },
+                      model: { ...draft.model, ecoMode: e.target.checked },
                     })
                   }
                 />
@@ -196,8 +205,7 @@ export const SettingsModal: React.FC = () => {
               <div className="form-row-3">
                 <label className="form-field">
                   <span>{t("settings.maxContext")}</span>
-                  <input
-                    type="number"
+                  <select
                     className="text-input"
                     value={draft.model.maxContext}
                     onChange={(e) =>
@@ -206,7 +214,13 @@ export const SettingsModal: React.FC = () => {
                         model: { ...draft.model, maxContext: Number(e.target.value) || 65536 },
                       })
                     }
-                  />
+                  >
+                    {CONTEXT_PRESETS.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {Math.round(preset / 1024)}K ({preset.toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
                 </label>
 
                 <label className="form-field">
@@ -241,6 +255,70 @@ export const SettingsModal: React.FC = () => {
                     }
                   />
                 </label>
+              </div>
+
+              <div className="compact-box">
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={draft.model.autoCompactEnabled}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: { ...draft.model, autoCompactEnabled: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>{t("settings.autoCompactEnabled")}</span>
+                </label>
+
+                {draft.model.autoCompactEnabled && (
+                  <div className="compact-slider-row">
+                    <span className="muted">
+                      {t("settings.autoCompactPercent", {
+                        pct: draft.model.autoCompactPercent,
+                        tokens: compactThresholdTokens.toLocaleString(),
+                      })}
+                    </span>
+                    <div className="compact-controls">
+                      <input
+                        type="range"
+                        min={40}
+                        max={95}
+                        step={1}
+                        value={draft.model.autoCompactPercent}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            model: {
+                              ...draft.model,
+                              autoCompactPercent: Number(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                      <div className="ctx-preset-row">
+                        {COMPACT_PRESETS.map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            className={`preset-pill ${
+                              draft.model.autoCompactPercent === p ? "active" : ""
+                            }`}
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                model: { ...draft.model, autoCompactPercent: p },
+                              })
+                            }
+                          >
+                            {p}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -388,6 +466,15 @@ export const SettingsModal: React.FC = () => {
                   <option value="ask">{t("settings.policyAsk")}</option>
                   <option value="auto">{t("settings.policyAuto")}</option>
                 </select>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={draft.requirePlanApproval}
+                  onChange={(e) => setDraft({ ...draft, requirePlanApproval: e.target.checked })}
+                />
+                <span>{t("settings.requirePlanApproval")}</span>
               </label>
 
               <label className="checkbox-row">

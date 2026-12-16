@@ -3,8 +3,24 @@ import type { ChatMessage } from "./llm";
 import type { AgentMode } from "./systemPrompt";
 import type { ArtifactInfo, StepItem } from "./tools/types";
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  path: string;
+  mimeType: string;
+  isImage: boolean;
+  size: number;
+  dataUrl?: string;
+}
+
 export type UiTimelineItem =
-  | { id: string; kind: "user"; content: string; createdAt: number }
+  | {
+      id: string;
+      kind: "user";
+      content: string;
+      attachments?: ChatAttachment[];
+      createdAt: number;
+    }
   | { id: string; kind: "assistant"; content: string; reasoning?: string; createdAt: number }
   | {
       id: string;
@@ -55,14 +71,17 @@ function joinPath(base: string, ...parts: string[]): string {
   return [base.replace(/[\\/]+$/, ""), ...parts].join(sep);
 }
 
-export function createEmptyConversation(workspacePath: string): ConversationData {
+export function createEmptyConversation(
+  workspacePath: string,
+  mode: AgentMode = "auto",
+): ConversationData {
   const now = Date.now();
   const id = `chat_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   return {
     id,
     title: "Новый чат",
     workspacePath,
-    mode: "execute",
+    mode,
     createdAt: now,
     updatedAt: now,
     messages: [],
