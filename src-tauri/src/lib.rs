@@ -1,7 +1,20 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+pub mod fs;
+pub mod mcp;
+pub mod model;
+pub mod search;
+pub mod shell;
+
+use tauri::{AppHandle, Manager};
+
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app_data_dir: {}", e))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create app_data_dir: {}", e))?;
+    Ok(dir.to_string_lossy().to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -10,7 +23,30 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .manage(shell::ShellManager::default())
+        .manage(mcp::McpManager::default())
+        .manage(model::ModelManager::default())
+        .invoke_handler(tauri::generate_handler![
+            get_app_data_dir,
+            fs::fs_read_text,
+            fs::fs_write_text,
+            fs::fs_list_dir,
+            fs::fs_stat,
+            fs::fs_remove_file,
+            search::search_text,
+            search::find_files,
+            shell::shell_start,
+            shell::shell_write_stdin,
+            shell::shell_kill,
+            shell::shell_status,
+            shell::shell_list,
+            mcp::mcp_spawn,
+            mcp::mcp_send,
+            mcp::mcp_kill,
+            model::model_start,
+            model::model_stop,
+            model::model_log_tail,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

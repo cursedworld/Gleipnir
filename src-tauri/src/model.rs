@@ -1,0 +1,195 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
+use tokio::process::Command;
+use tokio::sync::Mutex;
+
+use crate::shell::kill_process_tree;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[derive(Default)]
+struct ModelProcessState {
+    pid: Option<u32>,
+    log_path: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub struct ModelManager {
+    inner: Arc<Mutex<ModelProcessState>>,
+}
+
+fn resolve_log_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app_data_dir: {}", e))?;
+    let logs_dir = data_dir.join("logs");
+    fs::create_dir_all(&logs_dir)
+        .map_err(|e| format!("Failed to create logs directory: {}", e))?;
+    Ok(logs_dir.join("model.log"))
+}
+
+#[tauri::command]
+pub async fn model_start(
+    app: AppHandle,
+    state: State<'_, ModelManager>,
+    script_path: String,
+    args: Vec<String>,
+) -> Result<u32, String> {
+    {
+        let guard = state.inner.lock().await;
+        if let Some(pid) = guard.pid {
+            return Ok(pid);
+        }
+    }
+
+    let script = Path::new(&script_path);
+    if !script.exists() {
+        return Err(format!("Model launch script not found: {}", script_path));
+    }
+
+    let log_path = resolve_log_path(&app)?;
+    let mut log_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .map_err(|e| format!("Failed to open model log '{}': {}", log_path.display(), e))?;
+    let _ = writeln!(log_file, "=== Starting model: {} {:?} ===", script_path, args);
+    let _ = log_file.flush();
+
+    let stdout_file = log_file
+        .try_clone()
+        .map_err(|e| format!("Failed to clone log file handle: {}", e))?;
+
+    let ext = script
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    #[cfg(windows)]
+    let mut cmd = if ext == "cmd" || ext == "bat" {
+        let mut c = Command::new("cmd.exe");
+        let joined_args = args
+            .iter()
+            .map(|a| {
+                if a.contains(' ') {
+                    format!("\"{}\"", a)
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let raw = if joined_args.is_empty() {
+            format!("/d /s /c \"\"{}\"\"", script_path)
+        } else {
+            format!("/d /s /c \"\"{}\" {}\"", script_path, joined_args)
+        };
+        c.raw_arg(&raw);
+        c
+    } else if ext == "ps1" {
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script_path])
+            .args(&args);
+        c
+    } else {
+        let mut c = Command::new(&script_path);
+        c.args(&args);
+        c
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let _ = ext;
+        let mut c = Command::new(&script_path);
+        c.args(&args);
+        c
+    };
+
+    if let Some(parent) = script.parent() {
+        if !parent.as_os_str().is_empty() {
+            cmd.current_dir(parent);
+        }
+    }
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(log_file));
+
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch model script: {}", e))?;
+
+    let pid = child.id().unwrap_or(0);
+    {
+        let mut guard = state.inner.lock().await;
+        guard.pid = Some(pid);
+        guard.log_path = Some(log_path);
+    }
+
+    let inner_arc = state.inner.clone();
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        let mut guard = inner_arc.lock().await;
+        if guard.pid == Some(pid) {
+            guard.pid = None;
+        }
+    });
+
+    Ok(pid)
+}
+
+#[tauri::command]
+pub async fn model_stop(state: State<'_, ModelManager>) -> Result<bool, String> {
+    let pid = {
+        let mut guard = state.inner.lock().await;
+        guard.pid.take()
+    };
+    if let Some(pid) = pid {
+        tokio::task::spawn_blocking(move || kill_process_tree(pid))
+            .await
+            .map_err(|e| format!("Failed to stop model process: {}", e))?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn model_log_tail(
+    app: AppHandle,
+    state: State<'_, ModelManager>,
+    lines: Option<usize>,
+) -> Result<String, String> {
+    let path = {
+        let guard = state.inner.lock().await;
+        guard.log_path.clone()
+    };
+    let log_path = match path {
+        Some(p) => p,
+        None => resolve_log_path(&app)?,
+    };
+    let n = lines.unwrap_or(100);
+    tokio::task::spawn_blocking(move || {
+        if !log_path.exists() {
+            return Ok(String::new());
+        }
+        let bytes = fs::read(&log_path)
+            .map_err(|e| format!("Failed to read model log: {}", e))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let all_lines: Vec<&str> = text.lines().collect();
+        let start = all_lines.len().saturating_sub(n);
+        Ok(all_lines[start..].join("\n"))
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}

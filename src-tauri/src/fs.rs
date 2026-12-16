@@ -1,0 +1,297 @@
+use serde::Serialize;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ReadTextResult {
+    pub content: String,
+    pub total_lines: usize,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct DirEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct FileStat {
+    pub exists: bool,
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub size: u64,
+    pub modified_ms: u64,
+}
+
+pub fn is_binary_bytes(bytes: &[u8]) -> bool {
+    let check_len = bytes.len().min(8192);
+    bytes[..check_len].contains(&0)
+}
+
+pub fn read_text_impl(
+    path: &str,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<ReadTextResult, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+    if is_binary_bytes(&bytes) {
+        return Err(format!(
+            "Cannot read '{}': file appears to be binary (contains NUL byte)",
+            path
+        ));
+    }
+
+    let (decoded, _, _) = encoding_rs::UTF_8.decode(&bytes);
+    let text = decoded.strip_prefix('\u{feff}').unwrap_or(&decoded);
+
+    if text.is_empty() {
+        return Ok(ReadTextResult {
+            content: String::new(),
+            total_lines: 0,
+        });
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+    let total_lines = lines.len();
+
+    let start = start_line.unwrap_or(1).max(1);
+    let end = end_line.unwrap_or(total_lines).min(total_lines);
+
+    if start > end || total_lines == 0 {
+        return Ok(ReadTextResult {
+            content: String::new(),
+            total_lines,
+        });
+    }
+
+    let content = lines[start - 1..end].join("\n");
+    Ok(ReadTextResult {
+        content,
+        total_lines,
+    })
+}
+
+pub fn write_text_impl(
+    path: &str,
+    content: &str,
+    overwrite: bool,
+    append: bool,
+) -> Result<(), String> {
+    if overwrite && append {
+        return Err("Cannot set both overwrite and append".to_string());
+    }
+    let p = Path::new(path);
+    if p.exists() && !overwrite && !append {
+        return Err(format!(
+            "File '{}' already exists and neither overwrite nor append is true",
+            path
+        ));
+    }
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
+        }
+    }
+
+    if append {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .map_err(|e| format!("Failed to open '{}' for append: {}", path, e))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to append to '{}': {}", path, e))?;
+    } else {
+        fs::write(p, content.as_bytes())
+            .map_err(|e| format!("Failed to write '{}': {}", path, e))?;
+    }
+
+    Ok(())
+}
+
+pub fn list_dir_impl(path: &str) -> Result<Vec<DirEntry>, String> {
+    let entries = fs::read_dir(path)
+        .map_err(|e| format!("Failed to list directory '{}': {}", path, e))?;
+    let mut result = Vec::new();
+    for entry in entries.flatten() {
+        let meta = entry.metadata().ok();
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let modified_ms = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let name = entry.file_name().to_string_lossy().to_string();
+        let full_path = entry.path().to_string_lossy().to_string();
+        result.push(DirEntry {
+            name,
+            path: full_path,
+            is_dir,
+            size,
+            modified_ms,
+        });
+    }
+    result.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(result)
+}
+
+pub fn stat_impl(path: &str) -> Result<FileStat, String> {
+    let p = Path::new(path);
+    match fs::metadata(p) {
+        Ok(meta) => {
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            Ok(FileStat {
+                exists: true,
+                is_dir: meta.is_dir(),
+                is_file: meta.is_file(),
+                size: meta.len(),
+                modified_ms,
+            })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(FileStat {
+            exists: false,
+            is_dir: false,
+            is_file: false,
+            size: 0,
+            modified_ms: 0,
+        }),
+        Err(e) => Err(format!("Failed to stat '{}': {}", path, e)),
+    }
+}
+
+#[tauri::command]
+pub async fn fs_read_text(
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<ReadTextResult, String> {
+    tokio::task::spawn_blocking(move || read_text_impl(&path, start_line, end_line))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn fs_write_text(
+    path: String,
+    content: String,
+    overwrite: Option<bool>,
+    append: Option<bool>,
+) -> Result<(), String> {
+    let ow = overwrite.unwrap_or(false);
+    let ap = append.unwrap_or(false);
+    tokio::task::spawn_blocking(move || write_text_impl(&path, &content, ow, ap))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn fs_list_dir(path: String) -> Result<Vec<DirEntry>, String> {
+    tokio::task::spawn_blocking(move || list_dir_impl(&path))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn fs_stat(path: String) -> Result<FileStat, String> {
+    tokio::task::spawn_blocking(move || stat_impl(&path))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn fs_remove_file(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        fs::remove_file(&path).map_err(|e| format!("Failed to remove '{}': {}", path, e))
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = env::temp_dir().join(format!("gleipnir_fs_{}_{}", name, uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_read_line_ranges_and_utf8() {
+        let dir = temp_dir("ranges");
+        let file = dir.join("sample.txt");
+        let path = file.to_string_lossy().to_string();
+        write_text_impl(&path, "line1\nпривет\nline3\nline4\nline5", false, false).unwrap();
+
+        let all = read_text_impl(&path, None, None).unwrap();
+        assert_eq!(all.total_lines, 5);
+        assert_eq!(all.content, "line1\nпривет\nline3\nline4\nline5");
+
+        let slice = read_text_impl(&path, Some(2), Some(4)).unwrap();
+        assert_eq!(slice.total_lines, 5);
+        assert_eq!(slice.content, "привет\nline3\nline4");
+
+        let clamped = read_text_impl(&path, Some(4), Some(100)).unwrap();
+        assert_eq!(clamped.content, "line4\nline5");
+
+        let out_of_range = read_text_impl(&path, Some(10), Some(20)).unwrap();
+        assert_eq!(out_of_range.content, "");
+        assert_eq!(out_of_range.total_lines, 5);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rejects_binary_files() {
+        let dir = temp_dir("binary");
+        let file = dir.join("bin.dat");
+        fs::write(&file, b"hello\x00world").unwrap();
+
+        let err = read_text_impl(&file.to_string_lossy(), None, None).unwrap_err();
+        assert!(err.contains("binary"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_write_overwrite_append_and_parents() {
+        let dir = temp_dir("write");
+        let file = dir.join("nested").join("deep").join("f.txt");
+        let path = file.to_string_lossy().to_string();
+
+        write_text_impl(&path, "first", false, false).unwrap();
+        assert!(write_text_impl(&path, "second", false, false).is_err());
+
+        write_text_impl(&path, "\nsecond", false, true).unwrap();
+        let res = read_text_impl(&path, None, None).unwrap();
+        assert_eq!(res.content, "first\nsecond");
+
+        write_text_impl(&path, "replaced", true, false).unwrap();
+        let res2 = read_text_impl(&path, None, None).unwrap();
+        assert_eq!(res2.content, "replaced");
+
+        let stat = stat_impl(&path).unwrap();
+        assert!(stat.exists && stat.is_file && !stat.is_dir);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
