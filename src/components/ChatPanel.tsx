@@ -10,6 +10,7 @@ import type { QuestionItem, StepItem } from "../core/tools/types";
 import { useAppStore, type RightTab } from "../store/appStore";
 import { ContextPopover } from "./ContextPopover";
 import { MarkdownView } from "./MarkdownView";
+import { PolicySelector } from "./PolicySelector";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
 
@@ -256,6 +257,7 @@ export const ChatPanel: React.FC = () => {
   const autoCompactEnabled = useAppStore((s) => s.settings.model.autoCompactEnabled);
   const autoCompactPercent = useAppStore((s) => s.settings.model.autoCompactPercent);
   const thinkingEffort = useAppStore((s) => s.settings.model.thinkingEffort);
+  const executionPolicy = useAppStore((s) => s.settings.executionPolicy);
   const webSearchEnabled = useAppStore((s) => s.settings.webSearchEnabled);
   const skills = useAppStore((s) => s.skills);
   const mcpTools = useAppStore((s) => s.mcpTools);
@@ -273,6 +275,7 @@ export const ChatPanel: React.FC = () => {
   const setContextPreset = useAppStore((s) => s.setContextPreset);
   const setThinkingEffort = useAppStore((s) => s.setThinkingEffort);
   const setAutoCompact = useAppStore((s) => s.setAutoCompact);
+  const setExecutionPolicy = useAppStore((s) => s.setExecutionPolicy);
   const restartModel = useAppStore((s) => s.restartModel);
 
   const [input, setInput] = useState("");
@@ -799,6 +802,12 @@ export const ChatPanel: React.FC = () => {
               </div>
 
               <div className="composer-toolbar-right">
+                <PolicySelector
+                  value={executionPolicy}
+                  disabled={isRunning}
+                  onChange={(p) => void setExecutionPolicy(p)}
+                />
+
                 <select
                   className={`effort-select effort-${thinkingEffort}`}
                   value={thinkingEffort}

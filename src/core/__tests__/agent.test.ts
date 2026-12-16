@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runAgent, truncateToolResult } from "../agent";
+import { isSafeAutoCommand, normalizeToolArgs, runAgent, truncateToolResult } from "../agent";
 import type { HostBridge } from "../bridge";
 import { compactMessagesIfNeeded, estimateMessageTokens, findSafeCompactionSplit } from "../context";
 import type { ChatMessage, LlmCallOptions, LlmClient, LlmResponse } from "../llm";
@@ -393,5 +393,131 @@ describe("agent loop approval deny", () => {
     expect(startIdx).toBeGreaterThanOrEqual(0);
     expect(doneIdx).toBeGreaterThan(startIdx);
     expect(compactStartBefore).toBeGreaterThan(compactAfter);
+  });
+
+  it("normalizes lowercase/snake_case tool args so write_file works with lowercase path", async () => {
+    const schema = {
+      type: "object",
+      properties: {
+        Path: { type: "string" },
+        Content: { type: "string" },
+        CommandLine: { type: "string" },
+      },
+    };
+    const norm = normalizeToolArgs(
+      { path: "E:\\ws\\a.py", content: "print(1)", command_line: "python a.py" },
+      schema,
+    );
+    expect(norm.Path).toBe("E:\\ws\\a.py");
+    expect(norm.Content).toBe("print(1)");
+    expect(norm.CommandLine).toBe("python a.py");
+
+    const { bridge, files } = createMemoryBridge();
+    const { llm } = createScriptedLlm([
+      {
+        toolCalls: [
+          {
+            id: "call_w",
+            name: "write_file",
+            argumentsRaw: JSON.stringify({ path: "E:\\ws\\ok.txt", content: "hello", overwrite: true }),
+          },
+        ],
+      },
+      { content: "Wrote ok.txt." },
+    ]);
+
+    await runAgent({
+      bridge,
+      llm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c3",
+      conversationId: "c3",
+      mode: "auto",
+      messages: [{ role: "user", content: "create ok.txt" }],
+    });
+
+    expect(files.get("E:\\ws\\ok.txt")).toBe("hello");
+  });
+
+  it("enforces executionPolicy turbo and auto safety rules", async () => {
+    expect(isSafeAutoCommand("Command: python -m unittest -v\nCwd: D:\\sample-work")).toBe(true);
+    expect(isSafeAutoCommand("git status")).toBe(true);
+    expect(isSafeAutoCommand("Remove-Item -Recurse D:\\sample-work")).toBe(false);
+    expect(isSafeAutoCommand("git push --force")).toBe(false);
+
+    // Turbo runs destructive commands without prompting
+    const { bridge: turboBridge, shellCalls: turboCalls } = createMemoryBridge();
+    let turboPrompts = 0;
+    const { llm: turboLlm } = createScriptedLlm([
+      {
+        toolCalls: [
+          {
+            id: "t1",
+            name: "run_command",
+            argumentsRaw: JSON.stringify({ CommandLine: "Remove-Item foo" }),
+          },
+        ],
+      },
+      { content: "Done." },
+    ]);
+    await runAgent({
+      bridge: turboBridge,
+      llm: turboLlm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c4",
+      conversationId: "c4",
+      mode: "auto",
+      executionPolicy: "turbo",
+      messages: [{ role: "user", content: "rm foo" }],
+      onApprovalRequest: async () => {
+        turboPrompts++;
+        return "deny";
+      },
+    });
+    expect(turboPrompts).toBe(0);
+    expect(turboCalls).toHaveLength(1);
+
+    // Auto approves python unittest without prompting, prompts on Remove-Item
+    const { bridge: autoBridge, shellCalls: autoCalls } = createMemoryBridge();
+    let autoPrompts = 0;
+    const { llm: autoLlm } = createScriptedLlm([
+      {
+        toolCalls: [
+          {
+            id: "a1",
+            name: "run_command",
+            argumentsRaw: JSON.stringify({ CommandLine: "python -m unittest -v" }),
+          },
+          {
+            id: "a2",
+            name: "run_command",
+            argumentsRaw: JSON.stringify({ CommandLine: "Remove-Item foo" }),
+          },
+        ],
+      },
+      { content: "Checked." },
+    ]);
+    await runAgent({
+      bridge: autoBridge,
+      llm: autoLlm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c5",
+      conversationId: "c5",
+      mode: "auto",
+      executionPolicy: "auto",
+      messages: [{ role: "user", content: "test and delete" }],
+      onApprovalRequest: async () => {
+        autoPrompts++;
+        return "deny";
+      },
+    });
+    expect(autoPrompts).toBe(1);
+    expect(autoCalls).toEqual(["python -m unittest -v"]);
   });
 });

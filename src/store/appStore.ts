@@ -31,6 +31,7 @@ import {
   loadSettings,
   saveSettings,
   type AppSettings,
+  type ExecutionPolicy,
   type ThinkingEffort,
   type UiLanguage,
 } from "../core/settings";
@@ -190,6 +191,7 @@ interface AppStoreState {
   setContextPreset: (maxContext: number) => Promise<void>;
   setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
   setAutoCompact: (enabled: boolean, percent?: number) => Promise<void>;
+  setExecutionPolicy: (policy: ExecutionPolicy) => Promise<void>;
   startModel: () => Promise<void>;
   stopModel: () => Promise<void>;
   restartModel: () => Promise<void>;
@@ -921,6 +923,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         reasoningBudgetTokens: settings.model.reasoningBudgetTokens,
         signal: abortController.signal,
         approvalState,
+        executionPolicy: settings.executionPolicy,
         commandPolicy: settings.approvals.commandPolicy,
         outsideWorkspaceWritePolicy: settings.approvals.outsideWorkspaceWritePolicy,
         onEvent: handleEvent,
@@ -1107,6 +1110,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         autoCompactEnabled: enabled,
         autoCompactPercent: nextPct,
       },
+    };
+    await get().updateSettings(next);
+  },
+
+  setExecutionPolicy: async (policy) => {
+    const cur = get().settings;
+    if (cur.executionPolicy === policy) return;
+    const next: AppSettings = {
+      ...cur,
+      executionPolicy: policy,
+      approvals:
+        policy === "turbo"
+          ? { commandPolicy: "auto", outsideWorkspaceWritePolicy: "auto" }
+          : { commandPolicy: "ask", outsideWorkspaceWritePolicy: "ask" },
     };
     await get().updateSettings(next);
   },

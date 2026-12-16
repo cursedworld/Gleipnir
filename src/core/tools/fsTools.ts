@@ -105,7 +105,9 @@ export function createFsTools(): AgentTool[] {
       required: ["Path"],
     },
     async execute(args, ctx) {
-      const fullPath = resolveWorkspacePath(ctx.workspacePath, String(args.Path ?? ""));
+      const rawPath = String(args.Path ?? "").trim();
+      if (!rawPath) throw new Error("Missing required parameter 'Path'.");
+      const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
       const start = typeof args.StartLine === "number" ? args.StartLine : undefined;
       const end = typeof args.EndLine === "number" ? args.EndLine : undefined;
       const res = await ctx.bridge.fsReadText(fullPath, start, end);
@@ -132,7 +134,9 @@ export function createFsTools(): AgentTool[] {
       required: ["Path", "Content"],
     },
     async execute(args, ctx) {
-      const fullPath = resolveWorkspacePath(ctx.workspacePath, String(args.Path ?? ""));
+      const rawPath = String(args.Path ?? "").trim();
+      if (!rawPath) throw new Error("Missing required parameter 'Path'.");
+      const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
       const content = String(args.Content ?? "");
       const overwrite = Boolean(args.Overwrite ?? false);
       const append = Boolean(args.Append ?? false);
@@ -181,7 +185,9 @@ export function createFsTools(): AgentTool[] {
       required: ["Path"],
     },
     async execute(args, ctx) {
-      const fullPath = resolveWorkspacePath(ctx.workspacePath, String(args.Path ?? ""));
+      const rawPath = String(args.Path ?? "").trim();
+      if (!rawPath) throw new Error("Missing required parameter 'Path'.");
+      const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
 
       if (!isPathInsideWorkspace(ctx.workspacePath, fullPath)) {
         const decision = await ctx.requestApproval({

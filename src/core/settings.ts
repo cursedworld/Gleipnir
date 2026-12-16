@@ -2,6 +2,7 @@ import type { HostBridge } from "./bridge";
 import { DEFAULT_MODEL_CONFIG } from "./model";
 
 export type ApprovalPolicy = "ask" | "auto";
+export type ExecutionPolicy = "review" | "auto" | "turbo";
 export type UiLanguage = "ru" | "en";
 export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
 export type ThinkingEffort = "off" | "low" | "high" | "xhigh";
@@ -57,6 +58,7 @@ export interface AppSettings {
     commandPolicy: ApprovalPolicy;
     outsideWorkspaceWritePolicy: ApprovalPolicy;
   };
+  executionPolicy: ExecutionPolicy;
   requirePlanApproval: boolean;
   projects: ProjectEntry[];
   language: UiLanguage;
@@ -135,6 +137,7 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
       commandPolicy: "ask",
       outsideWorkspaceWritePolicy: "ask",
     },
+    executionPolicy: "review",
     requirePlanApproval: false,
     projects: [{ id: "proj_gleipnir", name: "Gleipnir", path: "D:\\sample-project" }],
     language: "ru",
@@ -165,11 +168,21 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         ? parsed.projects
         : defaults.projects;
     const projects = ensureProjectForPath(rawProjects, lastWs);
+    const mergedApprovals = { ...defaults.approvals, ...(parsed.approvals ?? {}) };
+    const inferredPolicy: ExecutionPolicy =
+      parsed.executionPolicy ??
+      (mergedApprovals.commandPolicy === "auto" &&
+      mergedApprovals.outsideWorkspaceWritePolicy === "auto"
+        ? "turbo"
+        : mergedApprovals.commandPolicy === "auto"
+          ? "auto"
+          : "review");
     return {
       ...defaults,
       ...parsed,
       lastWorkspace: lastWs,
       projects,
+      executionPolicy: inferredPolicy,
       requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
       model: {
         ...defaults.model,

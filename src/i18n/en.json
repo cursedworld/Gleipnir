@@ -83,6 +83,15 @@
     "compactedAgo": "Compacted {{time}}",
     "none": "None"
   },
+  "policy": {
+    "title": "Execution policy",
+    "review": "Request Review",
+    "reviewDesc": "Ask before commands and writes outside workspace.",
+    "auto": "Auto",
+    "autoDesc": "Auto-run safe commands and tests; ask before risky ones.",
+    "turbo": "Turbo",
+    "turboDesc": "Run all commands and file writes without asking."
+  },
   "tabs": {
     "files": "Files",
     "artifacts": "Artifacts",

@@ -6,6 +6,7 @@ import {
   CONTEXT_PRESETS,
   type AppSettings,
   type ApprovalPolicy,
+  type ExecutionPolicy,
   type KvCacheFormat,
   type ThinkingEffort,
   type UiLanguage,
@@ -733,6 +734,29 @@ export const SettingsModal: React.FC = () => {
                 >
                   <option value="ru">Русский</option>
                   <option value="en">English</option>
+                </select>
+              </label>
+
+              <label className="form-field">
+                <span>{t("policy.title")}</span>
+                <select
+                  className="text-input"
+                  value={draft.executionPolicy}
+                  onChange={(e) => {
+                    const nextPolicy = e.target.value as ExecutionPolicy;
+                    setDraft({
+                      ...draft,
+                      executionPolicy: nextPolicy,
+                      approvals:
+                        nextPolicy === "turbo"
+                          ? { commandPolicy: "auto", outsideWorkspaceWritePolicy: "auto" }
+                          : { commandPolicy: "ask", outsideWorkspaceWritePolicy: "ask" },
+                    });
+                  }}
+                >
+                  <option value="review">{t("policy.review")}</option>
+                  <option value="auto">{t("policy.auto")}</option>
+                  <option value="turbo">{t("policy.turbo")}</option>
                 </select>
               </label>
 

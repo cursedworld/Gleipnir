@@ -2,7 +2,7 @@ import type { HostBridge } from "./bridge";
 import { compactMessagesIfNeeded, estimateTotalTokens, OUTPUT_RESERVE_TOKENS } from "./context";
 import type { AgentEvent } from "./events";
 import { estimateTokens, type ChatMessage, type LlmClient, type OpenAIToolCall } from "./llm";
-import type { ThinkingEffort } from "./settings";
+import type { ExecutionPolicy, ThinkingEffort } from "./settings";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { parseToolArguments } from "./toolParse";
 import { buildToolList } from "./tools/registry";
@@ -63,6 +63,85 @@ export function truncateToolResult(text: string, maxChars = TOOL_RESULT_MAX_CHAR
   return `${text.slice(0, maxChars)}\n...[truncated ${excess} chars]`;
 }
 
+/**
+ * Normalizes tool argument keys case-insensitively (and ignoring underscores) against
+ * the tool's declared JSON schema properties so local LLMs emitting e.g. `path` or
+ * `command_line` map cleanly to `Path` / `CommandLine`.
+ */
+export function normalizeToolArgs(
+  rawArgs: Record<string, unknown>,
+  parametersSchema: Record<string, unknown>,
+): Record<string, unknown> {
+  const props = parametersSchema.properties as Record<string, unknown> | undefined;
+  if (!props || typeof props !== "object") return rawArgs;
+
+  const canonicalNames = Object.keys(props);
+  if (canonicalNames.length === 0) return rawArgs;
+
+  const exactSet = new Set(canonicalNames);
+  const lowerMap = new Map<string, string>();
+  const flatMap = new Map<string, string>();
+  for (const name of canonicalNames) {
+    lowerMap.set(name.toLowerCase(), name);
+    flatMap.set(name.toLowerCase().replace(/_/g, ""), name);
+  }
+
+  const out: Record<string, unknown> = { ...rawArgs };
+  for (const [key, val] of Object.entries(rawArgs)) {
+    if (exactSet.has(key)) continue;
+    const mapped =
+      lowerMap.get(key.toLowerCase()) ?? flatMap.get(key.toLowerCase().replace(/_/g, ""));
+    if (mapped && !(mapped in out)) {
+      out[mapped] = val;
+    }
+  }
+  return out;
+}
+
+const UNSAFE_COMMAND_PATTERNS: RegExp[] = [
+  /\bremove-item\b/i,
+  /\brm\b/i,
+  /\bdel\b/i,
+  /\berase\b/i,
+  /\brmdir\b/i,
+  /\brd\b/i,
+  /\bformat-volume\b/i,
+  /\bclear-disk\b/i,
+  /\bstop-process\b/i,
+  /\btaskkill\b/i,
+  /\bshutdown\b/i,
+  /\brestart-computer\b/i,
+  /\breg\s+(add|delete)\b/i,
+  /\bset-executionpolicy\b/i,
+  /\binvoke-webrequest\b/i,
+  /\binvoke-restmethod\b/i,
+  /\bcurl\b/i,
+  /\bwget\b/i,
+  /\bgit\s+(push|reset\s+--hard|clean\s+-f|checkout\s+--|branch\s+-D)\b/i,
+  /\bnpm\s+publish\b/i,
+  /\bpip\s+install\b/i,
+  /\bwinget\s+install\b/i,
+  /\bchoco\s+install\b/i,
+  /\bmsiexec\b/i,
+  /\bsc\s+(delete|stop)\b/i,
+];
+
+const SAFE_AUTO_COMMAND_PATTERNS: RegExp[] = [
+  /^\s*(python|py|pytest|node|npm\s+(test|run)|npx|vitest|tsc|cargo\s+(test|check|build)|git\s+(status|diff|log|branch|show)|get-childitem|get-content|select-string|dir|ls|type|echo|where|pwd)\b/i,
+];
+
+export function isSafeAutoCommand(detail: string): boolean {
+  const firstLine = detail
+    .split(/\r?\n/)[0]
+    .replace(/^Command:\s*/i, "")
+    .trim();
+  if (!firstLine) return false;
+  for (const re of UNSAFE_COMMAND_PATTERNS) {
+    if (re.test(firstLine)) return false;
+  }
+  return SAFE_AUTO_COMMAND_PATTERNS.some((re) => re.test(firstLine));
+}
+
 export interface ApprovalState {
   allowAllCommands: boolean;
   allowOutsideWrites: boolean;
@@ -96,6 +175,7 @@ export interface RunAgentOptions {
   reasoningBudgetTokens?: number;
   signal?: AbortSignal;
   approvalState?: ApprovalState;
+  executionPolicy?: ExecutionPolicy;
   commandPolicy?: "ask" | "auto";
   outsideWorkspaceWritePolicy?: "ask" | "auto";
   onEvent?: (ev: AgentEvent) => void;
@@ -202,6 +282,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             temperature: opts.temperature,
             signal: opts.signal,
             approvalState,
+            executionPolicy: opts.executionPolicy,
             commandPolicy: opts.commandPolicy,
             outsideWorkspaceWritePolicy: opts.outsideWorkspaceWritePolicy,
             onApprovalRequest: opts.onApprovalRequest,
@@ -235,13 +316,28 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           return truncateToolResult(aggRes.content, SUBAGENT_RESULT_MAX_CHARS);
         },
     requestApproval: async (req) => {
-      if (req.kind === "command") {
-        if (opts.commandPolicy === "auto" || approvalState.allowAllCommands) {
-          return "allow";
+      if (opts.executionPolicy === "turbo") {
+        return "allow";
+      }
+      if (opts.executionPolicy === "auto") {
+        if (req.kind === "command") {
+          if (approvalState.allowAllCommands || isSafeAutoCommand(req.detail)) {
+            return "allow";
+          }
+        } else if (req.kind === "write-outside") {
+          if (approvalState.allowOutsideWrites || opts.outsideWorkspaceWritePolicy === "auto") {
+            return "allow";
+          }
         }
-      } else if (req.kind === "write-outside") {
-        if (opts.outsideWorkspaceWritePolicy === "auto" || approvalState.allowOutsideWrites) {
-          return "allow";
+      } else {
+        if (req.kind === "command") {
+          if (opts.commandPolicy === "auto" || approvalState.allowAllCommands) {
+            return "allow";
+          }
+        } else if (req.kind === "write-outside") {
+          if (opts.outsideWorkspaceWritePolicy === "auto" || approvalState.allowOutsideWrites) {
+            return "allow";
+          }
         }
       }
 
@@ -415,7 +511,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             isError = true;
           } else {
             try {
-              const rawResult = await tool.execute(parsedArgs.value, toolCtx);
+              const normalizedArgs = normalizeToolArgs(parsedArgs.value, tool.parameters);
+              const rawResult = await tool.execute(normalizedArgs, toolCtx);
               output = truncateToolResult(rawResult);
             } catch (err) {
               output = `Error executing '${tc.name}': ${err instanceof Error ? err.message : String(err)}`;
