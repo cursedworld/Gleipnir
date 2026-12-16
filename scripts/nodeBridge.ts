@@ -278,11 +278,11 @@ export class NodeBridge implements HostBridge {
 
     proc.stdout?.on("data", (d: Buffer) => append("stdout", d));
     proc.stderr?.on("data", (d: Buffer) => append("stderr", d));
-    proc.on("close", (code) => {
+    proc.on("close", (code: number | null) => {
       task.running = false;
       task.exitCode = code ?? -1;
       for (const cb of this.shellExitListeners) {
-        cb({ task_id: taskId, code: task.exitCode });
+        cb({ task_id: taskId, code: task.exitCode ?? -1 });
       }
     });
 
@@ -377,7 +377,7 @@ export class NodeBridge implements HostBridge {
     });
     // Drain stderr
     proc.stderr?.resume();
-    proc.on("close", (code) => {
+    proc.on("close", (code: number | null) => {
       this.mcpProcs.delete(id);
       for (const cb of this.mcpExitListeners) {
         cb({ id, code: code ?? -1 });
@@ -442,11 +442,12 @@ export class NodeBridge implements HostBridge {
     }
     fs.closeSync(logFd);
     proc.unref();
-    this.modelPid = proc.pid ?? 0;
+    const pid = proc.pid ?? 0;
+    this.modelPid = pid;
     proc.on("exit", () => {
       if (this.modelPid === proc.pid) this.modelPid = null;
     });
-    return this.modelPid;
+    return pid;
   }
 
   async modelStop(): Promise<boolean> {

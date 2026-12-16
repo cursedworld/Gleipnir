@@ -6,6 +6,13 @@ import { runAgent } from "../src/core/agent";
 import { estimateTokens, LlmClient } from "../src/core/llm";
 import { DEFAULT_MODEL_CONFIG, ModelManager } from "../src/core/model";
 import { buildSystemPrompt, type AgentMode } from "../src/core/systemPrompt";
+import { loadSettings } from "../src/core/settings";
+import {
+  createSkillSearchTool,
+  formatSkillsForPrompt,
+  getSkillRootsForWorkspace,
+  loadSkills,
+} from "../src/core/skills";
 import { buildToolList } from "../src/core/tools/registry";
 import { toToolDefinition } from "../src/core/tools/types";
 
@@ -71,14 +78,34 @@ async function ensureModelReady(bridge: NodeBridge): Promise<string> {
 async function main() {
   const args = parseCliArgs(process.argv.slice(2));
   const bridge = new NodeBridge();
+  const settings = await loadSettings(bridge);
+  const skillRoots = getSkillRootsForWorkspace(settings.skills.roots, args.workspace);
+  const skills = await loadSkills(
+    bridge,
+    skillRoots,
+    settings.skills.disabled,
+    settings.skills.enabledOverrides,
+  );
+  const skillsPrompt = formatSkillsForPrompt(skills, 6000);
 
   if (args.listSkills) {
-    console.log("Skills loader will be wired in Phase 4.");
+    const enabledCount = skills.filter((s) => s.enabled).length;
+    const deprecatedCount = skills.filter((s) => s.deprecated).length;
+    console.log(
+      `Total skills: ${skills.length} (enabled: ${enabledCount}, deprecated: ${deprecatedCount})`,
+    );
+    console.log(
+      `Prompt budget: included=${skillsPrompt.includedCount}, omitted=${skillsPrompt.omittedCount}, tokens~${skillsPrompt.estimatedTokens}`,
+    );
+    for (const s of skills) {
+      const flag = s.enabled ? "ON " : "OFF";
+      console.log(`[${flag}] ${s.name} — ${s.path}`);
+    }
     return;
   }
 
   if (!args.prompt) {
-    console.error("Usage: npm run cli -- [--workspace DIR] [--yes] [--plan] \"<prompt>\"");
+    console.error("Usage: npm run cli -- [--workspace DIR] [--yes] [--plan] [--list-skills] \"<prompt>\"");
     process.exit(1);
   }
 
@@ -90,16 +117,18 @@ async function main() {
   const modelId = await ensureModelReady(bridge);
   const llm = new LlmClient(bridge);
 
+  const extraTools = [createSkillSearchTool(() => skills)];
   const sysPrompt = buildSystemPrompt({
     workspacePath: args.workspace,
     artifactsDir,
     mode: args.mode,
+    skillsSection: skillsPrompt.text,
   });
-  const toolDefs = buildToolList({ mode: args.mode }).map(toToolDefinition);
+  const toolDefs = buildToolList({ mode: args.mode, extraTools }).map(toToolDefinition);
   const sysTokens = estimateTokens(sysPrompt);
   const toolTokens = estimateTokens(JSON.stringify(toolDefs));
   console.log(
-    `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys=${sysTokens} tok, tools=${toolTokens} tok)`,
+    `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys+skills=${sysTokens} tok, tools=${toolTokens} tok, total=${sysTokens + toolTokens} tok, skills=${skillsPrompt.includedCount}/${skills.length})`,
   );
 
   let streamedOnLine = false;
@@ -113,6 +142,8 @@ async function main() {
     conversationId,
     mode: args.mode,
     messages: [{ role: "user", content: args.prompt }],
+    skillsSection: skillsPrompt.text,
+    extraTools,
     commandPolicy: args.yes ? "auto" : "ask",
     outsideWorkspaceWritePolicy: args.yes ? "auto" : "ask",
     onApprovalRequest: async (req) => {
