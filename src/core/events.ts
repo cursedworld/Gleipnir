@@ -1,10 +1,29 @@
 import type { LlmMetrics, LlmUsage } from "./llm";
 import type { ApprovalRequest, ArtifactInfo, QuestionItem, StepItem } from "./tools/types";
 
+export interface AssistantTurnMetrics {
+  decodeTps: number;
+  completionTokens: number;
+  ttftMs: number | null;
+}
+
 export type AgentEvent =
   | { type: "text-delta"; delta: string }
   | { type: "reasoning-delta"; delta: string }
-  | { type: "assistant-message"; content: string; reasoning?: string }
+  | {
+      type: "stream-stats";
+      liveTps: number;
+      generatedTokens: number;
+      ttftMs: number | null;
+      liveContextTokens: number;
+    }
+  | { type: "context-update"; estimatedContextTokens: number }
+  | {
+      type: "assistant-message";
+      content: string;
+      reasoning?: string;
+      metrics?: AssistantTurnMetrics;
+    }
   | { type: "tool-start"; callId: string; name: string; argumentsRaw: string }
   | { type: "tool-result"; callId: string; name: string; output: string; isError: boolean }
   | { type: "approval-request"; request: ApprovalRequest }
@@ -12,7 +31,19 @@ export type AgentEvent =
   | { type: "artifact"; artifact: ArtifactInfo }
   | { type: "plan"; plan: string; path: string }
   | { type: "question"; questions: QuestionItem[] }
-  | { type: "compacted"; estimatedTokens: number }
+  | {
+      type: "compacting-start";
+      beforeTokens: number;
+      maxContext: number;
+      reason: "auto" | "manual";
+    }
+  | {
+      type: "compacted";
+      beforeTokens: number;
+      afterTokens: number;
+      estimatedTokens: number;
+      reason: "auto" | "manual";
+    }
   | { type: "usage"; usage: LlmUsage; metrics: LlmMetrics; estimatedContextTokens: number }
   | { type: "subagent-start"; id: string; role: string; typeName: string; prompt: string }
   | { type: "subagent-event"; id: string; event: AgentEvent }

@@ -336,4 +336,62 @@ describe("agent loop approval deny", () => {
     expect(toolMsg?.content).toContain("User denied");
     expect(res.finalText).toContain("did not run");
   });
+
+  it("emits compacting-start before compacted with before/after counts and live context-update events", async () => {
+    const { bridge } = createMemoryBridge();
+    const events: string[] = [];
+    let compactStartBefore = 0;
+    let compactAfter = 0;
+
+    const { llm } = createScriptedLlm([
+      // 1. Summarization LLM call triggered by auto-compact
+      { content: "- Compacted summary" },
+      // 2. Actual assistant reply
+      { content: "Done after compact." },
+    ]);
+
+    const big = "w".repeat(2000);
+    await runAgent({
+      bridge,
+      llm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c2",
+      conversationId: "c2",
+      mode: "auto",
+      maxContext: 1200,
+      autoCompactEnabled: true,
+      autoCompactPercent: 50,
+      messages: [
+        { role: "user", content: big },
+        { role: "assistant", content: big },
+        { role: "user", content: big },
+        { role: "assistant", content: big },
+        { role: "user", content: big },
+        { role: "assistant", content: big },
+        { role: "user", content: big },
+        { role: "assistant", content: big },
+        { role: "user", content: big },
+        { role: "assistant", content: big },
+        { role: "user", content: "latest turn" },
+      ],
+      onEvent: (ev) => {
+        events.push(ev.type);
+        if (ev.type === "compacting-start") {
+          compactStartBefore = ev.beforeTokens;
+        }
+        if (ev.type === "compacted") {
+          compactAfter = ev.afterTokens;
+        }
+      },
+    });
+
+    const startIdx = events.indexOf("compacting-start");
+    const doneIdx = events.indexOf("compacted");
+    expect(events).toContain("context-update");
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(doneIdx).toBeGreaterThan(startIdx);
+    expect(compactStartBefore).toBeGreaterThan(compactAfter);
+  });
 });

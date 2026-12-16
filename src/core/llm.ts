@@ -57,6 +57,12 @@ export interface LlmResponse {
   finishReason: string | null;
 }
 
+export interface StreamStats {
+  liveTps: number;
+  generatedTokens: number;
+  ttftMs: number | null;
+}
+
 export interface LlmCallOptions {
   baseUrl: string;
   model: string;
@@ -68,6 +74,7 @@ export interface LlmCallOptions {
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
+  onStreamStats?: (stats: StreamStats) => void;
 }
 
 export function estimateTokens(text: string): number {
@@ -140,6 +147,7 @@ export interface SseAccumulator {
   usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
   finishReason: string | null;
   firstTokenAtMs: number | null;
+  streamedChars: number;
   done: boolean;
 }
 
@@ -151,6 +159,7 @@ export function createSseAccumulator(): SseAccumulator {
     usage: null,
     finishReason: null,
     firstTokenAtMs: null,
+    streamedChars: 0,
     done: false,
   };
 }
@@ -218,12 +227,14 @@ export function processSseDataLine(
   if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
     if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
     acc.reasoningContent += delta.reasoning_content;
+    acc.streamedChars += delta.reasoning_content.length;
     callbacks?.onReasoningDelta?.(delta.reasoning_content);
   }
 
   if (typeof delta.content === "string" && delta.content.length > 0) {
     if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
     acc.content += delta.content;
+    acc.streamedChars += delta.content.length;
     callbacks?.onTextDelta?.(delta.content);
   }
 
@@ -241,8 +252,14 @@ export function processSseDataLine(
         acc.toolCallsByIndex.set(idx, existing);
       }
       if (tc.id) existing.id = tc.id;
-      if (tc.function?.name) existing.name += tc.function.name;
-      if (tc.function?.arguments) existing.argumentsRaw += tc.function.arguments;
+      if (tc.function?.name) {
+        existing.name += tc.function.name;
+        acc.streamedChars += tc.function.name.length;
+      }
+      if (tc.function?.arguments) {
+        existing.argumentsRaw += tc.function.arguments;
+        acc.streamedChars += tc.function.arguments.length;
+      }
     }
   }
 }
@@ -300,6 +317,21 @@ export class LlmClient {
 
     const acc = createSseAccumulator();
     const reader = res.body?.getReader();
+    let lastStatsEmitMs = 0;
+
+    const maybeEmitStats = (nowMs: number, force = false) => {
+      if (!opts.onStreamStats || acc.firstTokenAtMs === null || acc.streamedChars === 0) return;
+      if (!force && lastStatsEmitMs > 0 && nowMs - lastStatsEmitMs < 100) return;
+      lastStatsEmitMs = nowMs;
+      const generatedTokens = Math.max(1, Math.ceil(acc.streamedChars / 3.5));
+      const elapsedMs = Math.max(1, nowMs - acc.firstTokenAtMs);
+      const liveTps = Number(((generatedTokens * 1000) / elapsedMs).toFixed(1));
+      opts.onStreamStats({
+        liveTps,
+        generatedTokens,
+        ttftMs: Math.max(0, acc.firstTokenAtMs - startedAt),
+      });
+    };
 
     if (reader) {
       const decoder = new TextDecoder("utf-8");
@@ -312,19 +344,23 @@ export class LlmClient {
           const lines = buffer.split(/\r?\n/);
           buffer = lines.pop() ?? "";
           for (const line of lines) {
-            processSseDataLine(acc, line, Date.now(), {
+            const now = Date.now();
+            processSseDataLine(acc, line, now, {
               onTextDelta: opts.onTextDelta,
               onReasoningDelta: opts.onReasoningDelta,
             });
+            maybeEmitStats(now);
             if (acc.done) break;
           }
           if (acc.done) break;
         }
         if (buffer.trim() && !acc.done) {
-          processSseDataLine(acc, buffer, Date.now(), {
+          const now = Date.now();
+          processSseDataLine(acc, buffer, now, {
             onTextDelta: opts.onTextDelta,
             onReasoningDelta: opts.onReasoningDelta,
           });
+          maybeEmitStats(now, true);
         }
       } finally {
         reader.releaseLock();
@@ -332,11 +368,13 @@ export class LlmClient {
     } else {
       const text = await res.text();
       for (const line of text.split(/\r?\n/)) {
-        processSseDataLine(acc, line, Date.now(), {
+        const now = Date.now();
+        processSseDataLine(acc, line, now, {
           onTextDelta: opts.onTextDelta,
           onReasoningDelta: opts.onReasoningDelta,
         });
       }
+      maybeEmitStats(Date.now(), true);
     }
 
     const endedAt = Date.now();

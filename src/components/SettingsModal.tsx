@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { McpConfigFile } from "../core/mcpConfig";
+import { computeVramPlan } from "../core/model";
 import {
   CONTEXT_PRESETS,
   type AppSettings,
@@ -61,6 +62,7 @@ export const SettingsModal: React.FC = () => {
   const compactThresholdTokens = Math.floor(
     draft.model.maxContext * (draft.model.autoCompactPercent / 100),
   );
+  const vramPlan = computeVramPlan(draft.model.maxContext, { ecoMode: draft.model.ecoMode });
 
   const handleSave = async () => {
     let parsedMcp: McpConfigFile | null = null;
@@ -255,6 +257,19 @@ export const SettingsModal: React.FC = () => {
                     }
                   />
                 </label>
+              </div>
+
+              <div className="vram-plan-box">
+                <div className="vram-plan-title">{t("model.vramBudget")}</div>
+                <div className="vram-plan-text">
+                  {t("model.vramSummary", {
+                    kv: vramPlan.kvFormat,
+                    kvMib: vramPlan.kvMib.toLocaleString(),
+                    slots: vramPlan.expertCacheSlots.toLocaleString(),
+                    expGib: vramPlan.expertCacheGib.toFixed(2),
+                    freeGib: (vramPlan.osHeadroomMib / 1024).toFixed(2),
+                  })}
+                </div>
               </div>
 
               <div className="compact-box">

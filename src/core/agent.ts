@@ -1,7 +1,7 @@
 import type { HostBridge } from "./bridge";
 import { compactMessagesIfNeeded, estimateTotalTokens, OUTPUT_RESERVE_TOKENS } from "./context";
 import type { AgentEvent } from "./events";
-import type { ChatMessage, LlmClient, OpenAIToolCall } from "./llm";
+import { estimateTokens, type ChatMessage, type LlmClient, type OpenAIToolCall } from "./llm";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { parseToolArguments } from "./toolParse";
 import { buildToolList } from "./tools/registry";
@@ -126,6 +126,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   });
   const toolMap = new Map<string, AgentTool>(tools.map((t) => [t.name, t]));
   const toolDefs = tools.map(toToolDefinition);
+  const toolSchemaTokens = toolDefs.length > 0 ? estimateTokens(JSON.stringify(toolDefs)) : 0;
 
   const systemPrompt =
     opts.systemPromptOverride ??
@@ -277,6 +278,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
       stepsUsed = step + 1;
 
+      emit({
+        type: "context-update",
+        estimatedContextTokens: estimateTotalTokens(messages) + toolSchemaTokens,
+      });
+
       const compacted = await compactMessagesIfNeeded(messages, {
         maxContext,
         baseUrl: opts.baseUrl,
@@ -285,11 +291,27 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         signal: opts.signal,
         autoCompactEnabled: opts.autoCompactEnabled,
         autoCompactPercent: opts.autoCompactPercent,
+        onBeforeCompact: (beforeTokens) =>
+          emit({
+            type: "compacting-start",
+            beforeTokens: beforeTokens + toolSchemaTokens,
+            maxContext,
+            reason: "auto",
+          }),
       });
       messages = compacted.messages;
       if (compacted.compacted) {
-        emit({ type: "compacted", estimatedTokens: compacted.estimatedTokens });
+        const afterTok = compacted.estimatedTokens + toolSchemaTokens;
+        emit({
+          type: "compacted",
+          beforeTokens: compacted.beforeTokens + toolSchemaTokens,
+          afterTokens: afterTok,
+          estimatedTokens: afterTok,
+          reason: "auto",
+        });
       }
+
+      const baseContextTokens = estimateTotalTokens(messages) + toolSchemaTokens;
 
       const res = await opts.llm.chatCompletion({
         baseUrl: opts.baseUrl,
@@ -302,6 +324,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         signal: opts.signal,
         onTextDelta: (delta) => emit({ type: "text-delta", delta }),
         onReasoningDelta: (delta) => emit({ type: "reasoning-delta", delta }),
+        onStreamStats: (stats) =>
+          emit({
+            type: "stream-stats",
+            ...stats,
+            liveContextTokens: baseContextTokens + stats.generatedTokens,
+          }),
       });
 
       const assistantMsg: ChatMessage = {
@@ -326,14 +354,23 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           type: "assistant-message",
           content: res.content,
           reasoning: res.reasoningContent || undefined,
+          metrics: {
+            decodeTps: res.metrics.decodeTps,
+            completionTokens: res.usage.completionTokens,
+            ttftMs: res.metrics.ttftMs,
+          },
         });
       }
+
+      const exactOrEstimatedCtx = res.usage.estimated
+        ? estimateTotalTokens(messages) + toolSchemaTokens
+        : res.usage.totalTokens;
 
       emit({
         type: "usage",
         usage: res.usage,
         metrics: res.metrics,
-        estimatedContextTokens: estimateTotalTokens(messages),
+        estimatedContextTokens: exactOrEstimatedCtx,
       });
 
       finalText = res.content;
@@ -388,6 +425,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           role: "tool",
           tool_call_id: tc.id,
           content: output,
+        });
+
+        emit({
+          type: "context-update",
+          estimatedContextTokens: estimateTotalTokens(messages) + toolSchemaTokens,
         });
       }
 

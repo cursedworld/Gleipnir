@@ -919,6 +919,143 @@ body,
   color: var(--ok);
 }
 
+.tps-badge.live,
+.speed-pill.live {
+  color: #5eead4;
+  animation: pulse-soft 1.2s ease-in-out infinite;
+}
+
+.speed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ok);
+}
+
+.msg-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.msg-metrics.live {
+  color: var(--ok);
+}
+
+.compacting-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(76, 141, 255, 0.12);
+  border: 1px solid rgba(76, 141, 255, 0.35);
+  color: #bfd6ff;
+  font-size: 12.5px;
+}
+
+.spin-glyph {
+  display: inline-block;
+  animation: spin 1.1s linear infinite;
+}
+
+.live-ctx-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 4px;
+}
+
+.live-ctx-track {
+  position: relative;
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: #23232b;
+  overflow: visible;
+}
+
+.live-ctx-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.14s ease-out, background-color 0.2s ease;
+}
+
+.live-ctx-fill.sev-normal {
+  background: var(--accent);
+}
+
+.live-ctx-fill.sev-warn {
+  background: var(--warn);
+}
+
+.live-ctx-fill.sev-hot {
+  background: var(--err);
+}
+
+.live-ctx-marker {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.55);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.vram-plan-box {
+  background: #121216;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vram-plan-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.vram-plan-text {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: #d0d0dc;
+  line-height: 1.45;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+
 .send-circle {
   width: 30px;
   height: 30px;

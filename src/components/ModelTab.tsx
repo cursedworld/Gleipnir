@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { computeVramPlan } from "../core/model";
 import { CONTEXT_PRESETS } from "../core/settings";
 import { useAppStore } from "../store/appStore";
 
@@ -35,6 +36,7 @@ export const ModelTab: React.FC = () => {
   }, [refreshLogs]);
 
   const statusLabel = t(`model.${modelStatus.state}`);
+  const vramPlan = computeVramPlan(maxContext, { ecoMode });
 
   return (
     <div className="model-tab">
@@ -71,6 +73,18 @@ export const ModelTab: React.FC = () => {
               </button>
             ))}
             <span className="muted">· {ecoMode ? t("model.profileEco") : t("model.profileFull")}</span>
+          </div>
+        </div>
+        <div className="vram-plan-box">
+          <div className="vram-plan-title">{t("model.vramBudget")}</div>
+          <div className="vram-plan-text">
+            {t("model.vramSummary", {
+              kv: vramPlan.kvFormat,
+              kvMib: vramPlan.kvMib.toLocaleString(),
+              slots: vramPlan.expertCacheSlots.toLocaleString(),
+              expGib: vramPlan.expertCacheGib.toFixed(2),
+              freeGib: (vramPlan.osHeadroomMib / 1024).toFixed(2),
+            })}
           </div>
         </div>
         {modelStatus.error && <div className="notice-bar notice-error">{modelStatus.error}</div>}

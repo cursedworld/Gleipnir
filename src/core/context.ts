@@ -58,29 +58,52 @@ export interface CompactionOptions {
   autoCompactEnabled?: boolean;
   autoCompactPercent?: number;
   force?: boolean;
+  onBeforeCompact?: (beforeTokens: number) => void;
 }
 
 export async function compactMessagesIfNeeded(
   messages: ChatMessage[],
   opts: CompactionOptions,
-): Promise<{ messages: ChatMessage[]; compacted: boolean; estimatedTokens: number }> {
+): Promise<{
+  messages: ChatMessage[];
+  compacted: boolean;
+  beforeTokens: number;
+  estimatedTokens: number;
+}> {
   const currentTokens = estimateTotalTokens(messages);
 
   if (!opts.force) {
     if (opts.autoCompactEnabled === false) {
-      return { messages, compacted: false, estimatedTokens: currentTokens };
+      return {
+        messages,
+        compacted: false,
+        beforeTokens: currentTokens,
+        estimatedTokens: currentTokens,
+      };
     }
     const pct = Math.max(40, Math.min(95, opts.autoCompactPercent ?? 80));
     const threshold = Math.floor(opts.maxContext * (pct / 100));
     if (currentTokens <= threshold) {
-      return { messages, compacted: false, estimatedTokens: currentTokens };
+      return {
+        messages,
+        compacted: false,
+        beforeTokens: currentTokens,
+        estimatedTokens: currentTokens,
+      };
     }
   }
 
   const cut = findSafeCompactionSplit(messages, opts.keepTail ?? 8);
   if (cut === -1) {
-    return { messages, compacted: false, estimatedTokens: currentTokens };
+    return {
+      messages,
+      compacted: false,
+      beforeTokens: currentTokens,
+      estimatedTokens: currentTokens,
+    };
   }
+
+  opts.onBeforeCompact?.(currentTokens);
 
   const systemMsg = messages[0];
   const toSummarize = messages.slice(1, cut);
@@ -128,6 +151,7 @@ export async function compactMessagesIfNeeded(
   return {
     messages: nextMessages,
     compacted: true,
+    beforeTokens: currentTokens,
     estimatedTokens: estimateTotalTokens(nextMessages),
   };
 }

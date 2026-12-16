@@ -146,4 +146,27 @@ describe("LlmClient SSE parsing", () => {
     expect(res.metrics.visionFallback).toBe(true);
     expect(res.content).toBe("Got path fallback.");
   });
+
+  it("emits live onStreamStats with positive liveTps and generatedTokens during streaming", async () => {
+    const stats: Array<{ liveTps: number; generatedTokens: number }> = [];
+    const bridge = makeFakeBridge(async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"Streaming chunk one "}}]}',
+        'data: {"choices":[{"delta":{"content":"and chunk two with more words."}}]}',
+        "data: [DONE]",
+      ]),
+    );
+
+    const client = new LlmClient(bridge);
+    await client.chatCompletion({
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "test",
+      messages: [{ role: "user", content: "stream" }],
+      onStreamStats: (s) => stats.push({ liveTps: s.liveTps, generatedTokens: s.generatedTokens }),
+    });
+
+    expect(stats.length).toBeGreaterThanOrEqual(1);
+    expect(stats[0].liveTps).toBeGreaterThan(0);
+    expect(stats[0].generatedTokens).toBeGreaterThan(0);
+  });
 });

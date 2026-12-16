@@ -93,7 +93,10 @@ interface AppStoreState {
   mcpStatuses: McpServerStatus[];
   modelStatus: ModelStatusSnapshot;
   lastTps: number;
+  liveTps: number;
+  liveGeneratedTokens: number;
   lastContextTokens: number;
+  isCompacting: { beforeTokens: number; reason: "auto" | "manual" } | null;
   pendingRestartForContext: boolean;
 
   leftSidebarOpen: boolean;
@@ -169,7 +172,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     launchedEcoMode: null,
   },
   lastTps: 0,
+  liveTps: 0,
+  liveGeneratedTokens: 0,
   lastContextTokens: 0,
+  isCompacting: null,
   pendingRestartForContext: false,
 
   leftSidebarOpen: true,
@@ -553,6 +559,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       activeConversation: convUpdated,
       isRunning: true,
       streamingText: "",
+      liveTps: 0,
+      liveGeneratedTokens: 0,
+      isCompacting: null,
+      lastContextTokens: estimateTotalTokens(nextMessages),
     });
 
     const settings = get().settings;
@@ -580,9 +590,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         case "text-delta":
           set((s) => ({ streamingText: s.streamingText + ev.delta }));
           break;
+        case "stream-stats":
+          set({
+            liveTps: ev.liveTps,
+            liveGeneratedTokens: ev.generatedTokens,
+            lastContextTokens: ev.liveContextTokens,
+          });
+          break;
+        case "context-update":
+          set({ lastContextTokens: ev.estimatedContextTokens });
+          break;
         case "assistant-message":
           set((s) => ({
             streamingText: "",
+            liveTps: 0,
+            liveGeneratedTokens: 0,
             activeConversation: {
               ...s.activeConversation,
               uiItems: [
@@ -592,6 +614,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   kind: "assistant",
                   content: ev.content,
                   reasoning: ev.reasoning,
+                  metrics: ev.metrics,
                   createdAt: Date.now(),
                 },
               ],
@@ -734,18 +757,39 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             },
           }));
           break;
-        case "compacted":
+        case "compacting-start":
+          set({
+            isCompacting: { beforeTokens: ev.beforeTokens, reason: ev.reason },
+          });
+          break;
+        case "compacted": {
+          const savedPct =
+            ev.beforeTokens > 0
+              ? Math.max(0, Math.round(((ev.beforeTokens - ev.afterTokens) / ev.beforeTokens) * 100))
+              : 0;
+          const key =
+            ev.reason === "manual" ? "chat.manualCompactedDetail" : "chat.autoCompactedDetail";
           set((s) => ({
-            lastContextTokens: ev.estimatedTokens,
+            isCompacting: null,
+            lastContextTokens: ev.afterTokens,
             activeConversation: {
               ...s.activeConversation,
               uiItems: [
                 ...s.activeConversation.uiItems,
-                { id: makeId("cmp"), kind: "notice", text: i18n.t("chat.compacted") },
+                {
+                  id: makeId("cmp"),
+                  kind: "notice",
+                  text: i18n.t(key, {
+                    before: ev.beforeTokens.toLocaleString(),
+                    after: ev.afterTokens.toLocaleString(),
+                    savedPct,
+                  }),
+                },
               ],
             },
           }));
           break;
+        }
         case "usage":
           set({
             lastTps: ev.metrics.decodeTps,
@@ -825,6 +869,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         activeConversation: finalConv,
         isRunning: false,
         streamingText: "",
+        liveTps: 0,
+        liveGeneratedTokens: 0,
+        isCompacting: null,
         pendingApproval: null,
         pendingQuestion: null,
       });
@@ -839,6 +886,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({
         isRunning: false,
         streamingText: "",
+        liveTps: 0,
+        liveGeneratedTokens: 0,
+        isCompacting: null,
         pendingApproval: null,
         pendingQuestion: null,
       });
@@ -870,7 +920,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const conv = get().activeConversation;
     if (conv.messages.length < 4) return;
 
-    set({ isRunning: true });
+    const beforeEst = estimateTotalTokens(conv.messages);
+    set({
+      isRunning: true,
+      isCompacting: { beforeTokens: beforeEst, reason: "manual" },
+    });
     try {
       const res = await compactMessagesIfNeeded(conv.messages, {
         maxContext: get().settings.model.maxContext,
@@ -881,13 +935,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         force: true,
       });
       if (res.compacted) {
+        const savedPct =
+          res.beforeTokens > 0
+            ? Math.max(0, Math.round(((res.beforeTokens - res.estimatedTokens) / res.beforeTokens) * 100))
+            : 0;
         const updated: ConversationData = {
           ...conv,
           messages: res.messages,
           updatedAt: Date.now(),
           uiItems: [
             ...conv.uiItems,
-            { id: makeId("cmp"), kind: "notice", text: i18n.t("chat.compacted") },
+            {
+              id: makeId("cmp"),
+              kind: "notice",
+              text: i18n.t("chat.manualCompactedDetail", {
+                before: res.beforeTokens.toLocaleString(),
+                after: res.estimatedTokens.toLocaleString(),
+                savedPct,
+              }),
+            },
           ],
         };
         set({
@@ -897,7 +963,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await saveConversation(bridge, updated);
       }
     } finally {
-      set({ isRunning: false });
+      set({ isRunning: false, isCompacting: null });
     }
   },
 

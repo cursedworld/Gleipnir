@@ -1,4 +1,5 @@
 import type { HostBridge } from "./bridge";
+import type { AssistantTurnMetrics } from "./events";
 import type { ChatMessage } from "./llm";
 import type { AgentMode } from "./systemPrompt";
 import type { ArtifactInfo, StepItem } from "./tools/types";
@@ -21,7 +22,14 @@ export type UiTimelineItem =
       attachments?: ChatAttachment[];
       createdAt: number;
     }
-  | { id: string; kind: "assistant"; content: string; reasoning?: string; createdAt: number }
+  | {
+      id: string;
+      kind: "assistant";
+      content: string;
+      reasoning?: string;
+      metrics?: AssistantTurnMetrics;
+      createdAt: number;
+    }
   | {
       id: string;
       kind: "tool";

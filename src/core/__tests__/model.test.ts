@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HostBridge } from "../bridge";
-import { prepareEcoLauncher, prepareStrataLauncher } from "../model";
+import { computeVramPlan, prepareEcoLauncher, prepareStrataLauncher } from "../model";
 
 function makeMockBridge() {
   const files = new Map<string, string>();
@@ -10,8 +10,13 @@ function makeMockBridge() {
     host: "127.0.0.1",
     port: 8088,
     args: [
+      "--expert-cache",
+      "auto",
       "--vram-reserve-mib",
       "1536",
+      "--kv",
+      "int8",
+      "--kv-grow",
       "--max-context",
       "65536",
       "--conversation-cache-mib",
@@ -41,44 +46,68 @@ function makeMockBridge() {
   return { bridge, files, sourceProfilePath, originalJson };
 }
 
-describe("prepareStrataLauncher & prepareEcoLauncher", () => {
-  it("generates active profile with 32K/64K/128K/256K context and respects ecoMode without touching source", async () => {
+function flagValue(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : undefined;
+}
+
+describe("computeVramPlan & prepareStrataLauncher", () => {
+  it("scales expert-cache slots down and vram-reserve up proportionally as context grows", () => {
+    const p32 = computeVramPlan(32768, { ecoMode: false });
+    const p64 = computeVramPlan(65536, { ecoMode: false });
+    const p128 = computeVramPlan(131072, { ecoMode: false });
+    const p256 = computeVramPlan(262144, { ecoMode: false });
+
+    expect(p32.expertCacheSlots).toBeGreaterThan(p64.expertCacheSlots);
+    expect(p64.expertCacheSlots).toBeGreaterThan(p128.expertCacheSlots);
+    expect(p128.expertCacheSlots).toBeGreaterThan(p256.expertCacheSlots);
+    expect(p256.expertCacheSlots).toBeGreaterThanOrEqual(1024);
+
+    expect(p32.osHeadroomMib).toBeGreaterThanOrEqual(1280);
+    expect(p256.vramReserveMib).toBeGreaterThan(p128.vramReserveMib);
+    expect(p128.vramReserveMib).toBeGreaterThan(p64.vramReserveMib);
+    expect(p64.vramReserveMib).toBeGreaterThan(p32.vramReserveMib);
+
+    const p64Eco = computeVramPlan(65536, { ecoMode: true });
+    expect(p64Eco.osHeadroomMib).toBeGreaterThanOrEqual(1792);
+    expect(p64Eco.expertCacheSlots).toBeLessThan(p64.expertCacheSlots);
+    expect(p64Eco.vramReserveMib).toBeGreaterThan(p64.vramReserveMib);
+  });
+
+  it("writes proportional --expert-cache and --vram-reserve-mib into qwen4-active.json without touching source", async () => {
     const { bridge, files, sourceProfilePath, originalJson } = makeMockBridge();
 
-    // Eco mode 32K via prepareEcoLauncher
     const eco = await prepareEcoLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd");
     expect(eco).not.toBeNull();
-    expect(eco!.scriptPath).toBe("C:\\AppData\\com.denis.gleipnir\\profiles\\start-qwen4-active.cmd");
     expect(files.get(sourceProfilePath)).toBe(originalJson);
 
     const ecoJson = JSON.parse(
       files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
     ) as { args: string[] };
-    expect(ecoJson.args).toContain("32768");
-    expect(ecoJson.args).toContain("2560");
-    expect(ecoJson.args).toContain("128");
+    const plan32Eco = computeVramPlan(32768, { ecoMode: true });
+    expect(flagValue(ecoJson.args, "--max-context")).toBe("32768");
+    expect(flagValue(ecoJson.args, "--expert-cache")).toBe(String(plan32Eco.expertCacheSlots));
+    expect(flagValue(ecoJson.args, "--vram-reserve-mib")).toBe(String(plan32Eco.vramReserveMib));
+    expect(flagValue(ecoJson.args, "--conversation-cache-mib")).toBe("128");
 
-    // Full mode 128K keeps original VRAM reserve (1536) and conv cache (512)
-    await prepareStrataLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd", {
-      maxContext: 131072,
-      ecoMode: false,
-    });
-    const full128 = JSON.parse(
+    const res256 = await prepareStrataLauncher(
+      bridge,
+      "D:\\test-models\\Qwen4\\Start Qwen4.cmd",
+      { maxContext: 262144, ecoMode: false },
+    );
+    expect(res256).not.toBeNull();
+    const active256 = JSON.parse(
       files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
     ) as { args: string[] };
-    expect(full128.args).toContain("131072");
-    expect(full128.args).toContain("1536");
-    expect(full128.args).toContain("512");
-
-    // 256K with ecoMode true
-    await prepareStrataLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd", {
-      maxContext: 262144,
-      ecoMode: true,
-    });
-    const eco256 = JSON.parse(
-      files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
-    ) as { args: string[] };
-    expect(eco256.args).toContain("262144");
-    expect(eco256.args).toContain("2560");
+    expect(flagValue(active256.args, "--max-context")).toBe("262144");
+    expect(flagValue(active256.args, "--expert-cache")).toBe(
+      String(res256!.plan.expertCacheSlots),
+    );
+    expect(flagValue(active256.args, "--vram-reserve-mib")).toBe(
+      String(res256!.plan.vramReserveMib),
+    );
+    expect(Number(flagValue(active256.args, "--expert-cache"))).toBeLessThan(
+      plan32Eco.expertCacheSlots,
+    );
   });
 });

@@ -30,6 +30,11 @@ function formatContextLabel(tokens: number): string {
   return `${Math.round(tokens / 1024)}K`;
 }
 
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;
+  return String(tokens);
+}
+
 function shortArgsSummary(raw: string): string {
   try {
     const obj = JSON.parse(raw) as Record<string, unknown>;
@@ -244,6 +249,9 @@ export const ChatPanel: React.FC = () => {
 
   const modelStatus = useAppStore((s) => s.modelStatus);
   const lastTps = useAppStore((s) => s.lastTps);
+  const liveTps = useAppStore((s) => s.liveTps);
+  const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
+  const isCompacting = useAppStore((s) => s.isCompacting);
   const lastContextTokens = useAppStore((s) => s.lastContextTokens);
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
   const autoCompactEnabled = useAppStore((s) => s.settings.model.autoCompactEnabled);
@@ -405,7 +413,15 @@ export const ChatPanel: React.FC = () => {
     void sendMessage(text, toSend);
   };
 
-  const ctxPct = Math.min(100, Math.round((lastContextTokens / Math.max(1, maxContext)) * 100));
+  const ctxPctExact = Math.min(100, (lastContextTokens / Math.max(1, maxContext)) * 100);
+  const ctxPct = Number(ctxPctExact.toFixed(1));
+  const ctxSeverity =
+    autoCompactEnabled && ctxPctExact >= autoCompactPercent
+      ? "hot"
+      : ctxPctExact >= Math.max(55, autoCompactPercent - 15)
+        ? "warn"
+        : "normal";
+  const displayedTps = isRunning && liveTps > 0 ? liveTps : lastTps;
   const projectName = basenameOfPath(activeConversation.workspacePath || "Gleipnir");
 
   const panelButtons: Array<{ id: RightTab; icon: string; title: string }> = [
@@ -453,6 +469,16 @@ export const ChatPanel: React.FC = () => {
         </div>
 
         <div className="topbar-right">
+          {displayedTps > 0 && (
+            <span
+              className={`speed-pill ${isRunning && liveTps > 0 ? "live" : ""}`}
+              title={t("model.speed")}
+            >
+              ⚡ {displayedTps} tok/s
+              {isRunning && liveGeneratedTokens > 0 ? ` · ${liveGeneratedTokens} tok` : ""}
+            </span>
+          )}
+
           <button
             className="model-pill"
             onClick={() => openRightTab("model")}
@@ -532,6 +558,15 @@ export const ChatPanel: React.FC = () => {
               return (
                 <div key={item.id} className="msg msg-assistant">
                   <MarkdownView content={item.content} />
+                  {item.metrics && item.metrics.decodeTps > 0 && (
+                    <div className="msg-metrics">
+                      <span>⚡ {item.metrics.decodeTps} tok/s</span>
+                      <span>· {item.metrics.completionTokens} tok</span>
+                      {item.metrics.ttftMs !== null && (
+                        <span>· TTFT {(item.metrics.ttftMs / 1000).toFixed(2)}s</span>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             }
@@ -566,9 +601,30 @@ export const ChatPanel: React.FC = () => {
             );
           })}
 
+          {isCompacting && (
+            <div className="compacting-banner">
+              <span className="spin-glyph">⟳</span>
+              <span>
+                {t(
+                  isCompacting.reason === "manual"
+                    ? "chat.compactingManual"
+                    : "chat.compactingAuto",
+                  { before: isCompacting.beforeTokens.toLocaleString() },
+                )}
+              </span>
+            </div>
+          )}
+
           {streamingText && (
             <div className="msg msg-assistant streaming">
               <MarkdownView content={streamingText} enableMermaid={false} />
+              {liveTps > 0 && (
+                <div className="msg-metrics live">
+                  <span>⚡ {liveTps} tok/s</span>
+                  <span>· {liveGeneratedTokens} tok</span>
+                  <span>· {t("chat.generating")}...</span>
+                </div>
+              )}
             </div>
           )}
 
@@ -645,6 +701,47 @@ export const ChatPanel: React.FC = () => {
             }}
           />
 
+          <div className="live-ctx-strip">
+            <div
+              className="live-ctx-track"
+              title={
+                autoCompactEnabled
+                  ? `${lastContextTokens.toLocaleString()} / ${maxContext.toLocaleString()} (${ctxPct}%) · ${t(
+                      "chat.autoCompactHint",
+                      { pct: autoCompactPercent },
+                    )}`
+                  : `${lastContextTokens.toLocaleString()} / ${maxContext.toLocaleString()} (${ctxPct}%) · ${t(
+                      "chat.autoCompactOff",
+                    )}`
+              }
+            >
+              <div
+                className={`live-ctx-fill sev-${ctxSeverity}`}
+                style={{ width: `${ctxPctExact}%` }}
+              />
+              {autoCompactEnabled && (
+                <div
+                  className="live-ctx-marker"
+                  style={{ left: `${autoCompactPercent}%` }}
+                  title={t("chat.autoCompactHint", { pct: autoCompactPercent })}
+                />
+              )}
+            </div>
+            <span className="ctx-text">
+              {formatCompactTokens(lastContextTokens)} / {formatContextLabel(maxContext)} ({ctxPct}%)
+            </span>
+            {activeConversation.messages.length >= 4 && modelStatus.state === "ready" && (
+              <button
+                className="icon-btn compact-btn"
+                disabled={isRunning}
+                title={t("chat.compactNow")}
+                onClick={() => void compactActiveChat()}
+              >
+                ⤓
+              </button>
+            )}
+          </div>
+
           <div className="composer-toolbar">
             <div className="composer-toolbar-left">
               <button
@@ -680,34 +777,11 @@ export const ChatPanel: React.FC = () => {
                 </button>
               )}
 
-              <span
-                className="ctx-text"
-                title={
-                  autoCompactEnabled
-                    ? `${lastContextTokens.toLocaleString()} / ${maxContext.toLocaleString()} · ${t(
-                        "chat.autoCompactHint",
-                        { pct: autoCompactPercent },
-                      )}`
-                    : `${lastContextTokens.toLocaleString()} / ${maxContext.toLocaleString()} · ${t(
-                        "chat.autoCompactOff",
-                      )}`
-                }
-              >
-                {ctxPct}%{autoCompactEnabled ? ` / ${autoCompactPercent}%` : ""}
-              </span>
-
-              {activeConversation.messages.length >= 4 && modelStatus.state === "ready" && (
-                <button
-                  className="icon-btn compact-btn"
-                  disabled={isRunning}
-                  title={t("chat.compactNow")}
-                  onClick={() => void compactActiveChat()}
-                >
-                  ⤓
-                </button>
+              {displayedTps > 0 && (
+                <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
+                  ⚡ {displayedTps} tok/s
+                </span>
               )}
-
-              {lastTps > 0 && <span className="tps-badge">{lastTps} tok/s</span>}
             </div>
 
             <div className="composer-toolbar-right">
