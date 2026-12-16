@@ -1,50 +1,87 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
+import { ArtifactsTab } from "./components/ArtifactsTab";
+import { ChatPanel } from "./components/ChatPanel";
+import { FilesTab } from "./components/FilesTab";
+import { ModelTab } from "./components/ModelTab";
+import { SettingsModal } from "./components/SettingsModal";
+import { Sidebar } from "./components/Sidebar";
+import { TasksTab } from "./components/TasksTab";
+import { useAppStore, type RightTab } from "./store/appStore";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+export function App() {
+  const { t } = useTranslation();
+  const init = useAppStore((s) => s.init);
+  const rightTab = useAppStore((s) => s.rightTab);
+  const setRightTab = useAppStore((s) => s.setRightTab);
+  const modelStatus = useAppStore((s) => s.modelStatus);
+  const language = useAppStore((s) => s.settings.language);
+  const setLanguage = useAppStore((s) => s.setLanguage);
+  const skillsCount = useAppStore((s) => s.skills.filter((sk) => sk.enabled).length);
+  const artifactsCount = useAppStore((s) => s.activeConversation.artifacts.length);
+  const runningTasksCount = useAppStore((s) => s.tasks.filter((tk) => tk.running).length);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  useEffect(() => {
+    void init();
+  }, [init]);
+
+  const tabs: Array<{ id: RightTab; label: string; badge?: number }> = [
+    { id: "files", label: t("tabs.files") },
+    { id: "artifacts", label: t("tabs.artifacts"), badge: artifactsCount || undefined },
+    { id: "model", label: t("tabs.model") },
+    { id: "tasks", label: t("tabs.tasks"), badge: runningTasksCount || undefined },
+  ];
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+    <div className="app-shell">
+      <div className="workspace-layout">
+        <Sidebar />
+        <ChatPanel />
 
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
+        <section className="right-panel">
+          <div className="right-tabs">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                className={`tab-btn ${rightTab === tab.id ? "active" : ""}`}
+                onClick={() => setRightTab(tab.id)}
+              >
+                {tab.label}
+                {tab.badge !== undefined && <span className="tab-badge">{tab.badge}</span>}
+              </button>
+            ))}
+          </div>
+
+          <div className="right-panel-body">
+            {rightTab === "files" && <FilesTab />}
+            {rightTab === "artifacts" && <ArtifactsTab />}
+            {rightTab === "model" && <ModelTab />}
+            {rightTab === "tasks" && <TasksTab />}
+          </div>
+        </section>
       </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
 
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+      <footer className="status-bar">
+        <div className="status-left">
+          <span className={`dot dot-${modelStatus.state}`} />
+          <span>{t(`model.${modelStatus.state}`)}</span>
+          {modelStatus.modelId && <span className="mono muted">· {modelStatus.modelId}</span>}
+        </div>
+        <div className="status-right">
+          <span className="muted">Skills: {skillsCount}</span>
+          <button
+            className="lang-switch"
+            onClick={() => void setLanguage(language === "ru" ? "en" : "ru")}
+            title="Switch RU / EN"
+          >
+            {language.toUpperCase()}
+          </button>
+        </div>
+      </footer>
+
+      <SettingsModal />
+    </div>
   );
 }
 

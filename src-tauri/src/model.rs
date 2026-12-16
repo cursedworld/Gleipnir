@@ -34,6 +34,62 @@ fn resolve_log_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(logs_dir.join("model.log"))
 }
 
+pub fn build_model_command(script_path: &str, args: &[String]) -> Command {
+    let script = Path::new(script_path);
+    let ext = script
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    #[cfg(windows)]
+    let mut cmd = if ext == "cmd" || ext == "bat" {
+        let mut c = Command::new("cmd.exe");
+        let joined_args = args
+            .iter()
+            .map(|a| {
+                if a.contains(' ') {
+                    format!("\"{}\"", a)
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let raw = if joined_args.is_empty() {
+            format!("/d /s /c \"\"{}\"\"", script_path)
+        } else {
+            format!("/d /s /c \"\"{}\" {}\"", script_path, joined_args)
+        };
+        c.raw_arg(&raw);
+        c
+    } else if ext == "ps1" {
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_path])
+            .args(args);
+        c
+    } else {
+        let mut c = Command::new(script_path);
+        c.args(args);
+        c
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let _ = ext;
+        let mut c = Command::new(script_path);
+        c.args(args);
+        c
+    };
+
+    if let Some(parent) = script.parent() {
+        if !parent.as_os_str().is_empty() {
+            cmd.current_dir(parent);
+        }
+    }
+
+    cmd
+}
+
 #[tauri::command]
 pub async fn model_start(
     app: AppHandle,
@@ -67,56 +123,7 @@ pub async fn model_start(
         .try_clone()
         .map_err(|e| format!("Failed to clone log file handle: {}", e))?;
 
-    let ext = script
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-
-    #[cfg(windows)]
-    let mut cmd = if ext == "cmd" || ext == "bat" {
-        let mut c = Command::new("cmd.exe");
-        let joined_args = args
-            .iter()
-            .map(|a| {
-                if a.contains(' ') {
-                    format!("\"{}\"", a)
-                } else {
-                    a.clone()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let raw = if joined_args.is_empty() {
-            format!("/d /s /c \"\"{}\"\"", script_path)
-        } else {
-            format!("/d /s /c \"\"{}\" {}\"", script_path, joined_args)
-        };
-        c.raw_arg(&raw);
-        c
-    } else if ext == "ps1" {
-        let mut c = Command::new("powershell.exe");
-        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script_path])
-            .args(&args);
-        c
-    } else {
-        let mut c = Command::new(&script_path);
-        c.args(&args);
-        c
-    };
-
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let _ = ext;
-        let mut c = Command::new(&script_path);
-        c.args(&args);
-        c
-    };
-
-    if let Some(parent) = script.parent() {
-        if !parent.as_os_str().is_empty() {
-            cmd.current_dir(parent);
-        }
-    }
+    let mut cmd = build_model_command(&script_path, &args);
 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
@@ -192,4 +199,36 @@ pub async fn model_log_tail(
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_cmd_raw_arg_with_spaces_in_path() {
+        let dir = std::env::temp_dir().join(format!("gleipnir model test {}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("Start Test Model.cmd");
+        let out_file = dir.join("args_out.txt");
+        fs::write(
+            &script,
+            format!("@echo off\r\necho %* > \"{}\"\r\n", out_file.display()),
+        )
+        .unwrap();
+
+        let mut cmd = build_model_command(
+            &script.to_string_lossy(),
+            &["--server-only".to_string(), "--port".to_string(), "8088".to_string()],
+        );
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let status = cmd.status().await.unwrap();
+        assert!(status.success());
+
+        let echoed = fs::read_to_string(&out_file).unwrap();
+        assert!(echoed.contains("--server-only"));
+        assert!(echoed.contains("--port 8088"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
