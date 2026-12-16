@@ -171,19 +171,96 @@ pub async fn model_start(
 }
 
 #[tauri::command]
-pub async fn model_stop(state: State<'_, ModelManager>) -> Result<bool, String> {
-    let pid = {
+pub async fn model_stop(
+    state: State<'_, ModelManager>,
+    port: Option<u16>,
+) -> Result<bool, String> {
+    let tracked_pid = {
         let mut guard = state.inner.lock().await;
         guard.pid.take()
     };
-    if let Some(pid) = pid {
-        tokio::task::spawn_blocking(move || kill_process_tree(pid))
-            .await
-            .map_err(|e| format!("Failed to stop model process: {}", e))?;
-        Ok(true)
-    } else {
-        Ok(false)
+
+    tokio::task::spawn_blocking(move || {
+        let self_pid = std::process::id();
+        let mut pids: Vec<u32> = Vec::new();
+        if let Some(pid) = tracked_pid {
+            if pid > 4 && pid != self_pid {
+                pids.push(pid);
+            }
+        }
+        if let Some(p) = port {
+            if p > 0 {
+                for listener_pid in find_listening_pids_on_port(p) {
+                    if listener_pid > 4 && listener_pid != self_pid && !pids.contains(&listener_pid)
+                    {
+                        pids.push(listener_pid);
+                    }
+                }
+            }
+        }
+
+        for pid in &pids {
+            kill_process_tree(*pid);
+        }
+        !pids.is_empty()
+    })
+    .await
+    .map_err(|e| format!("Failed to stop model process: {}", e))
+}
+
+pub fn parse_netstat_listening_pids(output: &str, target_port: u16) -> Vec<u32> {
+    let self_pid = std::process::id();
+    let mut pids = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        if !parts[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        if !parts[3].eq_ignore_ascii_case("LISTENING") {
+            continue;
+        }
+        let local_addr = parts[1];
+        let Some((_, port_str)) = local_addr.rsplit_once(':') else {
+            continue;
+        };
+        let Ok(port) = port_str.parse::<u16>() else {
+            continue;
+        };
+        if port != target_port {
+            continue;
+        }
+        let Ok(pid) = parts[4].parse::<u32>() else {
+            continue;
+        };
+        if pid <= 4 || pid == self_pid || pids.contains(&pid) {
+            continue;
+        }
+        pids.push(pid);
     }
+    pids
+}
+
+#[cfg(windows)]
+fn find_listening_pids_on_port(port: u16) -> Vec<u32> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("netstat");
+    cmd.args(["-ano", "-p", "TCP"]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_netstat_listening_pids(&text, port)
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+#[cfg(not(windows))]
+fn find_listening_pids_on_port(_port: u16) -> Vec<u32> {
+    Vec::new()
 }
 
 #[tauri::command]
@@ -245,5 +322,22 @@ mod tests {
         assert!(echoed.contains("--port 8088"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_netstat_listening_pids() {
+        let sample = "\
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1120
+  TCP    127.0.0.1:8088         0.0.0.0:0              LISTENING       43210
+  TCP    127.0.0.1:8088         127.0.0.1:54321        ESTABLISHED     43210
+  TCP    127.0.0.1:80880        0.0.0.0:0              LISTENING       99999
+  TCP    [::1]:8088             [::]:0                 LISTENING       43211
+  TCP    0.0.0.0:8088           0.0.0.0:0              LISTENING       0
+";
+        let pids = parse_netstat_listening_pids(sample, 8088);
+        assert_eq!(pids, vec![43210, 43211]);
     }
 }

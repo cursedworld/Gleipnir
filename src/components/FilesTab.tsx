@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { DirEntry } from "../core/bridge";
 import { useAppStore } from "../store/appStore";
 import { setupOfflineMonaco } from "./monacoSetup";
+import { useHorizontalResize } from "./useHorizontalResize";
 
 setupOfflineMonaco();
 
@@ -86,6 +87,12 @@ export const FilesTab: React.FC = () => {
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const { width: treeWidth, dragging, onMouseDown, reset } = useHorizontalResize({
+    storageKey: "gleipnir.filesTreeWidth",
+    defaultWidth: 185,
+    minWidth: 110,
+    maxWidth: 420,
+  });
 
   const loadRoot = useCallback(async () => {
     if (!workspacePath) return;
@@ -139,31 +146,38 @@ export const FilesTab: React.FC = () => {
   const dirty = selectedPath !== null && content !== savedContent;
 
   return (
-    <div className="files-tab">
-      <div className="files-tree">
-        <div className="pane-toolbar">
-          <span className="truncate" title={workspacePath}>
-            {workspacePath.split(/[\\/]/).pop() || workspacePath}
-          </span>
-          <button className="icon-btn" title={t("app.refresh")} onClick={() => void loadRoot()}>
-            ↻
-          </button>
+    <div className="files-tab" style={{ gridTemplateColumns: `${treeWidth}px minmax(0, 1fr)` }}>
+      <div className="panel-slot">
+        <div className="files-tree">
+          <div className="pane-toolbar">
+            <span className="truncate" title={workspacePath}>
+              {workspacePath.split(/[\\/]/).pop() || workspacePath}
+            </span>
+            <button className="icon-btn" title={t("app.refresh")} onClick={() => void loadRoot()}>
+              ↻
+            </button>
+          </div>
+          <div className="tree-scroll">
+            {entries.length === 0 ? (
+              <div className="empty-hint">{t("files.emptyDir")}</div>
+            ) : (
+              entries.map((entry) => (
+                <TreeNode
+                  key={entry.path}
+                  entry={entry}
+                  depth={0}
+                  selectedPath={selectedPath}
+                  onSelectFile={(p) => void openFile(p)}
+                />
+              ))
+            )}
+          </div>
         </div>
-        <div className="tree-scroll">
-          {entries.length === 0 ? (
-            <div className="empty-hint">{t("files.emptyDir")}</div>
-          ) : (
-            entries.map((entry) => (
-              <TreeNode
-                key={entry.path}
-                entry={entry}
-                depth={0}
-                selectedPath={selectedPath}
-                onSelectFile={(p) => void openFile(p)}
-              />
-            ))
-          )}
-        </div>
+        <div
+          className={`panel-resizer resizer-left ${dragging ? "dragging" : ""}`}
+          onMouseDown={onMouseDown}
+          onDoubleClick={reset}
+        />
       </div>
 
       <div className="files-editor">

@@ -98,7 +98,7 @@ export interface HostBridge {
   onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn>;
 
   modelStart(scriptPath: string, args: string[]): Promise<number>;
-  modelStop(): Promise<boolean>;
+  modelStop(port?: number): Promise<boolean>;
   modelLogTail(lines?: number): Promise<string>;
 
   fetch(input: string, init?: RequestInit): Promise<Response>;

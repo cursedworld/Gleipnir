@@ -91,8 +91,11 @@ body,
   flex-direction: column;
 }
 
-.panel-slot > .sidebar {
+.panel-slot > .sidebar,
+.panel-slot > .artifacts-list,
+.panel-slot > .files-tree {
   flex: 1;
+  min-height: 0;
 }
 
 .panel-resizer {
@@ -1846,6 +1849,7 @@ body,
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
 
 .monaco-wrap {
@@ -1911,6 +1915,7 @@ body,
 .artifact-viewer {
   overflow-y: auto;
   padding: 14px;
+  min-width: 0;
 }
 
 .artifact-path {

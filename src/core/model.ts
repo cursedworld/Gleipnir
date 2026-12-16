@@ -322,6 +322,22 @@ export async function prepareEcoLauncher(
   return res ? { scriptPath: res.scriptPath, args: res.args } : null;
 }
 
+export function extractPortFromBaseUrl(baseUrl: string): number | undefined {
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.port) {
+      const p = Number(parsed.port);
+      if (Number.isInteger(p) && p > 0 && p <= 65535) return p;
+    }
+    if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
+      return parsed.protocol === "https:" ? 443 : 8088;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return undefined;
+}
+
 export class ModelManager {
   private readonly bridge: HostBridge;
   private config: ModelConfig;
@@ -335,6 +351,7 @@ export class ModelManager {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<(s: ModelStatusSnapshot) => void>();
   private startingSince: number | null = null;
+  private transitioning = false;
 
   constructor(bridge: HostBridge, config: ModelConfig = DEFAULT_MODEL_CONFIG) {
     this.bridge = bridge;
@@ -368,7 +385,24 @@ export class ModelManager {
     }
   }
 
+  private async isEndpointReachable(): Promise<boolean> {
+    const url = `${this.config.baseUrl.replace(/\/+$/, "")}/models`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1200);
+    try {
+      const res = await this.bridge.fetch(url, { method: "GET", signal: controller.signal });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   async checkNow(): Promise<ModelStatusSnapshot> {
+    if (this.transitioning) {
+      return this.getSnapshot();
+    }
     const url = `${this.config.baseUrl.replace(/\/+$/, "")}/models`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2000);
@@ -427,6 +461,9 @@ export class ModelManager {
   }
 
   async start(): Promise<ModelStatusSnapshot> {
+    if (this.transitioning) {
+      return this.getSnapshot();
+    }
     const current = await this.checkNow();
     if (current.state === "ready") {
       return current;
@@ -487,21 +524,50 @@ export class ModelManager {
   }
 
   async stop(): Promise<void> {
+    if (this.transitioning) return;
+    this.transitioning = true;
     this.startingSince = null;
-    await this.bridge.modelStop();
-    this.emit({
-      state: "stopped",
-      modelId: null,
-      error: null,
-      launchedMaxContext: null,
-      launchedEcoMode: null,
-    });
-    await this.checkNow();
+    const port = extractPortFromBaseUrl(this.config.baseUrl);
+    try {
+      await this.bridge.modelStop(port);
+
+      let stillAlive = await this.isEndpointReachable();
+      for (let attempt = 0; attempt < 24 && stillAlive; attempt++) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (attempt === 7) {
+          await this.bridge.modelStop(port);
+        }
+        stillAlive = await this.isEndpointReachable();
+      }
+
+      if (stillAlive) {
+        this.emit({
+          state: "error",
+          modelId: null,
+          error: `Model server is still responding on port ${port ?? "unknown"}`,
+          launchedMaxContext: null,
+          launchedEcoMode: null,
+        });
+      } else {
+        this.emit({
+          state: "stopped",
+          modelId: null,
+          error: null,
+          launchedMaxContext: null,
+          launchedEcoMode: null,
+        });
+      }
+    } finally {
+      this.transitioning = false;
+    }
   }
 
   async restart(): Promise<ModelStatusSnapshot> {
     await this.stop();
-    await new Promise((r) => setTimeout(r, 500));
+    if (this.snapshot.state === "error") {
+      return this.getSnapshot();
+    }
+    await new Promise((r) => setTimeout(r, 400));
     return this.start();
   }
 

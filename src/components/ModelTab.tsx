@@ -20,6 +20,17 @@ export const ModelTab: React.FC = () => {
 
   const [logsOpen, setLogsOpen] = useState(false);
   const [logs, setLogs] = useState("");
+  const [busyAction, setBusyAction] = useState<"start" | "stop" | "restart" | null>(null);
+
+  const runAction = async (kind: "start" | "stop" | "restart", fn: () => Promise<void>) => {
+    if (busyAction) return;
+    setBusyAction(kind);
+    try {
+      await fn();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const refreshLogs = useCallback(async () => {
     try {
@@ -59,20 +70,24 @@ export const ModelTab: React.FC = () => {
           <div className="btn-row">
             <button
               className="btn btn-primary btn-xs"
-              disabled={modelStatus.state === "starting" || modelStatus.state === "ready"}
-              onClick={() => void startModel()}
+              disabled={busyAction !== null || modelStatus.state === "starting" || modelStatus.state === "ready"}
+              onClick={() => void runAction("start", startModel)}
             >
               ▶ {t("model.start")}
             </button>
             <button
               className="btn btn-danger btn-xs"
-              disabled={modelStatus.state === "stopped"}
-              onClick={() => void stopModel()}
+              disabled={busyAction !== null || modelStatus.state === "stopped"}
+              onClick={() => void runAction("stop", stopModel)}
             >
               ■ {t("model.stop")}
             </button>
-            {(pendingRestartForContext || modelStatus.state === "ready") && (
-              <button className="btn btn-secondary btn-xs" onClick={() => void restartModel()}>
+            {(pendingRestartForContext || modelStatus.state === "ready" || modelStatus.state === "error") && (
+              <button
+                className="btn btn-secondary btn-xs"
+                disabled={busyAction !== null}
+                onClick={() => void runAction("restart", restartModel)}
+              >
                 ↻ {t("model.restart")}
               </button>
             )}

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { HostBridge } from "../bridge";
-import { computeVramPlan, prepareEcoLauncher, prepareStrataLauncher } from "../model";
+import {
+  computeVramPlan,
+  extractPortFromBaseUrl,
+  ModelManager,
+  prepareEcoLauncher,
+  prepareStrataLauncher,
+} from "../model";
 
 function makeMockBridge() {
   const files = new Map<string, string>();
@@ -141,5 +147,50 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
 
     // Original file completely untouched
     expect(files.get(sourceProfilePath)).toBe(originalJson);
+  });
+
+  it("extracts port and stops/restarts reliably via port-aware modelStop", async () => {
+    expect(extractPortFromBaseUrl("http://127.0.0.1:8088/v1")).toBe(8088);
+    expect(extractPortFromBaseUrl("http://localhost:9099/v1")).toBe(9099);
+
+    let serverUp = true;
+    const stoppedPorts: Array<number | undefined> = [];
+    let starts = 0;
+
+    const mockBridge = {
+      getAppDataDir: async () => "C:\\AppData\\com.denis.gleipnir",
+      fsStat: async () => ({ exists: false, is_dir: false, is_file: false, size: 0, modified_ms: 0 }),
+      modelStop: async (port?: number) => {
+        stoppedPorts.push(port);
+        serverUp = false;
+        return true;
+      },
+      modelStart: async () => {
+        starts++;
+        serverUp = true;
+        return 12345;
+      },
+      fetch: async () => {
+        if (!serverUp) throw new Error("ECONNREFUSED");
+        return new Response(JSON.stringify({ data: [{ id: "qwen4" }] }), { status: 200 });
+      },
+    } as unknown as HostBridge;
+
+    const mgr = new ModelManager(mockBridge, {
+      baseUrl: "http://127.0.0.1:8088/v1",
+      scriptPath: "E:\\fake\\Start.cmd",
+      scriptArgs: [],
+    });
+
+    const before = await mgr.checkNow();
+    expect(before.state).toBe("ready");
+
+    await mgr.stop();
+    expect(stoppedPorts).toEqual([8088]);
+    expect(mgr.getSnapshot().state).toBe("stopped");
+
+    const afterRestart = await mgr.restart();
+    expect(starts).toBe(1);
+    expect(afterRestart.state).toBe("starting");
   });
 });
