@@ -37,6 +37,7 @@ import {
   type SkillEntry,
 } from "../core/skills";
 import type { AgentMode } from "../core/systemPrompt";
+import { createWebTools } from "../core/tools/webTools";
 import type { ApprovalDecision, ApprovalRequest, QuestionItem } from "../core/tools/types";
 import i18n from "../i18n";
 
@@ -369,6 +370,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const skills = get().skills;
     const skillsPrompt = formatSkillsForPrompt(skills, 6000);
     const extraTools = [createSkillSearchTool(() => get().skills)];
+    if (settings.webSearchEnabled) {
+      extraTools.push(...createWebTools());
+    }
     if (mcpHub.hasReadyServers()) {
       extraTools.push(createCallMcpTool(mcpHub));
     }

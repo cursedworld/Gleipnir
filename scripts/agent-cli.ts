@@ -16,6 +16,7 @@ import {
   loadSkills,
 } from "../src/core/skills";
 import { buildToolList } from "../src/core/tools/registry";
+import { createWebTools } from "../src/core/tools/webTools";
 import { toToolDefinition } from "../src/core/tools/types";
 
 interface CliArgs {
@@ -141,7 +142,7 @@ async function main() {
   await mcpHub.startAll(mcpCfg);
 
   try {
-    const extraTools = [createSkillSearchTool(() => skills)];
+    const extraTools = [createSkillSearchTool(() => skills), ...createWebTools()];
     if (mcpHub.hasReadyServers()) {
       extraTools.push(createCallMcpTool(mcpHub));
     }
