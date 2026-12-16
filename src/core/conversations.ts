@@ -61,6 +61,7 @@ export interface ConversationData {
   mode: AgentMode;
   createdAt: number;
   updatedAt: number;
+  lastCompactedAt?: number;
   messages: ChatMessage[];
   uiItems: UiTimelineItem[];
   steps: StepItem[];

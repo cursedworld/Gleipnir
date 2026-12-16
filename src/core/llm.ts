@@ -1,4 +1,5 @@
 import type { HostBridge } from "./bridge";
+import type { ThinkingEffort } from "./settings";
 import { extractFallbackToolCalls, type ParsedToolCall } from "./toolParse";
 
 export type ChatRole = "system" | "user" | "assistant" | "tool";
@@ -73,6 +74,8 @@ export interface LlmCallOptions {
   topP?: number;
   topK?: number;
   minP?: number;
+  reasoningEffort?: ThinkingEffort;
+  reasoningBudgetTokens?: number;
   maxTokens?: number;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
@@ -294,6 +297,17 @@ export class LlmClient {
     if (typeof opts.topP === "number") body.top_p = opts.topP;
     if (typeof opts.topK === "number") body.top_k = opts.topK;
     if (typeof opts.minP === "number" && opts.minP > 0) body.min_p = opts.minP;
+    if (opts.reasoningEffort) {
+      if (opts.reasoningEffort === "off") {
+        body.reasoning_effort = "none";
+        body.chat_template_kwargs = { enable_thinking: false };
+      } else {
+        body.reasoning_effort = opts.reasoningEffort;
+        if (typeof opts.reasoningBudgetTokens === "number" && opts.reasoningBudgetTokens > 0) {
+          body.thinking_budget_tokens = Math.floor(opts.reasoningBudgetTokens);
+        }
+      }
+    }
     if (opts.tools && opts.tools.length > 0) {
       body.tools = opts.tools;
       body.tool_choice = opts.toolChoice ?? "auto";

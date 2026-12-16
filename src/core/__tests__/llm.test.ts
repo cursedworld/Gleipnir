@@ -169,4 +169,36 @@ describe("LlmClient SSE parsing", () => {
     expect(stats[0].liveTps).toBeGreaterThan(0);
     expect(stats[0].generatedTokens).toBeGreaterThan(0);
   });
+
+  it("sends per-request reasoning_effort and chat_template_kwargs for off and xhigh", async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const bridge = makeFakeBridge(async (_url, init) => {
+      sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"}}]}',
+        "data: [DONE]",
+      ]);
+    });
+
+    const client = new LlmClient(bridge);
+    await client.chatCompletion({
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "qwen4",
+      messages: [{ role: "user", content: "hi" }],
+      reasoningEffort: "off",
+    });
+    await client.chatCompletion({
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "qwen4",
+      messages: [{ role: "user", content: "think hard" }],
+      reasoningEffort: "xhigh",
+      reasoningBudgetTokens: 4096,
+    });
+
+    expect(sentBodies[0].reasoning_effort).toBe("none");
+    expect(sentBodies[0].chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(sentBodies[1].reasoning_effort).toBe("xhigh");
+    expect(sentBodies[1].thinking_budget_tokens).toBe(4096);
+    expect(sentBodies[1].chat_template_kwargs).toBeUndefined();
+  });
 });

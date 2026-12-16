@@ -2,6 +2,7 @@ import type { HostBridge } from "./bridge";
 import { compactMessagesIfNeeded, estimateTotalTokens, OUTPUT_RESERVE_TOKENS } from "./context";
 import type { AgentEvent } from "./events";
 import { estimateTokens, type ChatMessage, type LlmClient, type OpenAIToolCall } from "./llm";
+import type { ThinkingEffort } from "./settings";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { parseToolArguments } from "./toolParse";
 import { buildToolList } from "./tools/registry";
@@ -91,6 +92,8 @@ export interface RunAgentOptions {
   topP?: number;
   topK?: number;
   minP?: number;
+  reasoningEffort?: ThinkingEffort;
+  reasoningBudgetTokens?: number;
   signal?: AbortSignal;
   approvalState?: ApprovalState;
   commandPolicy?: "ask" | "auto";
@@ -326,6 +329,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         topP: opts.topP,
         topK: opts.topK,
         minP: opts.minP,
+        reasoningEffort: opts.reasoningEffort,
+        reasoningBudgetTokens: opts.reasoningBudgetTokens,
         maxTokens: OUTPUT_RESERVE_TOKENS,
         signal: opts.signal,
         onTextDelta: (delta) => emit({ type: "text-delta", delta }),

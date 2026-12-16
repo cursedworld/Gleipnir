@@ -31,6 +31,7 @@ import {
   loadSettings,
   saveSettings,
   type AppSettings,
+  type ThinkingEffort,
   type UiLanguage,
 } from "../core/settings";
 import {
@@ -98,8 +99,6 @@ function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model
     a.kvFormat !== b.kvFormat ||
     a.ecoMode !== b.ecoMode ||
     a.customVramReserveMib !== b.customVramReserveMib ||
-    a.thinkingEffort !== b.thinkingEffort ||
-    a.reasoningBudgetTokens !== b.reasoningBudgetTokens ||
     a.specTokens !== b.specTokens ||
     a.draftConf !== b.draftConf ||
     a.idleUnloadS !== b.idleUnloadS ||
@@ -138,6 +137,8 @@ interface AppStoreState {
   skills: SkillEntry[];
   mcpConfig: McpConfigFile;
   mcpStatuses: McpServerStatus[];
+  mcpTools: Array<{ server: string; name: string; description: string }>;
+  mcpPromptSection: string;
   modelStatus: ModelStatusSnapshot;
   strataMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
@@ -187,6 +188,8 @@ interface AppStoreState {
   resolveQuestion: (answer: string) => void;
 
   setContextPreset: (maxContext: number) => Promise<void>;
+  setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
+  setAutoCompact: (enabled: boolean, percent?: number) => Promise<void>;
   startModel: () => Promise<void>;
   stopModel: () => Promise<void>;
   restartModel: () => Promise<void>;
@@ -213,6 +216,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   skills: [],
   mcpConfig: { mcpServers: {} },
   mcpStatuses: [],
+  mcpTools: [],
+  mcpPromptSection: "",
   modelStatus: {
     state: "stopped",
     modelId: null,
@@ -272,7 +277,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const mcpConfig = await loadMcpConfig(bridge);
     mcpHub.subscribe((statuses) => {
-      set({ mcpStatuses: statuses });
+      set({
+        mcpStatuses: statuses,
+        mcpTools: mcpHub.listAllTools(),
+        mcpPromptSection: mcpHub.describeForPrompt(),
+      });
     });
     void mcpHub.startAll(mcpConfig);
 
@@ -833,6 +842,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             lastContextTokens: ev.afterTokens,
             activeConversation: {
               ...s.activeConversation,
+              lastCompactedAt: Date.now(),
               uiItems: [
                 ...s.activeConversation.uiItems,
                 {
@@ -907,6 +917,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         topP: settings.model.topP,
         topK: settings.model.topK,
         minP: settings.model.minP,
+        reasoningEffort: settings.model.thinkingEffort,
+        reasoningBudgetTokens: settings.model.reasoningBudgetTokens,
         signal: abortController.signal,
         approvalState,
         commandPolicy: settings.approvals.commandPolicy,
@@ -1005,6 +1017,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...conv,
           messages: res.messages,
           updatedAt: Date.now(),
+          lastCompactedAt: Date.now(),
           uiItems: [
             ...conv.uiItems,
             {
@@ -1071,6 +1084,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (get().modelStatus.state === "ready") {
       set({ pendingRestartForContext: true });
     }
+  },
+
+  setThinkingEffort: async (effort) => {
+    const cur = get().settings;
+    if (cur.model.thinkingEffort === effort) return;
+    const next: AppSettings = {
+      ...cur,
+      model: { ...cur.model, thinkingEffort: effort },
+    };
+    await get().updateSettings(next);
+  },
+
+  setAutoCompact: async (enabled, percent) => {
+    const cur = get().settings;
+    const nextPct =
+      typeof percent === "number" ? Math.max(40, Math.min(95, percent)) : cur.model.autoCompactPercent;
+    const next: AppSettings = {
+      ...cur,
+      model: {
+        ...cur.model,
+        autoCompactEnabled: enabled,
+        autoCompactPercent: nextPct,
+      },
+    };
+    await get().updateSettings(next);
   },
 
   startModel: async () => {

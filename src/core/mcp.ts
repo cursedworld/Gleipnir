@@ -73,6 +73,21 @@ export class McpHub {
     return false;
   }
 
+  listAllTools(): Array<{ server: string; name: string; description: string }> {
+    const out: Array<{ server: string; name: string; description: string }> = [];
+    for (const s of this.servers.values()) {
+      if (s.status !== "ready" || s.tools.length === 0) continue;
+      for (const tool of s.tools) {
+        out.push({
+          server: s.name,
+          name: tool.name,
+          description: tool.description || "",
+        });
+      }
+    }
+    return out;
+  }
+
   describeForPrompt(): string {
     const lines: string[] = [];
     for (const s of this.servers.values()) {

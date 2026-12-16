@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
+import { computeContextBreakdown } from "../core/contextBreakdown";
 import type { ChatAttachment, UiTimelineItem } from "../core/conversations";
-import { basenameOfPath, CONTEXT_PRESETS } from "../core/settings";
+import { basenameOfPath, type ThinkingEffort } from "../core/settings";
 import type { QuestionItem, StepItem } from "../core/tools/types";
 import { useAppStore, type RightTab } from "../store/appStore";
+import { ContextPopover } from "./ContextPopover";
 import { MarkdownView } from "./MarkdownView";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
@@ -28,11 +30,6 @@ function isImageFileName(name: string): boolean {
 
 function formatContextLabel(tokens: number): string {
   return `${Math.round(tokens / 1024)}K`;
-}
-
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;
-  return String(tokens);
 }
 
 function shortArgsSummary(raw: string): string {
@@ -255,10 +252,14 @@ export const ChatPanel: React.FC = () => {
   const liveTps = useAppStore((s) => s.liveTps);
   const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
   const isCompacting = useAppStore((s) => s.isCompacting);
-  const lastContextTokens = useAppStore((s) => s.lastContextTokens);
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
   const autoCompactEnabled = useAppStore((s) => s.settings.model.autoCompactEnabled);
   const autoCompactPercent = useAppStore((s) => s.settings.model.autoCompactPercent);
+  const thinkingEffort = useAppStore((s) => s.settings.model.thinkingEffort);
+  const webSearchEnabled = useAppStore((s) => s.settings.webSearchEnabled);
+  const skills = useAppStore((s) => s.skills);
+  const mcpTools = useAppStore((s) => s.mcpTools);
+  const mcpPromptSection = useAppStore((s) => s.mcpPromptSection);
   const pendingRestartForContext = useAppStore((s) => s.pendingRestartForContext);
   const language = useAppStore((s) => s.settings.language);
   const setLanguage = useAppStore((s) => s.setLanguage);
@@ -270,11 +271,14 @@ export const ChatPanel: React.FC = () => {
   const resolveApproval = useAppStore((s) => s.resolveApproval);
   const resolveQuestion = useAppStore((s) => s.resolveQuestion);
   const setContextPreset = useAppStore((s) => s.setContextPreset);
+  const setThinkingEffort = useAppStore((s) => s.setThinkingEffort);
+  const setAutoCompact = useAppStore((s) => s.setAutoCompact);
   const restartModel = useAppStore((s) => s.restartModel);
 
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -416,14 +420,48 @@ export const ChatPanel: React.FC = () => {
     void sendMessage(text, toSend);
   };
 
-  const ctxPctExact = Math.min(100, (lastContextTokens / Math.max(1, maxContext)) * 100);
-  const ctxPct = Number(ctxPctExact.toFixed(1));
+  const breakdown = useMemo(
+    () =>
+      computeContextBreakdown({
+        messages: activeConversation.messages,
+        workspacePath: activeConversation.workspacePath,
+        mode: activeConversation.mode,
+        skills,
+        mcpSection: mcpPromptSection,
+        mcpTools,
+        webSearchEnabled,
+        maxContext,
+        autoCompactEnabled,
+        autoCompactPercent,
+        liveGeneratedTokens: isRunning ? liveGeneratedTokens : 0,
+      }),
+    [
+      activeConversation.messages,
+      activeConversation.workspacePath,
+      activeConversation.mode,
+      skills,
+      mcpPromptSection,
+      mcpTools,
+      webSearchEnabled,
+      maxContext,
+      autoCompactEnabled,
+      autoCompactPercent,
+      isRunning,
+      liveGeneratedTokens,
+    ],
+  );
+
+  const ctxPctExact = breakdown.usedPct;
+  const ctxPctInt = Math.round(ctxPctExact);
   const ctxSeverity =
     autoCompactEnabled && ctxPctExact >= autoCompactPercent
       ? "hot"
       : ctxPctExact >= Math.max(55, autoCompactPercent - 15)
         ? "warn"
         : "normal";
+  const ringRadius = 8.5;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - ctxPctExact / 100);
   const displayedTps = isRunning && liveTps > 0 ? liveTps : lastTps;
   const projectName = basenameOfPath(activeConversation.workspacePath || "Gleipnir");
 
@@ -581,6 +619,12 @@ export const ChatPanel: React.FC = () => {
             if (item.kind === "assistant") {
               return (
                 <div key={item.id} className="msg msg-assistant">
+                  {item.reasoning && item.reasoning.trim().length > 0 && (
+                    <details className="reasoning-block">
+                      <summary className="reasoning-summary">{t("chat.thinking")}</summary>
+                      <div className="reasoning-body">{item.reasoning}</div>
+                    </details>
+                  )}
                   <MarkdownView content={item.content} />
                   {showSpeedInHeader && item.metrics && item.metrics.decodeTps > 0 && (
                     <div className="msg-metrics">
@@ -688,142 +732,164 @@ export const ChatPanel: React.FC = () => {
       )}
 
       <div className="composer-wrap">
-        <div className="composer-card">
-          {attachments.length > 0 && (
-            <div className="att-preview-strip">
-              {attachments.map((att) => (
-                <div key={att.id} className="att-preview-item" title={att.path || att.name}>
-                  {att.isImage && att.dataUrl ? (
-                    <img src={att.dataUrl} alt={att.name} className="att-thumb" />
-                  ) : (
-                    <span className="att-file-label">📎 {att.name}</span>
-                  )}
-                  <button
-                    className="att-remove-btn"
-                    onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
-                    title={t("app.delete")}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <textarea
-            className="composer-input"
-            rows={3}
-            value={input}
-            placeholder={t("chat.placeholder")}
-            onChange={(e) => setInput(e.target.value)}
-            onPaste={handlePaste}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
-          />
-
-          <div className="live-ctx-strip">
-            <div
-              className="live-ctx-track"
-              title={
-                autoCompactEnabled
-                  ? `${lastContextTokens.toLocaleString()} / ${maxContext.toLocaleString()} (${ctxPct}%) · ${t(
-                      "chat.autoCompactHint",
-                      { pct: autoCompactPercent },
-                    )}`
-                  : `${lastContextTokens.toLocaleString()} / ${maxContext.toLocaleString()} (${ctxPct}%) · ${t(
-                      "chat.autoCompactOff",
-                    )}`
-              }
-            >
-              <div
-                className={`live-ctx-fill sev-${ctxSeverity}`}
-                style={{ width: `${ctxPctExact}%` }}
-              />
-              {autoCompactEnabled && (
-                <div
-                  className="live-ctx-marker"
-                  style={{ left: `${autoCompactPercent}%` }}
-                  title={t("chat.autoCompactHint", { pct: autoCompactPercent })}
-                />
-              )}
-            </div>
-            <span className="ctx-text">
-              {formatCompactTokens(lastContextTokens)} / {formatContextLabel(maxContext)} ({ctxPct}%)
-            </span>
-            {activeConversation.messages.length >= 4 && modelStatus.state === "ready" && (
-              <button
-                className="icon-btn compact-btn"
-                disabled={isRunning}
-                title={t("chat.compactNow")}
-                onClick={() => void compactActiveChat()}
-              >
-                ⤓
-              </button>
+        <div className="composer-outer">
+          <div className="composer-card">
+            {attachments.length > 0 && (
+              <div className="att-preview-strip">
+                {attachments.map((att) => (
+                  <div key={att.id} className="att-preview-item" title={att.path || att.name}>
+                    {att.isImage && att.dataUrl ? (
+                      <img src={att.dataUrl} alt={att.name} className="att-thumb" />
+                    ) : (
+                      <span className="att-file-label">📎 {att.name}</span>
+                    )}
+                    <button
+                      className="att-remove-btn"
+                      onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                      title={t("app.delete")}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
+
+            <textarea
+              className="composer-input"
+              rows={3}
+              value={input}
+              placeholder={t("chat.placeholder")}
+              onChange={(e) => setInput(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+            />
+
+            <div className="composer-toolbar">
+              <div className="composer-toolbar-left">
+                <button
+                  className="icon-btn composer-plus"
+                  title={t("chat.attach")}
+                  disabled={isRunning}
+                  onClick={() => void handlePickFiles()}
+                >
+                  +
+                </button>
+
+                {pendingRestartForContext && modelStatus.state === "ready" && (
+                  <button
+                    className="restart-chip"
+                    disabled={isRunning}
+                    onClick={() => void restartModel()}
+                  >
+                    ↻ {t("chat.restartForContext", { ctx: formatContextLabel(maxContext) })}
+                  </button>
+                )}
+
+                {showSpeedInHeader && displayedTps > 0 && (
+                  <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
+                    ⚡ {displayedTps} tok/s
+                  </span>
+                )}
+              </div>
+
+              <div className="composer-toolbar-right">
+                <select
+                  className={`effort-select effort-${thinkingEffort}`}
+                  value={thinkingEffort}
+                  disabled={isRunning}
+                  title={t("settings.thinkingEffort")}
+                  onChange={(e) => void setThinkingEffort(e.target.value as ThinkingEffort)}
+                >
+                  <option value="off">{t("chat.effortOff")}</option>
+                  <option value="low">{t("chat.effortLow")}</option>
+                  <option value="high">{t("chat.effortHigh")}</option>
+                  <option value="xhigh">{t("chat.effortMax")}</option>
+                </select>
+
+                {isRunning ? (
+                  <button className="send-circle stop" title={t("chat.stop")} onClick={stopAgent}>
+                    <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
+                      <rect x="1.5" y="1.5" width="9" height="9" rx="1.8" fill="currentColor" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    className="send-circle"
+                    title={t("chat.send")}
+                    disabled={!input.trim() && attachments.length === 0}
+                    onClick={handleSend}
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M3.25 8H12.75M12.75 8L8.75 4M12.75 8L8.75 12"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
-          <div className="composer-toolbar">
-            <div className="composer-toolbar-left">
-              <button
-                className="icon-btn composer-plus"
-                title={t("chat.attach")}
-                disabled={isRunning}
-                onClick={() => void handlePickFiles()}
-              >
-                +
-              </button>
+          <div className="ctx-anchor">
+            <button
+              type="button"
+              className={`ctx-trigger-btn sev-${ctxSeverity} ${contextPopoverOpen ? "open" : ""}`}
+              title={`${t("context.title")}: ${breakdown.usedTokens.toLocaleString()} / ${maxContext.toLocaleString()} (${ctxPctInt}%)`}
+              onClick={() => setContextPopoverOpen((v) => !v)}
+            >
+              <svg className="ctx-ring" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+                <circle className="ctx-ring-track" cx="11" cy="11" r={ringRadius} />
+                <circle
+                  className={`ctx-ring-fill sev-${ctxSeverity}`}
+                  cx="11"
+                  cy="11"
+                  r={ringRadius}
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringOffset}
+                />
+              </svg>
+              <span className="ctx-trigger-pct">{ctxPctInt}%</span>
+            </button>
 
-              <select
-                className="context-select"
-                value={maxContext}
-                disabled={isRunning}
-                title={t("settings.maxContext")}
-                onChange={(e) => void setContextPreset(Number(e.target.value))}
-              >
-                {CONTEXT_PRESETS.map((preset) => (
-                  <option key={preset} value={preset}>
-                    {formatContextLabel(preset)}
-                  </option>
-                ))}
-              </select>
-
-              {pendingRestartForContext && modelStatus.state === "ready" && (
-                <button
-                  className="restart-chip"
-                  disabled={isRunning}
-                  onClick={() => void restartModel()}
-                >
-                  ↻ {t("chat.restartForContext", { ctx: formatContextLabel(maxContext) })}
-                </button>
-              )}
-
-              {showSpeedInHeader && displayedTps > 0 && (
-                <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
-                  ⚡ {displayedTps} tok/s
-                </span>
-              )}
-            </div>
-
-            <div className="composer-toolbar-right">
-              {isRunning ? (
-                <button className="send-circle stop" title={t("chat.stop")} onClick={stopAgent}>
-                  ■
-                </button>
-              ) : (
-                <button
-                  className="send-circle"
-                  title={t("chat.send")}
-                  disabled={!input.trim() && attachments.length === 0}
-                  onClick={handleSend}
-                >
-                  →
-                </button>
-              )}
-            </div>
+            {contextPopoverOpen && (
+              <ContextPopover
+                breakdown={breakdown}
+                canCompact={
+                  !isRunning &&
+                  activeConversation.messages.length >= 4 &&
+                  modelStatus.state === "ready"
+                }
+                isRunning={isRunning}
+                pendingRestartForContext={pendingRestartForContext}
+                modelReady={modelStatus.state === "ready"}
+                lastCompactedAt={activeConversation.lastCompactedAt}
+                language={language}
+                onChangeMaxContext={(val) => void setContextPreset(val)}
+                onChangeAutoCompact={(enabled, pct) => void setAutoCompact(enabled, pct)}
+                onCompactNow={() => {
+                  setContextPopoverOpen(false);
+                  void compactActiveChat();
+                }}
+                onRestartModel={() => void restartModel()}
+                onClose={() => setContextPopoverOpen(false)}
+              />
+            )}
           </div>
         </div>
       </div>

@@ -4,7 +4,7 @@ import { DEFAULT_MODEL_CONFIG } from "./model";
 export type ApprovalPolicy = "ask" | "auto";
 export type UiLanguage = "ru" | "en";
 export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
-export type ThinkingEffort = "off" | "low" | "medium" | "high";
+export type ThinkingEffort = "off" | "low" | "high" | "xhigh";
 export type UndeclaredToolCallsMode = "text" | "call";
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144] as const;
@@ -174,6 +174,10 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       model: {
         ...defaults.model,
         ...(parsed.model ?? {}),
+        thinkingEffort:
+          (parsed.model?.thinkingEffort as string | undefined) === "medium"
+            ? "high"
+            : (parsed.model?.thinkingEffort ?? defaults.model.thinkingEffort),
         autoCompactEnabled: parsed.model?.autoCompactEnabled ?? defaults.model.autoCompactEnabled,
         autoCompactPercent: Math.max(
           40,

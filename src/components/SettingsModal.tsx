@@ -420,8 +420,8 @@ export const SettingsModal: React.FC = () => {
                   >
                     <option value="off">off</option>
                     <option value="low">low</option>
-                    <option value="medium">medium</option>
                     <option value="high">high</option>
+                    <option value="xhigh">xhigh (max)</option>
                   </select>
                 </label>
 
