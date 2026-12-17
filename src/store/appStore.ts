@@ -72,6 +72,7 @@ const mcpHub = new McpHub(bridge);
 
 let abortController: AbortController | null = null;
 let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
+let metricsInFlight = false;
 const approvalStatesByChat = new Map<string, ApprovalState>();
 
 function syncModelManagerConfig(m: AppSettings["model"]): void {
@@ -294,7 +295,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set({ modelStatus: status });
       }
     });
-    modelManager.startPolling(2000);
+    modelManager.startPolling(3000);
 
     if (!metricsIntervalId) {
       metricsIntervalId = setInterval(() => {
@@ -304,7 +305,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (monitorVisible || st.settings.ui.showGpuInHeader) {
           void st.refreshStrataMetrics();
         }
-      }, 1500);
+      }, 2000);
     }
 
     const mcpConfig = await loadMcpConfig(bridge);
@@ -528,7 +529,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const text = rawText.trim();
     if ((!text && attachments.length === 0) || get().isRunning) return;
 
-    const status = await modelManager.checkNow();
+    const existingStatus = get().modelStatus;
+    const status =
+      existingStatus.state === "ready" && existingStatus.modelId
+        ? existingStatus
+        : await modelManager.checkNow();
     if (status.state !== "ready" || !status.modelId) {
       set((state) => ({
         activeConversation: {
@@ -954,6 +959,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     };
 
+    modelManager.setBusy(true);
     try {
       if (settings.model.provider === "strata" && !get().strataMetrics) {
         await get().refreshStrataMetrics();
@@ -1037,6 +1043,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const list = await listConversations(bridge);
       set({ conversations: list });
     } finally {
+      modelManager.setBusy(false);
       abortController = null;
     }
   },
@@ -1214,7 +1221,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       pendingRestartForContext: false,
       strataMetrics: null,
     });
-    await modelManager.checkNow();
+    await modelManager.checkNow({ forceImmediate: true });
   },
 
   addModelProfile: async (profileInput, switchTo = true) => {
@@ -1274,7 +1281,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       strataMetrics: wasActive ? null : get().strataMetrics,
     });
     if (wasActive) {
-      await modelManager.checkNow();
+      await modelManager.checkNow({ forceImmediate: true });
     }
   },
 
@@ -1307,9 +1314,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       return;
     }
-    const snap = await fetchStrataMetrics(bridge, get().settings.model.baseUrl);
-    if (snap) {
-      set({ strataMetrics: snap });
+    if (metricsInFlight) return;
+    metricsInFlight = true;
+    try {
+      const snap = await fetchStrataMetrics(bridge, get().settings.model.baseUrl);
+      if (snap) {
+        set({ strataMetrics: snap });
+      }
+    } finally {
+      metricsInFlight = false;
     }
   },
 

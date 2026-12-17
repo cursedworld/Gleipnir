@@ -405,10 +405,21 @@ export class ModelManager {
   private listeners = new Set<(s: ModelStatusSnapshot) => void>();
   private startingSince: number | null = null;
   private transitioning = false;
+  private checking = false;
+  private busy = false;
+  private consecutiveFailures = 0;
+  private static readonly READY_DROP_FAILURES = 4;
 
   constructor(bridge: HostBridge, config: ModelConfig = DEFAULT_MODEL_CONFIG) {
     this.bridge = bridge;
     this.config = { ...config };
+  }
+
+  setBusy(busy: boolean): void {
+    this.busy = busy;
+    if (!busy) {
+      this.consecutiveFailures = 0;
+    }
   }
 
   updateConfig(config: Partial<ModelConfig>): void {
@@ -452,13 +463,15 @@ export class ModelManager {
     }
   }
 
-  async checkNow(): Promise<ModelStatusSnapshot> {
-    if (this.transitioning) {
+  async checkNow(opts?: { forceImmediate?: boolean }): Promise<ModelStatusSnapshot> {
+    if (this.transitioning || this.checking) {
       return this.getSnapshot();
     }
+    this.checking = true;
     const url = `${this.config.baseUrl.replace(/\/+$/, "")}/models`;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2000);
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    let timedOut = false;
     try {
       const res = await this.bridge.fetch(url, { method: "GET", signal: controller.signal });
       if (res.ok) {
@@ -470,6 +483,7 @@ export class ModelManager {
           : (ids[0] ?? null);
         if (id) {
           this.startingSince = null;
+          this.consecutiveFailures = 0;
           this.emit({
             state: "ready",
             modelId: id,
@@ -480,15 +494,22 @@ export class ModelManager {
           return this.getSnapshot();
         }
       }
-    } catch {
-      // Server not reachable yet
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        timedOut = true;
+      }
     } finally {
       clearTimeout(timeout);
+      this.checking = false;
     }
 
     if (this.startingSince !== null) {
       if (Date.now() - this.startingSince > 300_000) {
         this.startingSince = null;
+        this.consecutiveFailures = 0;
         this.emit({
           state: "error",
           modelId: null,
@@ -505,7 +526,25 @@ export class ModelManager {
           launchedEcoMode: this.snapshot.launchedEcoMode,
         });
       }
+    } else if (this.snapshot.state === "ready" && !opts?.forceImmediate) {
+      if (timedOut && this.busy) {
+        // Server is busy with heavy prefill or CPU vision encoding — keep ready
+        return this.getSnapshot();
+      }
+      this.consecutiveFailures++;
+      if (this.consecutiveFailures < ModelManager.READY_DROP_FAILURES) {
+        return this.getSnapshot();
+      }
+      this.consecutiveFailures = 0;
+      this.emit({
+        state: "stopped",
+        modelId: null,
+        error: null,
+        launchedMaxContext: null,
+        launchedEcoMode: null,
+      });
     } else if (this.snapshot.state !== "error") {
+      this.consecutiveFailures = 0;
       this.emit({
         state: "stopped",
         modelId: null,
@@ -595,6 +634,8 @@ export class ModelManager {
     if (this.transitioning) return;
     this.transitioning = true;
     this.startingSince = null;
+    this.consecutiveFailures = 0;
+    this.busy = false;
     const port = extractPortFromBaseUrl(this.config.baseUrl);
     try {
       await this.bridge.modelStop(port);

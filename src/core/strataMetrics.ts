@@ -230,7 +230,7 @@ export async function fetchStrataMetrics(
 ): Promise<StrataMetricsSnapshot | null> {
   const url = deriveMetricsUrl(baseUrl);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2000);
+  const timeout = setTimeout(() => controller.abort(), 4000);
   try {
     const res = await bridge.fetch(url, { method: "GET", signal: controller.signal });
     if (!res.ok) return null;

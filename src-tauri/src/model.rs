@@ -152,6 +152,7 @@ pub async fn model_start(
         .map_err(|e| format!("Failed to launch model script: {}", e))?;
 
     let pid = child.id().unwrap_or(0);
+    let log_path_wait = log_path.clone();
     {
         let mut guard = state.inner.lock().await;
         guard.pid = Some(pid);
@@ -160,7 +161,14 @@ pub async fn model_start(
 
     let inner_arc = state.inner.clone();
     tokio::spawn(async move {
-        let _ = child.wait().await;
+        let status = child.wait().await;
+        let exit_desc = match status {
+            Ok(s) => format!("{:?}", s.code()),
+            Err(e) => format!("wait error: {}", e),
+        };
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path_wait) {
+            let _ = writeln!(f, "\n=== Model process exited (code: {}) ===", exit_desc);
+        }
         let mut guard = inner_arc.lock().await;
         if guard.pid == Some(pid) {
             guard.pid = None;

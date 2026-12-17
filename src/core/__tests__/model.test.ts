@@ -306,4 +306,60 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(activeOff.args).not.toContain("--vision");
     expect(activeOff.vision).toBeUndefined();
   });
+
+  it("keeps ready state across transient poll failures and busy AbortError timeouts, dropping only after 4 failures", async () => {
+    let mode: "ok" | "abort" | "fail" = "ok";
+    const mockBridge = {
+      fetch: async () => {
+        if (mode === "ok") {
+          return new Response(JSON.stringify({ data: [{ id: "qwen4" }] }), { status: 200 });
+        }
+        if (mode === "abort") {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        throw new Error("ECONNREFUSED");
+      },
+    } as unknown as HostBridge;
+
+    const mgr = new ModelManager(mockBridge, {
+      baseUrl: "http://127.0.0.1:8088/v1",
+      scriptPath: "",
+      scriptArgs: [],
+    });
+
+    // Initial ready
+    expect((await mgr.checkNow()).state).toBe("ready");
+
+    // Busy AbortError timeouts must NEVER drop ready state
+    mgr.setBusy(true);
+    mode = "abort";
+    for (let i = 0; i < 6; i++) {
+      expect((await mgr.checkNow()).state).toBe("ready");
+    }
+    mgr.setBusy(false);
+
+    // 3 transient non-busy failures keep ready state; 1 success resets counter
+    mode = "fail";
+    expect((await mgr.checkNow()).state).toBe("ready");
+    expect((await mgr.checkNow()).state).toBe("ready");
+    expect((await mgr.checkNow()).state).toBe("ready");
+
+    mode = "ok";
+    expect((await mgr.checkNow()).state).toBe("ready");
+
+    // 4 consecutive failures drop to stopped
+    mode = "fail";
+    expect((await mgr.checkNow()).state).toBe("ready");
+    expect((await mgr.checkNow()).state).toBe("ready");
+    expect((await mgr.checkNow()).state).toBe("ready");
+    expect((await mgr.checkNow()).state).toBe("stopped");
+
+    // Re-ready then forceImmediate drops immediately
+    mode = "ok";
+    expect((await mgr.checkNow()).state).toBe("ready");
+    mode = "fail";
+    expect((await mgr.checkNow({ forceImmediate: true })).state).toBe("stopped");
+  });
 });
