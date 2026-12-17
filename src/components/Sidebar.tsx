@@ -222,7 +222,9 @@ export const Sidebar: React.FC = () => {
                                 title={c.title}
                               >
                                 <span className="truncate">{c.title}</span>
-                                <span className="chat-age">{formatRelativeAge(c.updatedAt)}</span>
+                                {c.interrupted && !(isRunning && isActive)
+                                  ? <span className="chat-age interrupted">{t("chat.interrupted")}</span>
+                                  : <span className="chat-age">{formatRelativeAge(c.updatedAt)}</span>}
                               </button>
                               <div className="row-hover-actions">
                                 <button

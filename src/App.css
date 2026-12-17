@@ -968,6 +968,26 @@ body,
   gap: 10px;
 }
 
+.recovery-banner, .recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.recovery-banner {
+  justify-content: space-between;
+  max-width: 886px;
+  margin: 0 auto 8px;
+  border-color: var(--border-strong);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.recovery-banner strong, .chat-age.interrupted {
+  color: var(--accent);
+}
+
 .notice-error {
   color: var(--err);
   border-color: rgba(248, 113, 113, 0.4);

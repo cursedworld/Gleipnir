@@ -126,6 +126,78 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(saved.messages[3].tool_call_id).toBe(saved.messages[2].tool_calls[0].id);
   });
 
+  it("recovers mid-batch without replaying the unknown action or losing earlier results", async () => {
+    const { id } = get().activeConversation;
+    const path = `C:/mock/conversations/${id}.json`;
+    let crashSnapshot = "";
+    vi.mocked(bridge.fsWriteText).mockImplementation(async (file, content) => {
+      if (file === "C:/ws/two") crashSnapshot = files.get(path)!;
+      files.set(file, content);
+    });
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(["one", "two", "three"]
+      .map((Path) => call("write_file", { Path, Content: "ok" })).join("")));
+    await get().sendMessage("write three", [], {
+      onAccepted: () => expect(JSON.parse(files.get(path)!)).toMatchObject({
+        messages: [{ role: "user", content: "write three" }], recovery: {},
+      }),
+    });
+    expect(JSON.parse(files.get(path)!).recovery).toBeUndefined();
+    files.set(path, crashSnapshot);
+    vi.mocked(bridge.fetch).mockClear();
+    vi.mocked(bridge.fsWriteText).mockClear();
+    await get().selectChat(id);
+    const chat = get().activeConversation;
+    expect(chat.recovery?.pendingTool).toBe("write_file");
+    expect(chat.uiItems.slice(-1)[0]).toMatchObject({ kind: "tool", done: true, isError: true });
+    const results = chat.messages.filter((m) => m.role === "tool");
+    expect(results.map((m) => m.tool_call_id)).toEqual(chat.messages[2].tool_calls?.map((tc) => tc.id));
+    expect(results[0].content).toContain("one");
+    expect(results[1].content).toContain("Outcome unknown");
+    expect(results[2].content).toContain("Not executed");
+    expect(bridge.fetch).not.toHaveBeenCalled();
+    expect(bridge.fsWriteText).not.toHaveBeenCalled();
+    await get().sendMessage("verify and resume", [], { resume: true });
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+    expect(vi.mocked(bridge.fsWriteText).mock.calls.every(([p]) => p.startsWith("C:/mock/"))).toBe(true);
+    expect(JSON.parse(files.get(path)!).recovery).toBeUndefined();
+    expect(get().activeConversation.messages.slice(-1)[0]?.content).toBe("done");
+  });
+
+  it("prevents mutations when progress cannot be persisted", async () => {
+    vi.mocked(bridge.fsWriteText).mockImplementation(async (path, content) => {
+      if (content.includes('"pendingTool":')) throw new Error("disk full");
+      files.set(path, content);
+    });
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(call("write_file", { Path: "fail", Content: "x" })));
+    await get().sendMessage("write");
+    expect(files.has("C:/ws/fail")).toBe(false);
+    expect(get().isRunning).toBe(false);
+    expect(get().activeConversation.uiItems.slice(-1)[0]).toMatchObject({ text: expect.stringContaining("disk full") });
+  });
+
+  it("keeps a resumable turn when the memory guard stops generation", async () => {
+    vi.mocked(bridge.fetch).mockImplementationOnce(async () => {
+      get().stopAgent("memory");
+      throw new Error("aborted");
+    });
+    await get().sendMessage("render");
+    expect(get().activeConversation.recovery).toBeDefined();
+    expect(get().conversations[0].interrupted).toBe(true);
+  });
+
+  it("allows dismissal without model access or deleting chat history", async () => {
+    vi.mocked(bridge.fetch).mockRejectedValueOnce(new Error("offline"));
+    await get().sendMessage("original request");
+    expect(get().conversations[0].interrupted).toBe(true);
+    const { id, messages } = get().activeConversation;
+    await get().dismissRecovery();
+    await get().selectChat(id);
+    expect(get().conversations[0].interrupted).toBe(false);
+    expect(get().activeConversation.recovery).toBeUndefined();
+    expect(get().activeConversation.messages).toEqual(messages);
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+  });
+
   it("pairs cancelled tools without executing them", async () => {
     vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(
       call("list_dir", { Path: "." }) + call("write_file", { Path: "skip", Content: "bad" }),
@@ -143,6 +215,7 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(ids).toHaveLength(2);
     expect(messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id)).toEqual(ids);
     expect(files.has("C:/ws/skip")).toBe(false);
+    expect(get().activeConversation.recovery).toBeUndefined();
   });
 
   it("accepts one concurrent send and leaves unaccepted drafts intact", async () => {
@@ -170,13 +243,15 @@ describe("chat lifecycle with offline SSE fixtures", () => {
       await saving;
       throw new Error("disk full");
     });
-    const pending = get().sendMessage("first");
+    const accepted = vi.fn();
+    const pending = get().sendMessage("first", [], { onAccepted: accepted });
     await vi.waitFor(() => expect(bridge.fsWriteText).toHaveBeenCalled());
     expect(get().isRunning).toBe(true);
     await get().sendMessage("blocked");
     release();
     await pending;
-    expect(bridge.fetch).toHaveBeenCalledOnce();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(bridge.fetch).not.toHaveBeenCalled();
     expect(get().isRunning).toBe(false);
     expect(get().activeConversation.uiItems).toContainEqual(
       expect.objectContaining({ kind: "notice", text: expect.stringContaining("disk full") }),

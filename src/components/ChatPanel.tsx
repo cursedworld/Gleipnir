@@ -876,6 +876,7 @@ export const ChatPanel: React.FC = () => {
   );
 
   const isEmpty = activeConversation.uiItems.length === 0;
+  const recovery = !isRunning && activeConversation.recovery;
 
   return (
     <main
@@ -985,6 +986,32 @@ export const ChatPanel: React.FC = () => {
       )}
 
       <div className="composer-wrap">
+        {recovery && (
+          <section className="notice-bar recovery-banner" role="status">
+            <div>
+              <strong>{t("chat.recovered")}</strong>
+              <div>{recovery.pendingTool
+                ? t("chat.unknownOutcome", { name: recovery.pendingTool })
+                : t("chat.recoveryHint")}</div>
+            </div>
+            <div className="recovery-actions">
+              {recovery.checkpointId && (
+                <button className="btn btn-secondary btn-xs"
+                  onClick={() => useAppStore.getState().showCheckpoint(recovery.checkpointId!)}>
+                  {t("changes.review")}
+                </button>
+              )}
+              <button className="btn btn-secondary btn-xs"
+                onClick={() => void useAppStore.getState().dismissRecovery()}>
+                {t("chat.dismissRecovery")}
+              </button>
+              <button className="btn btn-primary btn-xs"
+                onClick={() => void sendMessage(t("chat.resumePrompt"), [], { resume: true })}>
+                {t("chat.resume")}
+              </button>
+            </div>
+          </section>
+        )}
         <div className="composer-outer">
           <div className="composer-card">
             {attachments.length > 0 && (
@@ -1070,7 +1097,7 @@ export const ChatPanel: React.FC = () => {
                 />
 
                 {isRunning ? (
-                  <button className="send-circle stop" title={t("chat.stop")} onClick={stopAgent}>
+                  <button className="send-circle stop" title={t("chat.stop")} onClick={() => stopAgent()}>
                     <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
                       <rect x="1.5" y="1.5" width="9" height="9" rx="1.8" fill="currentColor" />
                     </svg>

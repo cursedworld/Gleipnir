@@ -201,7 +201,7 @@ export interface RunAgentOptions {
   commandPolicy?: "ask" | "auto";
   outsideWorkspaceWritePolicy?: "ask" | "auto";
   onEvent?: (ev: AgentEvent) => void;
-  onCheckpoint?: (messages: ChatMessage[]) => void;
+  onCheckpoint?: (messages: ChatMessage[], pendingTool?: string) => void | Promise<void>;
   beforeFirstMutation?: () => Promise<void>;
   onApprovalRequest?: (req: ApprovalRequest) => Promise<ApprovalDecision>;
   onQuestion?: (questions: QuestionItem[]) => Promise<string>;
@@ -472,6 +472,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           estimatedTokens: afterTok,
           reason: "auto",
         });
+        await opts.onCheckpoint?.([...messages]);
       }
 
       const heuristicBeforeCall =
@@ -576,7 +577,22 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       // Execute tool calls sequentially
-      for (const tc of calls) {
+      // Only the saved copy gets placeholder replies. A resumed chat must never
+      // contain dangling tool IDs or imply that an interrupted write is safe to retry.
+      const saveProgress = async (next: number, pendingTool?: string) => {
+        if (!opts.onCheckpoint) return;
+        const snapshot = [...messages];
+        for (let i = next; i < calls.length; i++) {
+          snapshot.push({
+            role: "tool", tool_call_id: calls[i].id,
+            content: pendingTool && i === next
+              ? "Interrupted. Outcome unknown. Check the actual state before retrying."
+              : "Not executed before interruption.",
+          });
+        }
+        await opts.onCheckpoint(snapshot, pendingTool);
+      };
+      for (const [index, tc] of calls.entries()) {
         if (opts.signal?.aborted) {
           messages.push({ role: "tool", tool_call_id: tc.id, content: "Cancelled before execution." });
           continue;
@@ -611,6 +627,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             output = `Error parsing arguments for '${tc.name}': ${parsedArgs.error}. Please retry with valid JSON.`;
             isError = true;
           } else {
+            if (!tool.readOnly) await saveProgress(index, tc.name);
             try {
               if (opts.signal?.aborted) throw new Error("Cancelled before execution.");
               const normalizedArgs = normalizeToolArgs(parsedArgs.value, tool.parameters);
@@ -707,6 +724,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           messages = pruneOldImagesInMessages(messages, 2);
         }
 
+        if (index + 1 < calls.length) await saveProgress(index + 1);
+
         if (!isError && (tc.name === "save_memory" || tc.name === "remove_memory")) {
           if (opts.getMemorySection && !opts.systemPromptOverride) {
             try {
@@ -726,7 +745,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       // Only expose complete tool batches, including explicit cancellation results.
-      opts.onCheckpoint?.([...messages]);
+      await opts.onCheckpoint?.([...messages]);
       if (stopAfterTool) {
         endedNaturally = true;
         break;

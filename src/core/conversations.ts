@@ -64,6 +64,8 @@ export interface ConversationData {
   mode: AgentMode;
   createdAt: number;
   updatedAt: number;
+  // Present only until the turn finishes, is cancelled, or is dismissed.
+  recovery?: { pendingTool?: string; checkpointId?: string };
   lastCompactedAt?: number;
   lastContextTokens?: number;
   pinnedMemory?: string;
@@ -74,6 +76,7 @@ export interface ConversationData {
 }
 
 export interface ConversationSummary {
+  interrupted?: boolean;
   id: string;
   title: string;
   updatedAt: number;
@@ -144,6 +147,7 @@ export function slimConversationForDisk(conv: ConversationData): ConversationDat
 function summaryFromConv(conv: ConversationData): ConversationSummary {
   return {
     id: conv.id,
+    interrupted: !!conv.recovery,
     title: conv.title || conv.id,
     updatedAt: conv.updatedAt || conv.createdAt || 0,
     workspacePath: conv.workspacePath || "",
@@ -178,13 +182,19 @@ async function writeIndexFile(
   }
 }
 
-export async function saveConversation(bridge: HostBridge, conv: ConversationData): Promise<void> {
+export async function saveConversation(
+  bridge: HostBridge,
+  conv: ConversationData,
+  updateIndex = true,
+): Promise<void> {
   const appData = await bridge.getAppDataDir();
   const dir = joinPath(appData, "conversations");
   const file = joinPath(dir, `${conv.id}.json`);
   const slim = slimConversationForDisk(conv);
   await bridge.fsWriteText(file, JSON.stringify(slim), true, false, true);
 
+  // During a turn only the chat changes. listConversations detects newer files.
+  if (!updateIndex) return;
   const existing = await readIndexFile(bridge, dir);
   if (existing) {
     const next = existing.filter((s) => s.id !== conv.id);
