@@ -61,6 +61,7 @@ export type UnlistenFn = () => void;
 
 export interface HostBridge {
   getAppDataDir(): Promise<string>;
+  getHomeDir?(): Promise<string>;
 
   fsReadText(path: string, startLine?: number, endLine?: number): Promise<ReadTextResult>;
   fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean, atomic?: boolean): Promise<void>;

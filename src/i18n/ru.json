@@ -322,6 +322,7 @@
     "reloadSkills": "Пересканировать",
     "searchSkills": "Поиск скиллов...",
     "skillsCount": "Скиллов: {{enabled}} вкл. / {{total}} всего",
+    "hostSkill": "Требует другое приложение",
     "deprecatedBadge": "deprecated",
     "sectionMcp": "MCP-серверы (mcp_config.json)",
     "importPlugins": "Импорт из плагинов Antigravity",

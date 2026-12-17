@@ -326,6 +326,27 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(cards[0].callId).not.toBe(cards[1].callId);
   });
 
+  it("refreshes newly installed skills before sending without restarting the app", async () => {
+    const root = "C:/mock/skills";
+    const skill = root + "/SKILL.md";
+    const cfg = get().settings;
+    useAppStore.setState({ settings: { ...cfg, skills: { ...cfg.skills, roots: [root] } } });
+    files.set(root, "");
+    vi.mocked(bridge.fsStat).mockImplementation(async (path) => ({
+      exists: files.has(path), is_dir: path === root, is_file: path !== root, size: 0, modified_ms: 0,
+    }));
+    await get().reloadSkills();
+    expect(get().skills).toEqual([]);
+    files.set(skill, "---\nname: threejs-custom\ndescription: local\n---\n");
+    await get().sendMessage("Use Three.js");
+    expect(get().skills[0].name).toBe("threejs-custom");
+    const call = JSON.parse(String(vi.mocked(bridge.fetch).mock.lastCall?.[1]?.body));
+    expect(call.messages[0].content).toContain("threejs-custom");
+    files.delete(skill);
+    await get().reloadSkills(true);
+    expect(get().skills).toEqual([]);
+  });
+
   it("loads matching project memory, skills and counter after deleting the current chat", async () => {
     const next = { ...createEmptyConversation("C:/other"), lastContextTokens: 42 };
     await saveConversation(bridge, next);

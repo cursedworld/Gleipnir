@@ -75,6 +75,10 @@ export class NodeBridge implements HostBridge {
     this.dataDir = dataDir ?? path.join(os.homedir(), "AppData", "Roaming", "com.denis.gleipnir");
   }
 
+  async getHomeDir(): Promise<string> {
+    return os.homedir();
+  }
+
   async getAppDataDir(): Promise<string> {
     await fsp.mkdir(this.dataDir, { recursive: true });
     return this.dataDir;
@@ -112,6 +116,7 @@ export class NodeBridge implements HostBridge {
     content: string,
     overwrite = false,
     append = false,
+    atomic = false,
   ): Promise<void> {
     if (overwrite && append) {
       throw new Error("Cannot set both overwrite and append");
@@ -121,7 +126,23 @@ export class NodeBridge implements HostBridge {
       throw new Error(`File '${filePath}' already exists and neither overwrite nor append is true`);
     }
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    if (append) {
+    if (atomic) {
+      if (!overwrite || append) throw new Error("Atomic writes require overwrite without append");
+      const temp = path.join(path.dirname(filePath), `.gleipnir-${crypto.randomUUID()}.tmp`);
+      const file = await fsp.open(temp, "wx");
+      try {
+        try {
+          await file.writeFile(content, "utf8");
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+        await fsp.rename(temp, filePath);
+      } catch (error) {
+        await fsp.unlink(temp).catch(() => {});
+        throw error;
+      }
+    } else if (append) {
       await fsp.appendFile(filePath, content, "utf8");
     } else {
       await fsp.writeFile(filePath, content, "utf8");

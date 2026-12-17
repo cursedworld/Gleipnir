@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { VRAM_PRESETS, vramReserve } from "../core/resourceGuard";
+import { normalizeSkillQuery } from "../core/skills";
 import { computeVramPlan } from "../core/model";
 import {
   CONTEXT_PRESETS,
@@ -46,11 +47,21 @@ export const SettingsModal: React.FC = () => {
     }
   }, [open, initialSection, settings]);
 
+  React.useEffect(() => {
+    if (!open || section !== "skills") return;
+    void reloadSkills();
+    const refresh = () => {
+      if (!document.hidden) void reloadSkills(true);
+    };
+    const timer = window.setInterval(refresh, 3000);
+    return () => window.clearInterval(timer);
+  }, [open, section, reloadSkills]);
+
   const filteredSkills = useMemo(() => {
-    const q = skillQuery.trim().toLowerCase();
+    const q = normalizeSkillQuery(skillQuery);
     if (!q) return skills;
     return skills.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
+      (s) => s.name.toLowerCase().includes(q) || normalizeSkillQuery(s.description).includes(q),
     );
   }, [skills, skillQuery]);
 
@@ -699,7 +710,7 @@ export const SettingsModal: React.FC = () => {
                 <span>{t("settings.skillRoots")}</span>
                 <textarea
                   className="text-input mono"
-                  rows={3}
+                  rows={6}
                   value={rootsText}
                   onChange={(e) => setRootsText(e.target.value)}
                 />
@@ -729,9 +740,12 @@ export const SettingsModal: React.FC = () => {
                       checked={skill.enabled}
                       onChange={(e) => void toggleSkill(skill, e.target.checked)}
                     />
-                    <div className="skill-info">
+                    <div className="skill-info" title={skill.path}>
                       <div className="skill-name-line">
                         <strong>{skill.name}</strong>
+                        {skill.hostSpecific && (
+                          <span className="deprecated-tag">{t("settings.hostSkill")}</span>
+                        )}
                         {skill.deprecated && (
                           <span className="deprecated-tag">{t("settings.deprecatedBadge")}</span>
                         )}

@@ -108,7 +108,7 @@ async function main() {
     settings.skills.disabled,
     settings.skills.enabledOverrides,
   );
-  const skillsPrompt = formatSkillsForPrompt(skills, 6000);
+  const skillsPrompt = formatSkillsForPrompt(skills, 6000, args.prompt);
 
   if (args.listSkills) {
     const enabledCount = skills.filter((s) => s.enabled).length;

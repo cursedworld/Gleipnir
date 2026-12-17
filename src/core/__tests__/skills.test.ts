@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getDefaultSettings, loadSettings, saveSettings } from "../settings";
 import { NodeBridge } from "../../../scripts/nodeBridge";
 import {
   formatSkillsForPrompt,
+  getSkillRootsForWorkspace,
+  skillRootRevision,
   loadSkills,
   searchSkills,
 } from "../skills";
@@ -21,6 +24,67 @@ function writeSkill(dir: string, rel: string, content: string): string {
 }
 
 describe("skills loader and search", () => {
+  it("migrates existing paths once and preserves custom priorities, disabled skills and VRAM", async () => {
+    const dir = makeTempDir("gleipnir-migrate-");
+    const bridge = new NodeBridge(dir);
+    bridge.getHomeDir = async () => "C:\\Users\\Test";
+    const defaults = getDefaultSettings("C:\\Users\\Test\\AppData\\Roaming\\gleipnir");
+    expect(defaults.skills.roots).toContain("C:\\Users\\Test\\.codex\\skills");
+    expect(defaults.skills.roots).toContain("C:\\Users\\Test\\.claude\\skills");
+    expect(defaults.skills.roots).toContain("C:\\Users\\Test\\.agents\\skills");
+    try {
+      const roots = ["c:/users/test/.CLAUDE/skills/", "D:\\custom"];
+      fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({
+        settingsVersion: 2, skills: { roots, disabled: { old: true } },
+        model: { minVramMiB: 0, customVramReserveMib: 768 },
+      }));
+      const config = await loadSettings(bridge);
+      expect(config.skills.roots).toEqual([
+        "C:\\Users\\Test\\.codex\\skills", "C:\\Users\\Test\\.gemini\\antigravity\\skills", ...roots,
+      ]);
+      expect(config.skills.disabled.old).toBe(true);
+      expect(config.model.minVramMiB).toBe(0);
+      expect(config.model.customVramReserveMib).toBe(768);
+      config.skills.roots = [];
+      await saveSettings(bridge, config);
+      expect((await loadSettings(bridge)).skills.roots).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers new portable skills, skips native directories and prefers local copies", async () => {
+    const dir = makeTempDir("gleipnir-import-");
+    const bridge = new NodeBridge(dir);
+    const roots = getSkillRootsForWorkspace(getDefaultSettings(dir, dir).skills.roots, dir);
+    const shared = "---\nname: threejs-shaders\ndescription: Shader materials\n---\n";
+    try {
+      const before = await skillRootRevision(bridge, roots);
+      writeSkill(dir, ".codex/skills/.system/installer", "# native");
+      writeSkill(dir, ".claude/skills/builtin/helper", "# native");
+      writeSkill(dir, ".gemini/antigravity/skills/native/test", "# native");
+      writeSkill(dir, ".claude/skills/threejs-shaders", shared);
+      writeSkill(dir, ".codex/skills/shaders", shared);
+      writeSkill(dir, ".codex/skills/omx", "---\nname: omx\ndescription: Use OMX modes\n---\n");
+      writeSkill(dir, ".agents/skills/threejs-shaders", shared);
+      const preferred = writeSkill(dir, ".gleipnir/skills/override", shared);
+      const revision = await skillRootRevision(bridge, roots);
+      expect(revision).not.toBe(before);
+      const skills = await loadSkills(bridge, roots);
+      expect(skills.map((s) => s.name)).toEqual(["omx", "threejs-shaders"]);
+      expect(skills[0]).toMatchObject({ enabled: false, hostSpecific: true });
+      expect(skills[1]).toMatchObject({ enabled: true, path: preferred });
+      expect(searchSkills(skills, "Three.js")[0].path).toBe(preferred);
+      expect(searchSkills(skills, "tree js")[0].path).toBe(preferred);
+      expect((await loadSkills(bridge, roots, { "THREEJS-SHADERS": true }))[1].enabled).toBe(false);
+      fs.rmSync(path.dirname(preferred), { recursive: true });
+      expect(await skillRootRevision(bridge, roots)).not.toBe(revision);
+      expect((await loadSkills(bridge, roots))[1].path).toContain(".agents");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses frontmatter, falls back to dir name, dedupes with later roots winning, and disables deprecated", async () => {
     const rootA = makeTempDir("gleipnir-skills-a-");
     const rootB = makeTempDir("gleipnir-skills-b-");
@@ -84,5 +148,9 @@ describe("skills loader and search", () => {
     expect(formatted.estimatedTokens).toBeLessThanOrEqual(520);
     expect(formatted.omittedCount).toBeGreaterThan(0);
     expect(formatted.text).toContain("more skills — use `skill_search`");
+    many.push({ ...many[0], name: "threejs-geometry" });
+    const matched = formatSkillsForPrompt(many, 500, "Создай сцену Three.js");
+    expect(matched.text.startsWith("- threejs-geometry ")).toBe(true);
+    expect(matched.estimatedTokens).toBeLessThanOrEqual(520);
   });
 });

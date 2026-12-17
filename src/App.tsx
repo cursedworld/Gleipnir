@@ -54,6 +54,12 @@ export function App() {
 
   useEffect(() => {
     void init();
+    const refresh = () => {
+      const state = useAppStore.getState();
+      if (state.initialized) void state.reloadSkills(true);
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
   }, [init]);
 
   const startResize = useCallback((side: "left" | "right", e: React.MouseEvent) => {

@@ -1,3 +1,4 @@
+import { homeDir } from "@tauri-apps/api/path";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
@@ -16,6 +17,8 @@ import type {
 } from "../core/bridge";
 
 export class TauriBridge implements HostBridge {
+  getHomeDir = homeDir;
+
   getAppDataDir(): Promise<string> {
     return invoke<string>("get_app_data_dir");
   }

@@ -9,6 +9,7 @@ export interface SkillEntry {
   path: string;
   root: string;
   deprecated: boolean;
+  hostSpecific?: boolean;
   enabled: boolean;
 }
 
@@ -24,7 +25,9 @@ const SKIP_DIRS = new Set([
 
 function isExcludedBuiltinPath(p: string): boolean {
   const norm = p.replace(/\\/g, "/").toLowerCase();
-  return norm.includes("/antigravity/builtin/");
+  return /\/(?:\.system|\.?built-?ins?)(?:\/|$)/.test(norm) ||
+    /\/(?:\.codex|\.claude)\/plugins\/cache(?:\/|$)/.test(norm) ||
+    /\/(?:\.codex|\.claude|antigravity)\/skills\/(?:system|native)(?:\/|$)/.test(norm);
 }
 
 function parentDirName(filePath: string): string {
@@ -87,11 +90,30 @@ export function getSkillRootsForWorkspace(
   if (workspacePath && workspacePath.trim()) {
     const sep = workspacePath.includes("\\") ? "\\" : "/";
     const wsSkills = `${workspacePath.replace(/[\\/]+$/, "")}${sep}.gleipnir${sep}skills`;
-    if (!roots.some((r) => r.toLowerCase() === wsSkills.toLowerCase())) {
-      roots.push(wsSkills);
-    }
+    roots.push(wsSkills);
   }
-  return roots;
+  const normalized = new Map<string, string>();
+  for (const root of roots) {
+    const key = root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    normalized.delete(key);
+    normalized.set(key, root);
+  }
+  return [...normalized.values()];
+}
+
+// New installs usually add a folder or a SKILL.md inside an existing folder.
+// Compare directory entries before paying for a full recursive scan and YAML parse.
+export async function skillRootRevision(bridge: HostBridge, roots: string[]): Promise<string> {
+  const revisions = await Promise.all(roots.map(async (root) => {
+    if (!root || isExcludedBuiltinPath(root)) return [];
+    try {
+      const entries = await bridge.fsListDir(root);
+      return entries.filter((e) => !isExcludedBuiltinPath(e.path)).map((e) => [e.name, e.modified_ms, e.size]);
+    } catch {
+      return [];
+    }
+  }));
+  return JSON.stringify([roots, revisions]);
 }
 
 export async function loadSkills(
@@ -102,6 +124,8 @@ export async function loadSkills(
   maxDepth = 5,
 ): Promise<SkillEntry[]> {
   const byName = new Map<string, SkillEntry>();
+  const disabled = new Set(Object.keys(disabledMap).filter((k) => disabledMap[k]).map((k) => k.toLowerCase()));
+  const overrides = new Set(Object.keys(enabledOverrides).filter((k) => enabledOverrides[k]).map((k) => k.toLowerCase()));
 
   for (const root of roots) {
     if (!root || isExcludedBuiltinPath(root)) continue;
@@ -116,11 +140,16 @@ export async function loadSkills(
         const { content } = await bridge.fsReadText(filePath, 1, 60);
         const { name, description } = parseSkillFrontmatter(content, parentDirName(filePath));
         const deprecated = /deprecated/i.test(description);
-        let enabled = !deprecated;
-        if (enabledOverrides[name] === true) enabled = true;
-        else if (disabledMap[name] === true) enabled = false;
+        const key = name.toLowerCase();
+        // Imported workflow skills can depend on commands only provided by their host.
+        const hostSpecific = /\b(?:OMX|OMC|CLAUDE_PLUGIN_ROOT|CODEX_HOME)\b|oh-my-(?:codex|claudecode)/i
+          .test(description);
+        const enabled = overrides.has(key) || (!deprecated && !hostSpecific && !disabled.has(key));
+        const previous = byName.get(key);
+        if (previous?.enabled && !enabled) continue;
 
-        byName.set(name.toLowerCase(), {
+        byName.set(key, {
+          hostSpecific,
           name,
           description,
           path: filePath,
@@ -142,13 +171,19 @@ export async function loadSkills(
 export function formatSkillsForPrompt(
   skills: SkillEntry[],
   maxTokens = 6000,
+  query = "",
 ): { text: string; includedCount: number; omittedCount: number; estimatedTokens: number } {
   const enabled = skills.filter((s) => s.enabled);
+  // Prefer matching skills when the full catalog exceeds the prompt budget.
+  const words = new Set(normalizeSkillQuery(query).split(/[^\p{L}\p{N}_-]+/u));
+  const exact = enabled.filter((s) => words.has(s.name.toLowerCase()));
+  const related = enabled.filter((s) => words.has(s.name.toLowerCase().split(/[-_]/)[0]));
+  const ordered = [...new Set([...exact, ...related, ...enabled])];
   const lines: string[] = [];
   let usedTokens = 0;
   let includedCount = 0;
 
-  for (const skill of enabled) {
+  for (const skill of ordered) {
     const desc =
       skill.description.length > 160
         ? `${skill.description.slice(0, 157)}...`
@@ -178,13 +213,17 @@ export function formatSkillsForPrompt(
   };
 }
 
+export function normalizeSkillQuery(query: string): string {
+  return query.trim().toLowerCase().replace(/\b(?:three|tree)[ .-]*js\b/g, "threejs");
+}
+
 export function searchSkills(
   skills: SkillEntry[],
   query: string,
   limit = 10,
   includeDisabled = false,
 ): SkillEntry[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeSkillQuery(query);
   const pool = includeDisabled ? skills : skills.filter((s) => s.enabled);
   if (!q) return pool.slice(0, limit);
 
@@ -193,7 +232,7 @@ export function searchSkills(
 
   for (const skill of pool) {
     const nameL = skill.name.toLowerCase();
-    const descL = skill.description.toLowerCase();
+    const descL = normalizeSkillQuery(skill.description);
     let score = 0;
 
     if (nameL === q) score += 20;

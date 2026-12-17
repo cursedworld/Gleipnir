@@ -322,6 +322,7 @@
     "reloadSkills": "Rescan",
     "searchSkills": "Search skills...",
     "skillsCount": "Skills: {{enabled}} enabled / {{total}} total",
+    "hostSkill": "Requires another host",
     "deprecatedBadge": "deprecated",
     "sectionMcp": "MCP servers (mcp_config.json)",
     "importPlugins": "Import from Antigravity plugins",

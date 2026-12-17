@@ -58,6 +58,7 @@ import {
   formatSkillsForPrompt,
   getSkillRootsForWorkspace,
   loadSkills,
+  skillRootRevision,
   type SkillEntry,
 } from "../core/skills";
 import { createMemoryTools } from "../core/tools/memoryTools";
@@ -88,6 +89,8 @@ let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
 let metricsInFlight = false;
 let probing = false;
 let criticalSamples = 0;
+let skillRevision = "";
+let skillScan: { workspace: string; settings: AppSettings["skills"]; promise: Promise<void> } | undefined;
 let initialization: Promise<void> | undefined;
 let chatContextReady: Promise<unknown> = Promise.resolve();
 const approvalStatesByChat = new Map<string, ApprovalState>();
@@ -259,7 +262,7 @@ interface AppStoreState {
   getModelLogTail: (lines?: number) => Promise<string>;
   refreshStrataMetrics: () => Promise<void>;
 
-  reloadSkills: () => Promise<void>;
+  reloadSkills: (onlyIfChanged?: boolean) => Promise<void>;
   toggleSkill: (skill: SkillEntry, enabled: boolean) => Promise<void>;
   reloadMemory: () => Promise<void>;
   saveProjectMemory: (content: string) => Promise<void>;
@@ -479,6 +482,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     const roots = getSkillRootsForWorkspace(mergedSettings.skills.roots, activeConv.workspacePath);
+    skillRevision = await skillRootRevision(bridge, roots);
     const skills = await loadSkills(
       bridge,
       roots,
@@ -695,6 +699,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     await chatContextReady;
+    await get().reloadSkills(true);
     if (controller.signal.aborted) return;
     const state0 = get();
     const conv0 = state0.activeConversation;
@@ -825,7 +830,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     options.onAccepted?.();
     const settings = get().settings;
     const skills = get().skills;
-    const skillsPrompt = formatSkillsForPrompt(skills, 6000);
+    const skillsPrompt = formatSkillsForPrompt(skills, 6000, text);
     const initialMemory = await loadMemoryBundle(
       bridge,
       convUpdated.workspacePath,
@@ -1536,17 +1541,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  reloadSkills: async () => {
-    const settings = get().settings;
-    const ws = get().activeConversation.workspacePath;
-    const roots = getSkillRootsForWorkspace(settings.skills.roots, ws);
-    const skills = await loadSkills(
-      bridge,
-      roots,
-      settings.skills.disabled,
-      settings.skills.enabledOverrides,
-    );
-    if (get().activeConversation.workspacePath === ws) set({ skills });
+  reloadSkills: (onlyIfChanged = false) => {
+    const settings = get().settings.skills;
+    const workspace = get().activeConversation.workspacePath;
+    if (skillScan?.workspace === workspace && skillScan.settings === settings) return skillScan.promise;
+    const roots = getSkillRootsForWorkspace(settings.roots, workspace);
+    const promise = (async () => {
+      const revision = await skillRootRevision(bridge, roots);
+      if (onlyIfChanged && revision === skillRevision) return;
+      const skills = await loadSkills(bridge, roots, settings.disabled, settings.enabledOverrides);
+      if (get().activeConversation.workspacePath === workspace && get().settings.skills === settings) {
+        skillRevision = revision;
+        set({ skills });
+      }
+    })().finally(() => {
+      if (skillScan?.promise === promise) skillScan = undefined;
+    });
+    skillScan = { workspace, settings, promise };
+    return promise;
   },
 
   toggleSkill: async (skill, enabled) => {
@@ -1554,20 +1566,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const disabled = { ...cur.skills.disabled };
     const enabledOverrides = { ...cur.skills.enabledOverrides };
 
-    if (skill.deprecated) {
-      if (enabled) {
-        enabledOverrides[skill.name] = true;
-        delete disabled[skill.name];
-      } else {
-        delete enabledOverrides[skill.name];
-      }
-    } else {
-      if (enabled) {
-        delete disabled[skill.name];
-      } else {
-        disabled[skill.name] = true;
+    for (const map of [disabled, enabledOverrides]) {
+      for (const key of Object.keys(map)) {
+        if (key.toLowerCase() === skill.name.toLowerCase()) delete map[key];
       }
     }
+    if (!enabled) disabled[skill.name] = true;
+    else if (skill.deprecated || skill.hostSpecific) enabledOverrides[skill.name] = true;
 
     const next: AppSettings = {
       ...cur,

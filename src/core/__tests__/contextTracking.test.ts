@@ -281,7 +281,7 @@ describe("image pruning, monotonic context tracking, conversation slimming & aut
     expect(migrated.model.maxContext).toBe(262144);
     expect(migrated.memory.autoLearnEnabled).toBe(true);
 
-    // Verify persisted on disk with settingsVersion: 2
+    // Verify migration is persisted.
     const persisted = JSON.parse(files.get("c:/appdata/gleipnir/settings.json")!);
     expect(persisted.settingsVersion).toBe(CURRENT_SETTINGS_VERSION);
     expect(persisted.model.autoStart).toBe(false);

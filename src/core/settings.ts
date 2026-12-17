@@ -10,7 +10,7 @@ export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
 
-export const CURRENT_SETTINGS_VERSION = 2;
+export const CURRENT_SETTINGS_VERSION = 3;
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
@@ -382,9 +382,27 @@ export function syncActiveModelSettings(settings: AppSettings): AppSettings {
   };
 }
 
-export function getDefaultSettings(appDataDir: string): AppSettings {
-  const sep = appDataDir.includes("\\") ? "\\" : "/";
-  const appSkillsDir = `${appDataDir.replace(/[\\/]+$/, "")}${sep}skills`;
+function importedSkillRoots(home: string): string[] {
+  if (!home) return [];
+  return [
+    joinPath(home, ".claude", "skills"),
+    joinPath(home, ".codex", "skills"),
+    joinPath(home, ".gemini", "antigravity", "skills"),
+  ];
+}
+
+function mergeSkillRoots(existing: string[], additions: string[]): string[] {
+  const key = (root: string) => root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const seen = new Set(existing.map(key));
+  // Existing roots come last and keep priority over newly discovered copies.
+  return [...additions.filter((root) => !seen.has(key(root))), ...existing];
+}
+
+function homeFromAppData(appDataDir: string): string {
+  return appDataDir.match(/^(.*)[\\/]AppData[\\/]Roaming[\\/][^\\/]+[\\/]?$/i)?.[1] ?? "";
+}
+
+export function getDefaultSettings(appDataDir: string, home = homeFromAppData(appDataDir)): AppSettings {
   const defaultModel: AppSettings["model"] = {
     provider: "strata",
     baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
@@ -434,9 +452,9 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
     },
     skills: {
       roots: [
-        "C:\\Users\\Example\\.agents\\skills",
-        "C:\\Users\\Example\\.gemini\\config\\plugins",
-        appSkillsDir,
+        ...importedSkillRoots(home),
+        ...(home ? [joinPath(home, ".agents", "skills"), joinPath(home, ".gemini", "config", "plugins")] : []),
+        joinPath(appDataDir, "skills"),
       ],
       disabled: {},
       enabledOverrides: {},
@@ -473,7 +491,8 @@ function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): Thinki
 
 export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   const appDataDir = await bridge.getAppDataDir();
-  const defaults = getDefaultSettings(appDataDir);
+  const userHome = (await bridge.getHomeDir?.().catch(() => undefined)) || homeFromAppData(appDataDir);
+  const defaults = getDefaultSettings(appDataDir, userHome);
   const filePath = joinPath(appDataDir, "settings.json");
   try {
     const stat = await bridge.fsStat(filePath);
@@ -538,6 +557,11 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         ? parsed.activeModelId
         : rawModels[0].id;
 
+    const configuredRoots = parsed.skills?.roots ?? defaults.skills.roots;
+    const roots = prevVersion < 3
+      ? mergeSkillRoots(configuredRoots, importedSkillRoots(userHome))
+      : configuredRoots;
+
     const migrated = syncActiveModelSettings({
       ...defaults,
       ...parsed,
@@ -556,7 +580,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       skills: {
         ...defaults.skills,
         ...(parsed.skills ?? {}),
-        roots: parsed.skills?.roots?.length ? parsed.skills.roots : defaults.skills.roots,
+        roots,
         disabled: parsed.skills?.disabled ?? {},
         enabledOverrides: parsed.skills?.enabledOverrides ?? {},
       },
@@ -579,5 +603,5 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
 export async function saveSettings(bridge: HostBridge, settings: AppSettings): Promise<void> {
   const appDataDir = await bridge.getAppDataDir();
   const filePath = joinPath(appDataDir, "settings.json");
-  await bridge.fsWriteText(filePath, JSON.stringify(settings, null, 2), true, false);
+  await bridge.fsWriteText(filePath, JSON.stringify(settings, null, 2), true, false, true);
 }
