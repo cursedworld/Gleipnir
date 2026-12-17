@@ -92,6 +92,17 @@
     "turbo": "Turbo",
     "turboDesc": "Run all commands and file writes without asking."
   },
+  "effort": {
+    "title": "Reasoning",
+    "off": "Off",
+    "offDesc": "No thinking tokens. Fastest replies.",
+    "low": "Low",
+    "lowDesc": "Brief thinking for routine tasks.",
+    "high": "High",
+    "highDesc": "Deep analysis and step-by-step checks.",
+    "max": "Max",
+    "maxDesc": "Maximum reasoning depth for hard tasks."
+  },
   "tabs": {
     "files": "Files",
     "artifacts": "Artifacts",

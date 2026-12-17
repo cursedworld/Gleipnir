@@ -428,12 +428,21 @@ body,
   flex-shrink: 0;
 }
 
-.topbar-left,
-.topbar-right {
+.topbar-left {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .breadcrumb {
@@ -472,6 +481,8 @@ body,
   padding: 3px 10px;
   color: #c6c6d0;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1194,7 +1205,9 @@ body,
   color: #f6b26b;
 }
 
-.policy-trigger.policy-auto {
+.policy-trigger.policy-auto,
+.policy-trigger.effort-trigger-high,
+.policy-trigger.effort-trigger-xhigh {
   color: #93bdff;
 }
 
@@ -1514,6 +1527,8 @@ body,
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--ok);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gpu-pill {
@@ -1527,6 +1542,8 @@ body,
   font-family: var(--mono);
   font-size: 11px;
   color: #c6c6d4;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 

@@ -5,10 +5,11 @@ import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
 import { computeContextBreakdown } from "../core/contextBreakdown";
 import type { ChatAttachment, UiTimelineItem } from "../core/conversations";
-import { basenameOfPath, type ThinkingEffort } from "../core/settings";
+import { basenameOfPath } from "../core/settings";
 import type { QuestionItem, StepItem } from "../core/tools/types";
 import { useAppStore, type RightTab } from "../store/appStore";
 import { ContextPopover } from "./ContextPopover";
+import { EffortSelector } from "./EffortSelector";
 import { MarkdownView } from "./MarkdownView";
 import { PolicySelector } from "./PolicySelector";
 
@@ -814,18 +815,11 @@ export const ChatPanel: React.FC = () => {
                   onChange={(p) => void setExecutionPolicy(p)}
                 />
 
-                <select
-                  className={`effort-select effort-${thinkingEffort}`}
+                <EffortSelector
                   value={thinkingEffort}
                   disabled={isRunning}
-                  title={t("settings.thinkingEffort")}
-                  onChange={(e) => void setThinkingEffort(e.target.value as ThinkingEffort)}
-                >
-                  <option value="off">{t("chat.effortOff")}</option>
-                  <option value="low">{t("chat.effortLow")}</option>
-                  <option value="high">{t("chat.effortHigh")}</option>
-                  <option value="xhigh">{t("chat.effortMax")}</option>
-                </select>
+                  onChange={(eff) => void setThinkingEffort(eff)}
+                />
 
                 {isRunning ? (
                   <button className="send-circle stop" title={t("chat.stop")} onClick={stopAgent}>
