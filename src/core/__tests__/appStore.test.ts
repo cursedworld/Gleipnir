@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../store/appStore";
 import { createEmptyConversation, saveConversation } from "../conversations";
+import { McpHub } from "../mcp";
 import { ModelManager } from "../model";
 import type { ChatMessage } from "../llm";
 
@@ -53,6 +54,37 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("chat lifecycle with offline SSE fixtures", () => {
+  it("initializes once and opens the last valid interrupted session without auto-start", async () => {
+    const chat = { ...get().activeConversation, recovery: { pendingTool: "run_command" } };
+    await saveConversation(bridge, chat);
+    const invalid = { id: "broken", updatedAt: chat.updatedAt + 1, title: "broken", workspacePath: "C:/ws" };
+    files.set("C:/mock/conversations/broken.json", JSON.stringify(invalid));
+    files.set("C:/mock/conversations/index.json", JSON.stringify([invalid, { ...chat, interrupted: true }]));
+    files.set("C:/mock/settings.json", JSON.stringify({ settingsVersion: 2, model: { autoStart: true } }));
+    const poll = vi.spyOn(ModelManager.prototype, "startPolling").mockImplementation(() => {});
+    vi.spyOn(ModelManager.prototype, "subscribe").mockReturnValue(() => {});
+    vi.spyOn(McpHub.prototype, "startAll").mockResolvedValue();
+    vi.spyOn(McpHub.prototype, "subscribe").mockReturnValue(() => {});
+    vi.spyOn(bridge, "onShellOutput").mockResolvedValue(() => {});
+    vi.spyOn(bridge, "onShellExit").mockResolvedValue(() => {});
+    vi.spyOn(bridge, "shellList").mockResolvedValue([]);
+    const startModel = vi.fn();
+    useAppStore.setState({ startModel, activeConversation: createEmptyConversation("C:/other") });
+    vi.useFakeTimers();
+    try {
+      await Promise.all([get().init(), get().init()]);
+      expect(poll).toHaveBeenCalledOnce();
+      expect(get().settings.model.autoStart).toBe(true);
+      expect(get().activeConversation.id).toBe(chat.id);
+      expect(get().activeConversation.recovery).toEqual(chat.recovery);
+      expect(ModelManager.prototype.checkNow).not.toHaveBeenCalled();
+      expect(startModel).not.toHaveBeenCalled();
+      expect(bridge.fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects a truncated XML write and missing Content, but allows an explicit empty string", async () => {
     files.set("C:/ws/test.txt", "keep");
     const partial = "<tool_call><function=write_file><parameter=Path>test.txt</parameter>" +

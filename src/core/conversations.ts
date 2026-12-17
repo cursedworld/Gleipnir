@@ -154,6 +154,14 @@ function summaryFromConv(conv: ConversationData): ConversationSummary {
   };
 }
 
+function parseConversation(content: string, id: string): ConversationData | null {
+  const chat = JSON.parse(content) as ConversationData | null;
+  if (!chat || chat.id !== id || typeof chat.workspacePath !== "string" ||
+      typeof chat.title !== "string" || !Array.isArray(chat.messages) || !Array.isArray(chat.uiItems) ||
+      !Array.isArray(chat.steps) || !Array.isArray(chat.artifacts)) return null;
+  return chat;
+}
+
 async function readIndexFile(bridge: HostBridge, dir: string): Promise<ConversationSummary[] | null> {
   const indexPath = joinPath(dir, INDEX_FILENAME);
   try {
@@ -161,7 +169,10 @@ async function readIndexFile(bridge: HostBridge, dir: string): Promise<Conversat
     if (!stat.exists || stat.is_dir) return null;
     const { content } = await bridge.fsReadText(indexPath);
     const parsed = JSON.parse(content);
-    if (!Array.isArray(parsed)) return null;
+    if (!Array.isArray(parsed) || !parsed.every((s) =>
+      s && typeof s.id === "string" && typeof s.title === "string" &&
+      typeof s.workspacePath === "string" && typeof s.updatedAt === "number"
+    )) return null;
     return parsed as ConversationSummary[];
   } catch {
     return null;
@@ -211,7 +222,7 @@ export async function loadConversation(
   const file = joinPath(appData, "conversations", `${id}.json`);
   try {
     const { content } = await bridge.fsReadText(file);
-    return JSON.parse(content) as ConversationData;
+    return parseConversation(content, id);
   } catch {
     return null;
   }
@@ -243,8 +254,8 @@ export async function listConversations(bridge: HostBridge): Promise<Conversatio
     for (const ent of chatFiles) {
       try {
         const { content } = await bridge.fsReadText(ent.path);
-        const parsed = JSON.parse(content) as ConversationData;
-        out.push(summaryFromConv(parsed));
+        const parsed = parseConversation(content, ent.name.slice(0, -5));
+        if (parsed) out.push(summaryFromConv(parsed));
       } catch {
         // skip corrupted file
       }

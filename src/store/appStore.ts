@@ -467,13 +467,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await saveSettings(bridge, mergedSettings);
     }
 
-    let activeConv: ConversationData;
     const defaultMode = mergedSettings.requirePlanApproval ? "plan" : "auto";
-    if (conversations.length > 0) {
-      const loaded = await loadConversation(bridge, conversations[0].id);
-      activeConv = loaded ?? createEmptyConversation(mergedSettings.lastWorkspace, defaultMode);
-    } else {
-      activeConv = createEmptyConversation(mergedSettings.lastWorkspace, defaultMode);
+    let activeConv = createEmptyConversation(mergedSettings.lastWorkspace, defaultMode);
+    for (const summary of conversations) {
+      // The index may still reference a damaged or unavailable file.
+      const loaded = await loadConversation(bridge, summary.id);
+      if (loaded) {
+        activeConv = loaded;
+        break;
+      }
     }
 
     const roots = getSkillRootsForWorkspace(mergedSettings.skills.roots, activeConv.workspacePath);
