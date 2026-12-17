@@ -15,6 +15,7 @@ import {
   type LlmClient,
   type OpenAIToolCall,
 } from "./llm";
+import { ToolLoopGuard, toolKey } from "./loopGuard";
 import type { ExecutionPolicy, ThinkingEffort } from "./settings";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { parseToolArguments } from "./toolParse";
@@ -108,8 +109,10 @@ export function normalizeToolArgs(
     if (exactSet.has(key)) continue;
     const mapped =
       lowerMap.get(key.toLowerCase()) ?? flatMap.get(key.toLowerCase().replace(/_/g, ""));
-    if (mapped && !(mapped in out)) {
-      out[mapped] = val;
+    if (mapped) {
+      if (!(mapped in out)) out[mapped] = val;
+      // Do not send both aliases to strict schemas or count them as distinct calls.
+      delete out[key];
     }
   }
   return out;
@@ -213,6 +216,7 @@ export interface RunAgentResult {
   stepsUsed: number;
   stoppedForPlan: boolean;
   hitMaxSteps?: boolean;
+  hitLoop?: boolean;
 }
 
 export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
@@ -264,6 +268,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let beforeMutation = opts.beforeFirstMutation;
   let approvalSeq = 0;
   let subagentSeq = 0;
+  const loopGuard = new ToolLoopGuard();
+  let hitLoop = false;
   let stopAfterTool = false;
   let finalText = "";
   let stepsUsed = 0;
@@ -321,7 +327,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             onQuestion: async () => "Subagents cannot ask the user; make a reasonable assumption.",
             onEvent: (childEv) => emit({ type: "subagent-event", id: subId, event: childEv }),
           });
-          const truncated = truncateToolResult(childResult.finalText, SUBAGENT_RESULT_MAX_CHARS);
+          const truncated = childResult.hitLoop
+            ? "Subagent stopped after repeating the same actions. Try a different approach."
+            : truncateToolResult(childResult.finalText, SUBAGENT_RESULT_MAX_CHARS);
           emit({ type: "subagent-end", id: subId, role, output: truncated });
           return truncated;
         },
@@ -599,6 +607,22 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         }
 
         const tool = toolMap.get(tc.name);
+        const parsedArgs = parseToolArguments(tc.argumentsRaw);
+        const normalizedArgs = parsedArgs.ok
+          ? normalizeToolArgs(parsedArgs.value, tool?.parameters ?? {}) : {};
+        const key = toolKey(tc.name, parsedArgs.ok ? normalizedArgs : tc.argumentsRaw.trim());
+        if (!hitLoop && loopGuard.shouldStop(key)) {
+          hitLoop = true;
+          emit({ type: "loop-guard", action: "stop", name: tc.name });
+        }
+        if (hitLoop) {
+          messages.push({
+            role: "tool", tool_call_id: tc.id,
+            content: "Not executed. Repetition guard stopped this batch. Change strategy before continuing.",
+          });
+          continue;
+        }
+
         // Snapshot only on a potentially mutating call. A failed backup stops the turn.
         if (tool && !tool.readOnly && beforeMutation && res.finishReason !== "length") {
           await beforeMutation();
@@ -619,7 +643,6 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           output = `Error: Unknown or unavailable tool '${tc.name}' in mode '${opts.mode}'.`;
           isError = true;
         } else {
-          const parsedArgs = parseToolArguments(tc.argumentsRaw);
           if (res.finishReason === "length") {
             output = `Error: '${tc.name}' was truncated at the ${turnMaxTokens}-token output limit. Split the request and retry.`;
             isError = true;
@@ -630,7 +653,6 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             if (!tool.readOnly) await saveProgress(index, tc.name);
             try {
               if (opts.signal?.aborted) throw new Error("Cancelled before execution.");
-              const normalizedArgs = normalizeToolArgs(parsedArgs.value, tool.parameters);
               const rawResult = await tool.execute(normalizedArgs, toolCtx);
               const norm = normalizeToolOutput(rawResult);
               output = truncateToolResult(norm.text, toolResultCap);
@@ -642,6 +664,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           }
         }
 
+        // A new background task ID alone is not progress on an identical command.
+        const comparable = tc.name === "run_command" ? output.replace(/^TaskId: [^\n]+/, "TaskId") : output;
+        const warn = loopGuard.record(key, comparable, toolImages.map((image) => image.dataUrl));
         const savedPaths: string[] = [];
         if (toolImages.length > 0) {
           const safeCallId = tc.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "tool";
@@ -714,6 +739,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           isError,
         });
 
+        if (warn) {
+          const hint = "\n[Repeated actions with unchanged results. Try a different approach or explain the blocker. Repeating the cycle will stop this run.]";
+          if (typeof toolMsgContent === "string") toolMsgContent += hint;
+          else toolMsgContent.push({ type: "text", text: hint });
+          emit({ type: "loop-guard", action: "warn", name: tc.name });
+        }
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
@@ -746,7 +777,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
       // Only expose complete tool batches, including explicit cancellation results.
       await opts.onCheckpoint?.([...messages]);
-      if (stopAfterTool) {
+      if (stopAfterTool || hitLoop) {
         endedNaturally = true;
         break;
       }
@@ -760,6 +791,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       stepsUsed,
       stoppedForPlan: stopAfterTool,
       hitMaxSteps,
+      hitLoop,
       maxSteps,
     });
 
@@ -769,6 +801,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       stepsUsed,
       stoppedForPlan: stopAfterTool,
       hitMaxSteps,
+      hitLoop,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

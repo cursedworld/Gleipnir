@@ -1102,6 +1102,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }));
           }
           break;
+        case "loop-guard":
+          set(({ activeConversation: chat }) => ({
+            activeConversation: {
+              ...chat,
+              uiItems: [...chat.uiItems, {
+                kind: "notice", id: makeId("loop"),
+                text: i18n.t(ev.action === "stop" ? "chat.loopStopped" : "chat.loopWarning", { name: ev.name }),
+                action: ev.action === "stop" ? "continue" : undefined,
+              }],
+            },
+          }));
+          break;
         case "done":
           if (ev.hitMaxSteps) {
             set((s) => ({

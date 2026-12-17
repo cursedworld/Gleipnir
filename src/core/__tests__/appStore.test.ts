@@ -198,6 +198,16 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(bridge.fetch).toHaveBeenCalledOnce();
   });
 
+  it("saves a manual continuation notice on loop stop without reporting a crash", async () => {
+    vi.mocked(bridge.fetch).mockImplementation(async () => sse(call("list_dir", { Path: "." })));
+    await get().sendMessage("repeat");
+    expect(bridge.fetch).toHaveBeenCalledTimes(4);
+    await get().selectChat(get().activeConversation.id);
+    expect(get().activeConversation.uiItems.slice(-1)[0]).toMatchObject({ action: "continue" });
+    expect(get().activeConversation.recovery).toBeUndefined();
+    expect(get().isRunning).toBe(false);
+  });
+
   it("pairs cancelled tools without executing them", async () => {
     vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(
       call("list_dir", { Path: "." }) + call("write_file", { Path: "skip", Content: "bad" }),

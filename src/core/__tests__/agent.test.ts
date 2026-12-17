@@ -307,6 +307,77 @@ describe("plan mode tool filter", () => {
   });
 });
 
+describe("repetition guard", () => {
+  function fixture(turns: Array<Array<{ name: string; argumentsRaw: string }>>) {
+    const { bridge, files, shellCalls } = createMemoryBridge();
+    const { llm, seenCalls } = createScriptedLlm(turns.map((calls) => ({
+      toolCalls: calls.map((call) => ({ ...call, id: "reused" })),
+    })));
+    const events: string[] = [];
+    const run = () => runAgent({
+      bridge, llm, baseUrl: "http://test", model: "fake", conversationId: "loop",
+      workspacePath: "E:\\ws", artifactsDir: "E:\\artifacts", mode: "auto",
+      executionPolicy: "turbo", messages: [{ role: "user", content: "test" }],
+      onEvent: (e) => { if (e.type === "loop-guard") events.push(e.action); },
+    });
+    return { run, files, events, seenCalls, bridge, shellCalls };
+  }
+
+  const list = { name: "list_dir", argumentsRaw: '{"Path":"."}' };
+  const append = { name: "write_file", argumentsRaw: '{"Path":"out","Content":"x","Append":true}' };
+
+  it("warns the model then blocks the fourth append before execution and pairs skipped calls", async () => {
+    const reordered = { ...append, argumentsRaw: '{ "content": "x", "Append": true, "path": "out" }' };
+    const f = fixture([[append], [reordered], [append], [append, list]]);
+    const result = await f.run();
+    expect(f.events).toEqual(["warn", "stop"]);
+    expect(f.files.get("E:\\ws\\out")).toBe("xxx");
+    expect(f.seenCalls).toHaveLength(4);
+    expect(result.hitLoop).toBe(true);
+    expect(result.hitMaxSteps).toBe(false);
+    const replies = result.messages.filter((m) => m.role === "tool");
+    expect(replies[2].content).toContain("different approach");
+    expect(replies.slice(-2).every((m) => String(m.content).includes("Not executed"))).toBe(true);
+    expect(replies.map((m) => m.tool_call_id)).toEqual(
+      result.messages.flatMap((m) => m.tool_calls?.map((call) => call.id) ?? []),
+    );
+  });
+
+  it("breaks alternating cycles within a single batch, including error results", async () => {
+    const bad = { name: "read_file", argumentsRaw: '{"Path":' };
+    const f = fixture([[list, bad, list, bad, list, bad, list, append]]);
+    expect((await f.run()).hitLoop).toBe(true);
+    expect(f.events).toEqual(["warn", "stop"]);
+    expect(f.files.size).toBe(0);
+  });
+
+  it("stops a repeated command before invoking the shell bridge again", async () => {
+    const command = { name: "run_command", argumentsRaw: '{"CommandLine":"echo hello"}' };
+    const f = fixture(Array.from({ length: 6 }, () => [command]));
+    expect((await f.run()).hitLoop).toBe(true);
+    expect(f.shellCalls).toHaveLength(3);
+  });
+
+  it("allows a changed strategy after a warning", async () => {
+    const f = fixture([[list], [list], [list], [append]]);
+    const result = await f.run();
+    expect(result.hitLoop).toBe(false);
+    expect(result.finalText).toBe("done");
+    expect(f.events).toEqual(["warn"]);
+    expect(f.files.get("E:\\ws\\out")).toBe("x");
+  });
+
+  it("does not stop repeated reads with changing results", async () => {
+    const read = { name: "read_file", argumentsRaw: '{"Path":"log"}' };
+    const f = fixture(Array.from({ length: 10 }, () => [read]));
+    let counter = 0;
+    f.bridge.fsReadText = async () => ({ content: String(++counter), total_lines: 1 });
+    expect((await f.run()).hitLoop).toBe(false);
+    expect(counter).toBe(10);
+    expect(f.events).toEqual([]);
+  });
+});
+
 describe("agent loop approval deny", () => {
   it("returns user denied tool result without executing the shell command", async () => {
     const { bridge, shellCalls } = createMemoryBridge();
@@ -414,6 +485,7 @@ describe("agent loop approval deny", () => {
       { path: "E:\\ws\\a.py", content: "print(1)", command_line: "python a.py" },
       schema,
     );
+    expect(norm).not.toHaveProperty("path");
     expect(norm.Path).toBe("E:\\ws\\a.py");
     expect(norm.Content).toBe("print(1)");
     expect(norm.CommandLine).toBe("python a.py");

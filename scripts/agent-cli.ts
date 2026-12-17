@@ -217,6 +217,9 @@ async function main() {
           case "subagent-end":
             console.log(`\n[SUBAGENT END] ${ev.role}: ${ev.output.slice(0, 300)}`);
             break;
+          case "loop-guard":
+            console.warn(`[LOOP ${ev.action}] ${ev.name}`);
+            break;
           case "done":
             console.log(`\n[DONE] steps=${ev.stepsUsed} stoppedForPlan=${ev.stoppedForPlan}`);
             break;
@@ -227,6 +230,7 @@ async function main() {
       },
     });
 
+    if (result.hitLoop) process.exitCode = 1;
     if (!result.finalText && result.stepsUsed === 0) {
       process.exit(1);
     }

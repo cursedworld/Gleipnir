@@ -24,6 +24,7 @@ export type AgentEvent =
       reasoning?: string;
       metrics?: AssistantTurnMetrics;
     }
+  | { type: "loop-guard"; action: "warn" | "stop"; name: string }
   | { type: "tool-start"; callId: string; name: string; argumentsRaw: string }
   | {
       type: "tool-result";
@@ -63,6 +64,7 @@ export type AgentEvent =
       stepsUsed: number;
       stoppedForPlan: boolean;
       hitMaxSteps?: boolean;
+      hitLoop?: boolean;
       maxSteps?: number;
     }
   | { type: "error"; message: string };
