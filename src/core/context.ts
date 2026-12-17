@@ -5,8 +5,41 @@ import {
   type ChatMessage,
   type LlmClient,
 } from "./llm";
+import type { ThinkingEffort } from "./settings";
 
 export const OUTPUT_RESERVE_TOKENS = 4096;
+
+/**
+ * Scales per-turn max_tokens with the active context window and reasoning effort
+ * so long code tool calls (e.g. Blender scripts) + thinking are not truncated at 4096.
+ */
+export function computeMaxOutputTokens(
+  maxContext: number,
+  promptTokensEstimate: number,
+  reasoningEffort?: ThinkingEffort,
+): number {
+  const thinkingOn = reasoningEffort !== undefined && reasoningEffort !== "off";
+  const target =
+    maxContext >= 131_072
+      ? thinkingOn
+        ? 32_768
+        : 16_384
+      : maxContext >= 65_536
+        ? thinkingOn
+          ? 16_384
+          : 12_288
+        : thinkingOn
+          ? 12_288
+          : 8_192;
+  const remaining = Math.max(2048, maxContext - promptTokensEstimate - 512);
+  return Math.min(target, remaining);
+}
+
+export function computeToolResultMaxChars(maxContext: number): number {
+  if (maxContext >= 131_072) return 32_000;
+  if (maxContext >= 65_536) return 20_000;
+  return 12_000;
+}
 
 export function estimateMessageTokens(msg: ChatMessage): number {
   let chars = extractTextFromContent(msg.content).length + 16;
@@ -138,7 +171,8 @@ export async function compactMessagesIfNeeded(
     model: opts.model,
     messages: summaryPrompt,
     temperature: 0.2,
-    maxTokens: 1024,
+    reasoningEffort: "off",
+    maxTokens: 2048,
     signal: opts.signal,
   });
 

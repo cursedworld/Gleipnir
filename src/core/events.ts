@@ -48,5 +48,12 @@ export type AgentEvent =
   | { type: "subagent-start"; id: string; role: string; typeName: string; prompt: string }
   | { type: "subagent-event"; id: string; event: AgentEvent }
   | { type: "subagent-end"; id: string; role: string; output: string }
-  | { type: "done"; finalText: string; stepsUsed: number; stoppedForPlan: boolean }
+  | {
+      type: "done";
+      finalText: string;
+      stepsUsed: number;
+      stoppedForPlan: boolean;
+      hitMaxSteps?: boolean;
+      maxSteps?: number;
+    }
   | { type: "error"; message: string };

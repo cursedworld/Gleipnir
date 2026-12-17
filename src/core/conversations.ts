@@ -52,7 +52,7 @@ export type UiTimelineItem =
       done: boolean;
       nestedTools: Array<{ name: string; argumentsRaw: string; output?: string; isError?: boolean }>;
     }
-  | { id: string; kind: "notice"; text: string; isError?: boolean };
+  | { id: string; kind: "notice"; text: string; isError?: boolean; action?: "continue" };
 
 export interface ConversationData {
   id: string;

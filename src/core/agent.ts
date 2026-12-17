@@ -1,5 +1,10 @@
 import type { HostBridge } from "./bridge";
-import { compactMessagesIfNeeded, estimateTotalTokens, OUTPUT_RESERVE_TOKENS } from "./context";
+import {
+  compactMessagesIfNeeded,
+  computeMaxOutputTokens,
+  computeToolResultMaxChars,
+  estimateTotalTokens,
+} from "./context";
 import type { AgentEvent } from "./events";
 import { estimateTokens, type ChatMessage, type LlmClient, type OpenAIToolCall } from "./llm";
 import type { ExecutionPolicy, ThinkingEffort } from "./settings";
@@ -188,6 +193,7 @@ export interface RunAgentResult {
   finalText: string;
   stepsUsed: number;
   stoppedForPlan: boolean;
+  hitMaxSteps?: boolean;
 }
 
 export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
@@ -310,7 +316,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
               },
             ],
             temperature: opts.temperature ?? 0.4,
-            maxTokens: OUTPUT_RESERVE_TOKENS,
+            reasoningEffort: "off",
+            maxTokens: 4096,
             signal: opts.signal,
           });
           return truncateToolResult(aggRes.content, SUBAGENT_RESULT_MAX_CHARS);
@@ -374,6 +381,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
 
   try {
+    let endedNaturally = false;
+    const toolResultCap = computeToolResultMaxChars(maxContext);
+
     for (let step = 0; step < maxSteps; step++) {
       if (opts.signal?.aborted) {
         break;
@@ -414,6 +424,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       const baseContextTokens = estimateTotalTokens(messages) + toolSchemaTokens;
+      const turnMaxTokens = computeMaxOutputTokens(
+        maxContext,
+        baseContextTokens,
+        opts.reasoningEffort,
+      );
 
       const res = await opts.llm.chatCompletion({
         baseUrl: opts.baseUrl,
@@ -427,7 +442,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         minP: opts.minP,
         reasoningEffort: opts.reasoningEffort,
         reasoningBudgetTokens: opts.reasoningBudgetTokens,
-        maxTokens: OUTPUT_RESERVE_TOKENS,
+        maxTokens: turnMaxTokens,
         signal: opts.signal,
         onTextDelta: (delta) => emit({ type: "text-delta", delta }),
         onReasoningDelta: (delta) => emit({ type: "reasoning-delta", delta }),
@@ -483,6 +498,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       finalText = res.content;
 
       if (res.toolCalls.length === 0) {
+        endedNaturally = true;
         break;
       }
 
@@ -507,13 +523,16 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         } else {
           const parsedArgs = parseToolArguments(tc.argumentsRaw);
           if (!parsedArgs.ok) {
-            output = `Error parsing arguments for '${tc.name}': ${parsedArgs.error}. Please retry with valid JSON.`;
+            output =
+              res.finishReason === "length"
+                ? `Error parsing arguments for '${tc.name}': tool call JSON was truncated at the ${turnMaxTokens}-token output limit. Split the code into smaller parts or shorten reasoning and retry.`
+                : `Error parsing arguments for '${tc.name}': ${parsedArgs.error}. Please retry with valid JSON.`;
             isError = true;
           } else {
             try {
               const normalizedArgs = normalizeToolArgs(parsedArgs.value, tool.parameters);
               const rawResult = await tool.execute(normalizedArgs, toolCtx);
-              output = truncateToolResult(rawResult);
+              output = truncateToolResult(rawResult, toolResultCap);
             } catch (err) {
               output = `Error executing '${tc.name}': ${err instanceof Error ? err.message : String(err)}`;
               isError = true;
@@ -542,15 +561,20 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       if (stopAfterTool) {
+        endedNaturally = true;
         break;
       }
     }
+
+    const hitMaxSteps = !endedNaturally && !opts.signal?.aborted && stepsUsed >= maxSteps;
 
     emit({
       type: "done",
       finalText,
       stepsUsed,
       stoppedForPlan: stopAfterTool,
+      hitMaxSteps,
+      maxSteps,
     });
 
     return {
@@ -558,6 +582,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       finalText,
       stepsUsed,
       stoppedForPlan: stopAfterTool,
+      hitMaxSteps,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

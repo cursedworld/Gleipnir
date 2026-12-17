@@ -292,7 +292,7 @@ export class LlmClient {
       messages: opts.messages,
       stream: true,
       temperature: opts.temperature ?? 0.6,
-      max_tokens: opts.maxTokens ?? 4096,
+      max_tokens: opts.maxTokens ?? 16384,
     };
     if (typeof opts.topP === "number") body.top_p = opts.topP;
     if (typeof opts.topK === "number") body.top_k = opts.topK;

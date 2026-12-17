@@ -343,13 +343,13 @@ export const SettingsModal: React.FC = () => {
                   <input
                     type="number"
                     min="5"
-                    max="200"
+                    max="500"
                     className="text-input"
                     value={draft.model.maxSteps}
                     onChange={(e) =>
                       setDraft({
                         ...draft,
-                        model: { ...draft.model, maxSteps: Number(e.target.value) || 60 },
+                        model: { ...draft.model, maxSteps: Number(e.target.value) || 120 },
                       })
                     }
                   />

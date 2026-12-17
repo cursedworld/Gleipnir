@@ -906,6 +906,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }));
           }
           break;
+        case "done":
+          if (ev.hitMaxSteps) {
+            set((s) => ({
+              activeConversation: {
+                ...s.activeConversation,
+                uiItems: [
+                  ...s.activeConversation.uiItems,
+                  {
+                    id: makeId("lim"),
+                    kind: "notice",
+                    text: i18n.t("chat.maxStepsReached", {
+                      max: ev.maxSteps ?? settings.model.maxSteps,
+                    }),
+                    action: "continue",
+                  },
+                ],
+              },
+            }));
+          }
+          break;
         case "error":
           set((s) => ({
             activeConversation: {

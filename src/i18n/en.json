@@ -62,7 +62,11 @@
     "autoCompactOff": "Auto-compact off",
     "restartForContext": "Restart ({{ctx}})",
     "visionFallbackNotice": "Model has no vision encoder. Image saved to disk and path passed to the agent.",
-    "modelNotReady": "Model is stopped. Open the Model tab to start it."
+    "modelNotReady": "Model is stopped. Open the Model tab to start it.",
+    "maxStepsReached": "Reached agent step limit ({{max}}). Click Continue or increase Max agent steps in Settings.",
+    "continue": "Continue",
+    "continuePrompt": "Continue from where you left off.",
+    "scrollToBottom": "Bottom"
   },
   "context": {
     "title": "Context",

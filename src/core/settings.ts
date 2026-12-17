@@ -360,7 +360,7 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
     topP: 0.95,
     topK: 20,
     minP: 0.0,
-    maxSteps: 60,
+    maxSteps: 120,
     thinkingEffort: "off",
     reasoningBudgetTokens: 0,
     draftConf: 0.35,
