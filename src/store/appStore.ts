@@ -16,6 +16,15 @@ import {
   type UiTimelineItem,
 } from "../core/conversations";
 import { LlmClient, type ChatContentPart, type ChatMessage } from "../core/llm";
+import {
+  distillLessonsFromConversation,
+  loadMemoryBundle,
+  saveMemoryText,
+  serializeLessonsMarkdown,
+  upsertLessonEntries,
+  type DistilledLesson,
+  type MemoryBundle,
+} from "../core/memory";
 import { createCallMcpTool, createMcpDirectTools, McpHub, type McpServerStatus } from "../core/mcp";
 import {
   importAntigravityPluginMcps,
@@ -48,12 +57,13 @@ import {
   loadSkills,
   type SkillEntry,
 } from "../core/skills";
+import { createMemoryTools } from "../core/tools/memoryTools";
 import { createWebTools } from "../core/tools/webTools";
 import type { ApprovalDecision, ApprovalRequest, QuestionItem } from "../core/tools/types";
 import i18n from "../i18n";
 
 export type RightTab = "files" | "artifacts" | "model" | "tasks";
-export type SettingsSection = "model" | "skills" | "mcp" | "general";
+export type SettingsSection = "model" | "memory" | "skills" | "mcp" | "general";
 
 export interface PendingApproval {
   request: ApprovalRequest;
@@ -153,6 +163,7 @@ interface AppStoreState {
   bridge: HostBridge;
   settings: AppSettings;
   skills: SkillEntry[];
+  memoryBundle: MemoryBundle | null;
   mcpConfig: McpConfigFile;
   mcpStatuses: McpServerStatus[];
   mcpTools: Array<{
@@ -226,6 +237,14 @@ interface AppStoreState {
 
   reloadSkills: () => Promise<void>;
   toggleSkill: (skill: SkillEntry, enabled: boolean) => Promise<void>;
+  reloadMemory: () => Promise<void>;
+  saveProjectMemory: (content: string) => Promise<void>;
+  saveGlobalMemory: (content: string) => Promise<void>;
+  saveChatPinnedMemory: (content: string) => Promise<void>;
+  addManualLesson: (scope: "project" | "global", topic: string, text: string) => Promise<void>;
+  deleteLesson: (scope: "project" | "global", rawLine: string) => Promise<void>;
+  setAutoLearnEnabled: (enabled: boolean) => Promise<void>;
+  extractLessonsFromActiveChat: () => Promise<DistilledLesson[]>;
   updateSettings: (next: AppSettings) => Promise<void>;
   setLanguage: (lang: UiLanguage) => Promise<void>;
   saveMcpConfigObj: (cfg: McpConfigFile) => Promise<void>;
@@ -247,6 +266,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   bridge,
   settings: initialSettings,
   skills: [],
+  memoryBundle: null,
   mcpConfig: { mcpServers: {} },
   mcpStatuses: [],
   mcpTools: [],
@@ -349,11 +369,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       mergedSettings.skills.enabledOverrides,
     );
 
+    const memoryBundle = await loadMemoryBundle(
+      bridge,
+      activeConv.workspacePath,
+      activeConv.pinnedMemory ?? "",
+    );
+
     set({
       initialized: true,
       settings: mergedSettings,
       mcpConfig,
       skills,
+      memoryBundle,
       conversations,
       activeConversation: activeConv,
       lastContextTokens: activeConv.lastContextTokens ?? estimateTotalTokens(activeConv.messages),
@@ -421,6 +448,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       lastContextTokens: 0,
     });
     await get().reloadSkills();
+    await get().reloadMemory();
   },
 
   removeProject: async (projectId) => {
@@ -446,6 +474,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         activeConversation: { ...active, workspacePath: clean },
       });
       await get().reloadSkills();
+      await get().reloadMemory();
     }
   },
 
@@ -465,6 +494,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       pendingQuestion: null,
     });
     await get().reloadSkills();
+    await get().reloadMemory();
   },
 
   selectChat: async (id) => {
@@ -479,6 +509,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       pendingQuestion: null,
     });
     void get().reloadSkills();
+    void get().reloadMemory();
   },
 
   renameChat: async (id, title) => {
@@ -673,7 +704,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const settings = get().settings;
     const skills = get().skills;
     const skillsPrompt = formatSkillsForPrompt(skills, 6000);
-    const extraTools = [createSkillSearchTool(() => get().skills)];
+    const initialMemory = await loadMemoryBundle(
+      bridge,
+      convUpdated.workspacePath,
+      convUpdated.pinnedMemory ?? "",
+    );
+    set({ memoryBundle: initialMemory });
+
+    const extraTools = [
+      createSkillSearchTool(() => get().skills),
+      ...createMemoryTools({
+        getChatPinned: () => get().activeConversation.pinnedMemory ?? "",
+        setChatPinned: (pinnedText) => {
+          set((s) => ({
+            activeConversation: { ...s.activeConversation, pinnedMemory: pinnedText },
+          }));
+        },
+        autoLearnEnabled: settings.memory.autoLearnEnabled,
+        onMemoryChanged: async () => {
+          await get().reloadMemory();
+        },
+      }),
+    ];
     if (settings.webSearchEnabled) {
       extraTools.push(...createWebTools());
     }
@@ -904,6 +956,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }));
           break;
         }
+        case "memory-updated":
+          void get().reloadMemory();
+          break;
         case "usage":
           set({
             lastTps: ev.metrics.decodeTps,
@@ -977,6 +1032,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         messages: nextMessages,
         skillsSection: skillsPrompt.text,
         mcpSection: mcpSection || undefined,
+        memorySection: initialMemory.promptSection || undefined,
+        autoLearnEnabled: settings.memory.autoLearnEnabled,
+        getMemorySection: async () => {
+          const fresh = await loadMemoryBundle(
+            bridge,
+            get().activeConversation.workspacePath,
+            get().activeConversation.pinnedMemory ?? "",
+          );
+          set({ memoryBundle: fresh });
+          return fresh.promptSection;
+        },
         extraTools,
         maxSteps: settings.model.maxSteps,
         maxContext: settings.model.maxContext,
@@ -1369,6 +1435,101 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     await get().updateSettings(next);
     await get().reloadSkills();
+  },
+
+  reloadMemory: async () => {
+    const conv = get().activeConversation;
+    const bundle = await loadMemoryBundle(bridge, conv.workspacePath, conv.pinnedMemory ?? "");
+    set({ memoryBundle: bundle });
+  },
+
+  saveProjectMemory: async (content) => {
+    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    if (!bundle.projectPath) return;
+    await saveMemoryText(bridge, bundle.projectPath, content);
+    await get().reloadMemory();
+  },
+
+  saveGlobalMemory: async (content) => {
+    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    await saveMemoryText(bridge, bundle.globalPath, content);
+    await get().reloadMemory();
+  },
+
+  saveChatPinnedMemory: async (content) => {
+    const active = get().activeConversation;
+    const updated: ConversationData = {
+      ...active,
+      pinnedMemory: content,
+      updatedAt: Date.now(),
+    };
+    set({ activeConversation: updated });
+    if (updated.uiItems.length > 0 || updated.messages.length > 0 || content.trim().length > 0) {
+      await saveConversation(bridge, updated);
+    }
+    await get().reloadMemory();
+  },
+
+  addManualLesson: async (scope, topic, text) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    const existing = scope === "project" ? bundle.projectLessons : bundle.globalLessons;
+    const targetPath = scope === "project" ? bundle.projectLessonsPath : bundle.globalLessonsPath;
+    if (!targetPath) return;
+    const res = upsertLessonEntries(existing, clean, scope, topic);
+    const heading = scope === "project" ? "Project Learned Lessons" : "Global Learned Lessons";
+    await saveMemoryText(bridge, targetPath, serializeLessonsMarkdown(res.entries, heading));
+    await get().reloadMemory();
+  },
+
+  deleteLesson: async (scope, rawLine) => {
+    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    const existing = scope === "project" ? bundle.projectLessons : bundle.globalLessons;
+    const targetPath = scope === "project" ? bundle.projectLessonsPath : bundle.globalLessonsPath;
+    if (!targetPath) return;
+    const kept = existing.filter((l) => l.rawLine !== rawLine);
+    const heading = scope === "project" ? "Project Learned Lessons" : "Global Learned Lessons";
+    await saveMemoryText(bridge, targetPath, serializeLessonsMarkdown(kept, heading));
+    await get().reloadMemory();
+  },
+
+  setAutoLearnEnabled: async (enabled) => {
+    const cur = get().settings;
+    if (cur.memory.autoLearnEnabled === enabled) return;
+    const next: AppSettings = {
+      ...cur,
+      memory: { ...cur.memory, autoLearnEnabled: enabled },
+    };
+    await get().updateSettings(next);
+  },
+
+  extractLessonsFromActiveChat: async () => {
+    const status =
+      get().modelStatus.state === "ready" && get().modelStatus.modelId
+        ? get().modelStatus
+        : await modelManager.checkNow();
+    if (status.state !== "ready" || !status.modelId) {
+      throw new Error(i18n.t("chat.modelNotReady"));
+    }
+    const conv = get().activeConversation;
+    const bundle =
+      get().memoryBundle ??
+      (await loadMemoryBundle(bridge, conv.workspacePath, conv.pinnedMemory ?? ""));
+    const existing = [...bundle.projectLessons, ...bundle.globalLessons];
+
+    modelManager.setBusy(true);
+    try {
+      return await distillLessonsFromConversation({
+        llm,
+        baseUrl: get().settings.model.baseUrl,
+        model: status.modelId,
+        messages: conv.messages,
+        existingLessons: existing,
+      });
+    } finally {
+      modelManager.setBusy(false);
+    }
   },
 
   updateSettings: async (next) => {

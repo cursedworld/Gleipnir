@@ -120,6 +120,10 @@ export const Sidebar: React.FC = () => {
         )}
 
         <nav className="sidebar-nav">
+          <button className="nav-item" onClick={() => openSettings("memory")}>
+            <span className="nav-icon">✦</span>
+            <span>{t("app.memoryNav")}</span>
+          </button>
           <button className="nav-item" onClick={() => openSettings("skills")}>
             <span className="nav-icon">⊞</span>
             <span>{t("app.pluginsSkills")}</span>

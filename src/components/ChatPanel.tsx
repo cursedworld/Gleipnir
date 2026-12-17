@@ -402,6 +402,7 @@ const ContextControl: React.FC = () => {
   const mode = useAppStore((s) => s.activeConversation.mode);
   const lastCompactedAt = useAppStore((s) => s.activeConversation.lastCompactedAt);
   const skills = useAppStore((s) => s.skills);
+  const memoryBundle = useAppStore((s) => s.memoryBundle);
   const mcpTools = useAppStore((s) => s.mcpTools);
   const mcpPromptSection = useAppStore((s) => s.mcpPromptSection);
   const webSearchEnabled = useAppStore((s) => s.settings.webSearchEnabled);
@@ -418,6 +419,7 @@ const ContextControl: React.FC = () => {
   const setAutoCompact = useAppStore((s) => s.setAutoCompact);
   const compactActiveChat = useAppStore((s) => s.compactActiveChat);
   const restartModel = useAppStore((s) => s.restartModel);
+  const openSettings = useAppStore((s) => s.openSettings);
 
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
 
@@ -435,6 +437,13 @@ const ContextControl: React.FC = () => {
         autoCompactEnabled,
         autoCompactPercent,
         liveTotalContextTokens: lastContextTokens > 0 ? lastContextTokens : undefined,
+        memoryTokens: memoryBundle?.totalTokens ?? 0,
+        memoryFiles: (memoryBundle?.files ?? []).map((f) => ({
+          id: f.id,
+          label: f.label,
+          path: f.path,
+          tokens: f.tokens,
+        })),
       }),
     [
       messages,
@@ -448,6 +457,7 @@ const ContextControl: React.FC = () => {
       autoCompactEnabled,
       autoCompactPercent,
       lastContextTokens,
+      memoryBundle,
     ],
   );
 
@@ -501,6 +511,10 @@ const ContextControl: React.FC = () => {
             void compactActiveChat();
           }}
           onRestartModel={() => void restartModel()}
+          onOpenMemory={() => {
+            setContextPopoverOpen(false);
+            openSettings("memory");
+          }}
           onClose={() => setContextPopoverOpen(false)}
         />
       )}

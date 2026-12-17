@@ -49,6 +49,7 @@ export interface ContextPopoverProps {
   onChangeAutoCompact: (enabled: boolean, percent?: number) => void;
   onCompactNow: () => void;
   onRestartModel: () => void;
+  onOpenMemory?: () => void;
   onClose: () => void;
 }
 
@@ -64,11 +65,13 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
   onChangeAutoCompact,
   onCompactNow,
   onRestartModel,
+  onOpenMemory,
   onClose,
 }) => {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
   const [openMcp, setOpenMcp] = useState(false);
+  const [openMemory, setOpenMemory] = useState(false);
   const [openSkills, setOpenSkills] = useState(false);
 
   useEffect(() => {
@@ -149,6 +152,9 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
         {breakdown.skillsTokens > 0 && (
           <div className="ctx-seg seg-skills" style={{ width: segPct(breakdown.skillsTokens) }} />
         )}
+        {breakdown.memoryTokens > 0 && (
+          <div className="ctx-seg seg-memory" style={{ width: segPct(breakdown.memoryTokens) }} />
+        )}
         {breakdown.mcpInstructionsTokens > 0 && (
           <div className="ctx-seg seg-mcp-inst" style={{ width: segPct(breakdown.mcpInstructionsTokens) }} />
         )}
@@ -221,6 +227,23 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
           <span className="ctx-row-pct mono">{fmtPct(breakdown.skillsTokens, maxContext)}</span>
         </div>
 
+        <div className="ctx-row">
+          <span className="ctx-dot seg-memory" />
+          {onOpenMemory ? (
+            <button
+              type="button"
+              className="ctx-row-label ctx-row-link"
+              onClick={onOpenMemory}
+            >
+              {t("context.memoryFiles")}
+            </button>
+          ) : (
+            <span className="ctx-row-label">{t("context.memoryFiles")}</span>
+          )}
+          <span className="ctx-row-tok mono">{fmtTok(breakdown.memoryTokens)}</span>
+          <span className="ctx-row-pct mono">{fmtPct(breakdown.memoryTokens, maxContext)}</span>
+        </div>
+
         {breakdown.mcpInstructionsTokens > 0 && (
           <div className="ctx-row">
             <span className="ctx-dot seg-mcp-inst" />
@@ -274,6 +297,50 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
                 <div key={`${it.server}:${it.name}`} className="ctx-disc-item">
                   <span className="truncate">{it.server} / {it.name}</span>
                   <span className="mono muted">{fmtTok(it.tokens)}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="ctx-disc-btn"
+          onClick={() => setOpenMemory((v) => !v)}
+        >
+          <span>{openMemory ? "▾" : "▸"} {t("context.memoryFiles")}</span>
+          <span className="mono muted">{breakdown.memoryFiles.length}</span>
+        </button>
+        {openMemory && (
+          <div className="ctx-disc-list">
+            {breakdown.memoryFiles.length === 0 ? (
+              <div className="ctx-disc-empty">
+                {onOpenMemory ? (
+                  <button type="button" className="ctx-row-link" onClick={onOpenMemory}>
+                    {t("memory.addMemoryHint")}
+                  </button>
+                ) : (
+                  t("context.none")
+                )}
+              </div>
+            ) : (
+              breakdown.memoryFiles.map((mf) => (
+                <div key={mf.id} className="ctx-disc-item">
+                  {onOpenMemory ? (
+                    <button
+                      type="button"
+                      className="ctx-row-link truncate"
+                      title={mf.path}
+                      onClick={onOpenMemory}
+                    >
+                      {mf.label}
+                    </button>
+                  ) : (
+                    <span className="truncate" title={mf.path}>
+                      {mf.label}
+                    </span>
+                  )}
+                  <span className="mono muted">{fmtTok(mf.tokens)}</span>
                 </div>
               ))
             )}

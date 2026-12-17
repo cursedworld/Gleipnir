@@ -15,6 +15,7 @@ import {
 } from "../core/settings";
 import { useAppStore, type SettingsSection } from "../store/appStore";
 import { McpSettingsPane } from "./McpSettingsPane";
+import { MemorySettingsPane } from "./MemorySettingsPane";
 
 const COMPACT_PRESETS = [60, 70, 80, 90];
 
@@ -102,6 +103,12 @@ export const SettingsModal: React.FC = () => {
             onClick={() => setSection("model")}
           >
             {t("settings.sectionModel")}
+          </button>
+          <button
+            className={`tab-btn ${section === "memory" ? "active" : ""}`}
+            onClick={() => setSection("memory")}
+          >
+            {t("settings.sectionMemory")}
           </button>
           <button
             className={`tab-btn ${section === "skills" ? "active" : ""}`}
@@ -730,6 +737,8 @@ export const SettingsModal: React.FC = () => {
               </div>
             </div>
           )}
+
+          {section === "memory" && <MemorySettingsPane />}
 
           {section === "mcp" && <McpSettingsPane />}
 
