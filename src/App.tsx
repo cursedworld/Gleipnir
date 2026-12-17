@@ -7,6 +7,7 @@ import { ModelTab } from "./components/ModelTab";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { TasksTab } from "./components/TasksTab";
+import { TitleBar } from "./components/TitleBar";
 import { useAppStore, type RightTab } from "./store/appStore";
 import "./App.css";
 
@@ -135,6 +136,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <TitleBar />
       <div className="workspace-layout" style={{ gridTemplateColumns }}>
         {leftSidebarOpen && (
           <div className="panel-slot panel-slot-left">

@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
-import gleipnirIcon from "../assets/gleipnir-icon.png";
 import type { ConversationSummary } from "../core/conversations";
 import { useAppStore } from "../store/appStore";
 
@@ -29,7 +28,6 @@ export const Sidebar: React.FC = () => {
   const conversations = useAppStore((s) => s.conversations);
   const activeConversation = useAppStore((s) => s.activeConversation);
   const isRunning = useAppStore((s) => s.isRunning);
-  const toggleLeftSidebar = useAppStore((s) => s.toggleLeftSidebar);
   const newChat = useAppStore((s) => s.newChat);
   const selectChat = useAppStore((s) => s.selectChat);
   const renameChat = useAppStore((s) => s.renameChat);
@@ -89,14 +87,18 @@ export const Sidebar: React.FC = () => {
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-top">
-        <div className="sidebar-brand">
-          <img src={gleipnirIcon} alt="Gleipnir" className="brand-logo" />
-          <span className="brand-name">{t("app.title")}</span>
-        </div>
-        <div className="sidebar-top-actions">
+      <div className="sidebar-primary">
+        <div className="sidebar-new-row">
           <button
-            className="icon-btn"
+            className="btn-new-chat"
+            disabled={isRunning}
+            onClick={() => void newChat()}
+          >
+            <span className="plus-sign">+</span>
+            <span>{t("app.newChat")}</span>
+          </button>
+          <button
+            className="icon-btn sidebar-search-toggle"
             title={t("app.searchChats")}
             onClick={() => {
               setSearchOpen((v) => !v);
@@ -105,25 +107,7 @@ export const Sidebar: React.FC = () => {
           >
             ⌕
           </button>
-          <button
-            className="icon-btn"
-            title={t("app.toggleSidebar")}
-            onClick={toggleLeftSidebar}
-          >
-            ◧
-          </button>
         </div>
-      </div>
-
-      <div className="sidebar-primary">
-        <button
-          className="btn-new-chat"
-          disabled={isRunning}
-          onClick={() => void newChat()}
-        >
-          <span className="plus-sign">+</span>
-          <span>{t("app.newChat")}</span>
-        </button>
 
         {searchOpen && (
           <input

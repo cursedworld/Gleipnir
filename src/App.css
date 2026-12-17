@@ -78,6 +78,94 @@ body,
   height: 100%;
 }
 
+/* Integrated frameless Antigravity-style titlebar */
+.titlebar {
+  height: 40px;
+  padding: 0 0 0 12px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 100%;
+  overflow: hidden;
+}
+
+.titlebar-brand {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.titlebar-toggle.active {
+  color: var(--text);
+}
+
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 100%;
+}
+
+.win-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  margin-left: 2px;
+}
+
+.win-btn {
+  width: 44px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: #a8a8b6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.win-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.win-btn-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.sidebar-new-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar-new-row .btn-new-chat {
+  flex: 1;
+}
+
+.sidebar-search-toggle {
+  flex-shrink: 0;
+}
+
 .workspace-layout {
   flex: 1;
   display: grid;
@@ -174,7 +262,7 @@ body,
 }
 
 .sidebar-primary {
-  padding: 4px 10px 10px;
+  padding: 10px 10px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;

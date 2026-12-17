@@ -7,7 +7,7 @@ import { computeContextBreakdown } from "../core/contextBreakdown";
 import type { ChatAttachment, UiTimelineItem } from "../core/conversations";
 import { basenameOfPath } from "../core/settings";
 import type { QuestionItem, StepItem } from "../core/tools/types";
-import { useAppStore, type RightTab } from "../store/appStore";
+import { useAppStore } from "../store/appStore";
 import { ContextPopover } from "./ContextPopover";
 import { EffortSelector } from "./EffortSelector";
 import { MarkdownView } from "./MarkdownView";
@@ -234,11 +234,6 @@ const QuestionCard: React.FC<{
 export const ChatPanel: React.FC = () => {
   const { t } = useTranslation();
   const bridge = useAppStore((s) => s.bridge);
-  const leftSidebarOpen = useAppStore((s) => s.leftSidebarOpen);
-  const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
-  const rightTab = useAppStore((s) => s.rightTab);
-  const toggleLeftSidebar = useAppStore((s) => s.toggleLeftSidebar);
-  const openRightTab = useAppStore((s) => s.openRightTab);
 
   const activeConversation = useAppStore((s) => s.activeConversation);
   const streamingText = useAppStore((s) => s.streamingText);
@@ -247,11 +242,7 @@ export const ChatPanel: React.FC = () => {
   const pendingQuestion = useAppStore((s) => s.pendingQuestion);
 
   const modelStatus = useAppStore((s) => s.modelStatus);
-  const models = useAppStore((s) => s.settings.models);
-  const activeModelId = useAppStore((s) => s.settings.activeModelId);
-  const strataMetrics = useAppStore((s) => s.strataMetrics);
   const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
-  const showGpuInHeader = useAppStore((s) => s.settings.ui.showGpuInHeader);
   const lastTps = useAppStore((s) => s.lastTps);
   const liveTps = useAppStore((s) => s.liveTps);
   const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
@@ -267,7 +258,6 @@ export const ChatPanel: React.FC = () => {
   const mcpPromptSection = useAppStore((s) => s.mcpPromptSection);
   const pendingRestartForContext = useAppStore((s) => s.pendingRestartForContext);
   const language = useAppStore((s) => s.settings.language);
-  const setLanguage = useAppStore((s) => s.setLanguage);
 
   const sendMessage = useAppStore((s) => s.sendMessage);
   const proceedPlan = useAppStore((s) => s.proceedPlan);
@@ -469,15 +459,6 @@ export const ChatPanel: React.FC = () => {
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - ctxPctExact / 100);
   const displayedTps = isRunning && liveTps > 0 ? liveTps : lastTps;
-  const projectName = basenameOfPath(activeConversation.workspacePath || "Gleipnir");
-  const activeModelProfile = models.find((m) => m.id === activeModelId) ?? models[0];
-
-  const panelButtons: Array<{ id: RightTab; icon: string; title: string }> = [
-    { id: "files", icon: "▤", title: t("tabs.files") },
-    { id: "artifacts", icon: "◈", title: t("tabs.artifacts") },
-    { id: "model", icon: "◉", title: t("tabs.model") },
-    { id: "tasks", icon: "⌘", title: t("tabs.tasks") },
-  ];
 
   return (
     <main
@@ -495,96 +476,6 @@ export const ChatPanel: React.FC = () => {
         }
       }}
     >
-      <header className="chat-topbar">
-        <div className="topbar-left">
-          {!leftSidebarOpen && (
-            <>
-              <img src={gleipnirIcon} alt="Gleipnir" className="brand-logo" />
-              <button
-                className="icon-btn"
-                title={t("app.toggleSidebar")}
-                onClick={toggleLeftSidebar}
-              >
-                ◧
-              </button>
-            </>
-          )}
-          <div className="breadcrumb">
-            <span className="breadcrumb-project">{projectName}</span>
-            <span className="breadcrumb-sep">/</span>
-            <span className="breadcrumb-title">{activeConversation.title}</span>
-          </div>
-        </div>
-
-        <div className="topbar-right">
-          {showSpeedInHeader && displayedTps > 0 && (
-            <span
-              className={`speed-pill ${isRunning && liveTps > 0 ? "live" : ""}`}
-              title={t("model.speed")}
-            >
-              ⚡ {displayedTps} tok/s
-              {isRunning && liveGeneratedTokens > 0 ? ` · ${liveGeneratedTokens} tok` : ""}
-            </span>
-          )}
-
-          {showGpuInHeader &&
-            modelStatus.state === "ready" &&
-            strataMetrics &&
-            strataMetrics.hardware.gpuMemUsedBytes !== null && (
-              <button
-                className="gpu-pill"
-                onClick={() => openRightTab("model")}
-                title={strataMetrics.hardware.gpuName ?? t("tabs.model")}
-              >
-                <span>
-                  VRAM {(strataMetrics.hardware.gpuMemUsedBytes / 1024 ** 3).toFixed(1)}
-                  {strataMetrics.hardware.gpuMemTotalBytes
-                    ? `/${Math.round(strataMetrics.hardware.gpuMemTotalBytes / 1024 ** 3)}G`
-                    : "G"}
-                </span>
-                {strataMetrics.hardware.gpuTemp !== null && (
-                  <span>· {Math.round(strataMetrics.hardware.gpuTemp)}°C</span>
-                )}
-              </button>
-            )}
-
-          <button
-            className="model-pill"
-            onClick={() => openRightTab("model")}
-            title={modelStatus.modelId ?? activeModelProfile?.name ?? t(`model.${modelStatus.state}`)}
-          >
-            <span className={`dot dot-${modelStatus.state}`} />
-            {models.length > 1 && activeModelProfile && (
-              <span className="model-pill-name truncate">{activeModelProfile.name}</span>
-            )}
-            <span>{t(`model.${modelStatus.state}`)}</span>
-          </button>
-
-          <button
-            className="lang-switch"
-            onClick={() => void setLanguage(language === "ru" ? "en" : "ru")}
-            title="RU / EN"
-          >
-            {language.toUpperCase()}
-          </button>
-
-          <div className="topbar-divider" />
-
-          {panelButtons.map((btn) => (
-            <button
-              key={btn.id}
-              className={`icon-btn topbar-panel-btn ${
-                rightPanelOpen && rightTab === btn.id ? "active" : ""
-              }`}
-              title={btn.title}
-              onClick={() => openRightTab(btn.id)}
-            >
-              {btn.icon}
-            </button>
-          ))}
-        </div>
-      </header>
-
       <StepsBar steps={activeConversation.steps} />
 
       <div className="chat-messages" ref={scrollRef}>
