@@ -28,8 +28,8 @@ export class TauriBridge implements HostBridge {
     });
   }
 
-  fsWriteText(path: string, content: string, overwrite = false, append = false): Promise<void> {
-    return invoke<void>("fs_write_text", { path, content, overwrite, append });
+  fsWriteText(path: string, content: string, overwrite = false, append = false, atomic = false): Promise<void> {
+    return invoke<void>("fs_write_text", { path, content, overwrite, append, atomic });
   }
 
   fsListDir(path: string): Promise<DirEntry[]> {

@@ -253,6 +253,20 @@ describe("image pruning, monotonic context tracking, conversation slimming & aut
     expect(readCounts.get(chatKey)).toBe(readsBefore);
   });
 
+  it("rebuilds a stale index when a newer chat was committed before a crash", async () => {
+    const { bridge } = createFsMockBridge();
+    const conv = createEmptyConversation("C:/project");
+    await saveConversation(bridge, conv);
+    await listConversations(bridge);
+    const list = bridge.fsListDir;
+    bridge.fsListDir = async (dir) => (await list(dir)).map((entry) => ({
+      ...entry, modified_ms: entry.name === "index.json" ? 1 : 2,
+    }));
+    await bridge.fsWriteText(`C:/AppData/Gleipnir/conversations/${conv.id}.json`,
+      JSON.stringify({ ...conv, title: "Recovered" }), true);
+    expect((await listConversations(bridge))[0].title).toBe("Recovered");
+  });
+
   it("migrates legacy settingsVersion < 2 autoStart: true to false, while preserving explicit v2 opt-in", async () => {
     const { bridge, files } = createFsMockBridge();
     // Legacy settings.json without settingsVersion and with autoStart: true

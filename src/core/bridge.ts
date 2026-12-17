@@ -63,7 +63,7 @@ export interface HostBridge {
   getAppDataDir(): Promise<string>;
 
   fsReadText(path: string, startLine?: number, endLine?: number): Promise<ReadTextResult>;
-  fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean): Promise<void>;
+  fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean, atomic?: boolean): Promise<void>;
   fsListDir(path: string): Promise<DirEntry[]>;
   fsStat(path: string): Promise<FileStat>;
   fsRemoveFile(path: string): Promise<void>;

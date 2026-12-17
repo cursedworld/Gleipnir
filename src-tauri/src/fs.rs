@@ -48,8 +48,8 @@ pub fn read_text_impl(
         ));
     }
 
-    let decoded = std::str::from_utf8(&bytes)
-        .map_err(|e| format!("Invalid UTF-8 in '{}': {}", path, e))?;
+    let decoded =
+        std::str::from_utf8(&bytes).map_err(|e| format!("Invalid UTF-8 in '{}': {}", path, e))?;
     let has_bom = decoded.starts_with('\u{feff}');
     let text = decoded.strip_prefix('\u{feff}').unwrap_or(decoded);
     if start_line.is_none() && end_line.is_none() {
@@ -79,6 +79,25 @@ pub fn read_text_impl(
         total_lines,
         has_bom,
     })
+}
+
+// Keep the previous revision readable until the entire new file is on disk.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("Invalid destination")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let temp = parent.join(format!(".gleipnir-{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp)
+        .map_err(|e| format!("{} — {e}", temp.display()))?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = result.and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(temp);
+        return Err(format!("{} — {e}", path.display()));
+    }
+    Ok(())
 }
 
 pub fn write_text_impl(
@@ -121,8 +140,8 @@ pub fn write_text_impl(
 }
 
 pub fn list_dir_impl(path: &str) -> Result<Vec<DirEntry>, String> {
-    let entries = fs::read_dir(path)
-        .map_err(|e| format!("Failed to list directory '{}': {}", path, e))?;
+    let entries =
+        fs::read_dir(path).map_err(|e| format!("Failed to list directory '{}': {}", path, e))?;
     let mut result = Vec::new();
     for entry in entries.flatten() {
         let meta = entry.metadata().ok();
@@ -198,12 +217,22 @@ pub async fn fs_write_text(
     content: String,
     overwrite: Option<bool>,
     append: Option<bool>,
+    atomic: Option<bool>,
 ) -> Result<(), String> {
     let ow = overwrite.unwrap_or(false);
     let ap = append.unwrap_or(false);
-    tokio::task::spawn_blocking(move || write_text_impl(&path, &content, ow, ap))
-        .await
-        .map_err(|e| format!("Task join error: {}", e))?
+    tokio::task::spawn_blocking(move || {
+        if atomic.unwrap_or(false) {
+            if !ow || ap {
+                return Err("Atomic writes require overwrite without append".into());
+            }
+            atomic_write(Path::new(&path), content.as_bytes())
+        } else {
+            write_text_impl(&path, &content, ow, ap)
+        }
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]
@@ -284,6 +313,21 @@ mod tests {
         let dir = env::temp_dir().join(format!("gleipnir_fs_{}_{}", name, uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn atomic_replace_and_failed_rename_leave_no_partial_file() {
+        let dir = temp_dir("atomic");
+        let file = dir.join("chat.json");
+        atomic_write(&file, b"previous contents").unwrap();
+        atomic_write(&file, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        let blocked = dir.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(atomic_write(&blocked, b"partial").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

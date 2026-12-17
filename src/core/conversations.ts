@@ -172,7 +172,7 @@ async function writeIndexFile(
   const sorted = [...summaries].sort((a, b) => b.updatedAt - a.updatedAt);
   const indexPath = joinPath(dir, INDEX_FILENAME);
   try {
-    await bridge.fsWriteText(indexPath, JSON.stringify(sorted), true, false);
+    await bridge.fsWriteText(indexPath, JSON.stringify(sorted), true, false, true);
   } catch {
     // best-effort index write
   }
@@ -183,7 +183,7 @@ export async function saveConversation(bridge: HostBridge, conv: ConversationDat
   const dir = joinPath(appData, "conversations");
   const file = joinPath(dir, `${conv.id}.json`);
   const slim = slimConversationForDisk(conv);
-  await bridge.fsWriteText(file, JSON.stringify(slim), true, false);
+  await bridge.fsWriteText(file, JSON.stringify(slim), true, false, true);
 
   const existing = await readIndexFile(bridge, dir);
   if (existing) {
@@ -218,7 +218,10 @@ export async function listConversations(bridge: HostBridge): Promise<Conversatio
       (ent) => !ent.is_dir && ent.name.endsWith(".json") && ent.name !== INDEX_FILENAME,
     );
 
-    const cached = await readIndexFile(bridge, dir);
+    // A crash can occur between committing the chat and refreshing its index.
+    const index = entries.find((entry) => entry.name === INDEX_FILENAME);
+    const cached = index && !chatFiles.some((f) => f.modified_ms > index.modified_ms)
+      ? await readIndexFile(bridge, dir) : null;
     if (cached && cached.length === chatFiles.length) {
       const fileIds = new Set(chatFiles.map((f) => f.name.slice(0, -5)));
       if (cached.every((s) => fileIds.has(s.id))) {
@@ -250,8 +253,8 @@ export async function deleteConversation(bridge: HostBridge, id: string): Promis
   const file = joinPath(dir, `${id}.json`);
   try {
     await bridge.fsRemoveFile(file);
-  } catch {
-    // ignore missing file
+  } catch (error) {
+    if ((await bridge.fsStat(file)).exists) throw error;
   }
   const existing = await readIndexFile(bridge, dir);
   if (existing) {

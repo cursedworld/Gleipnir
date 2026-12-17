@@ -1,3 +1,4 @@
+use crate::fs::atomic_write;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -68,17 +69,6 @@ pub enum Action {
 
 fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().ok_or("Invalid destination")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let temp = parent.join(format!(".gleipnir-{}.tmp", Uuid::new_v4()));
-    if let Err(e) = fs::write(&temp, bytes).and_then(|_| fs::rename(&temp, path)) {
-        let _ = fs::remove_file(temp);
-        return Err(format!("{} — {e}", path.display()));
-    }
-    Ok(())
 }
 
 fn link(meta: &fs::Metadata) -> bool {
