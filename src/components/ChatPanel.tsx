@@ -49,7 +49,7 @@ function shortArgsSummary(raw: string): string {
   }
 }
 
-const StepsBar: React.FC<{ steps: StepItem[] }> = ({ steps }) => {
+const StepsBar: React.FC<{ steps: StepItem[] }> = React.memo(({ steps }) => {
   const { t } = useTranslation();
   const [openSteps, setOpenSteps] = useState(true);
   if (steps.length === 0) return null;
@@ -85,80 +85,357 @@ const StepsBar: React.FC<{ steps: StepItem[] }> = ({ steps }) => {
       </div>
     </div>
   );
-};
+});
 
-const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = ({ item }) => {
+const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = React.memo(
+  ({ item }) => {
+    const { t } = useTranslation();
+    const [expanded, setExpanded] = useState(false);
+    const [zoomedIdx, setZoomedIdx] = useState<number | null>(null);
+
+    return (
+      <div className={`tool-card ${item.isError ? "tool-error" : ""}`}>
+        <button className="tool-card-header" onClick={() => setExpanded((v) => !v)}>
+          <span className="tool-badge">{item.name}</span>
+          <span className="tool-summary">{shortArgsSummary(item.argumentsRaw)}</span>
+          <span className={`tool-status ${item.done ? (item.isError ? "err" : "ok") : "run"}`}>
+            {item.done
+              ? item.isError
+                ? t("chat.toolError")
+                : t("chat.toolDone")
+              : t("chat.toolRunning")}
+          </span>
+          <span className="caret">{expanded ? "▾" : "▸"}</span>
+        </button>
+        {item.images && item.images.length > 0 && (
+          <div className="tool-result-images">
+            {item.images.map((src, idx) => (
+              <img
+                key={idx}
+                src={src}
+                alt={`${item.name} #${idx + 1}`}
+                className={`tool-result-img ${zoomedIdx === idx ? "zoomed" : ""}`}
+                onClick={() => setZoomedIdx((cur) => (cur === idx ? null : idx))}
+              />
+            ))}
+          </div>
+        )}
+        {expanded && (
+          <div className="tool-card-body">
+            <div className="tool-sublabel">Args</div>
+            <pre className="code-pre">{item.argumentsRaw}</pre>
+            {item.output !== undefined && (
+              <>
+                <div className="tool-sublabel">Output</div>
+                <pre className="code-pre">{item.output.slice(0, 4000)}</pre>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  },
+);
+
+const SubagentCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "subagent" }> }> = React.memo(
+  ({ item }) => {
+    const { t } = useTranslation();
+    const [expanded, setExpanded] = useState(false);
+
+    return (
+      <div className="subagent-card">
+        <button className="tool-card-header" onClick={() => setExpanded((v) => !v)}>
+          <span className="tool-badge subagent-badge">
+            {t("chat.subagent")}: {item.role} ({item.typeName})
+          </span>
+          <span className="tool-summary">{item.prompt.slice(0, 80)}</span>
+          <span className={`tool-status ${item.done ? "ok" : "run"}`}>
+            {item.done ? t("chat.toolDone") : t("chat.toolRunning")}
+          </span>
+          <span className="caret">{expanded ? "▾" : "▸"}</span>
+        </button>
+        {expanded && (
+          <div className="tool-card-body">
+            <div className="tool-sublabel">Prompt</div>
+            <pre className="code-pre">{item.prompt}</pre>
+            {item.nestedTools.length > 0 && (
+              <div className="nested-tools">
+                {item.nestedTools.map((nt, i) => (
+                  <div key={i} className="nested-tool-row">
+                    <code>{nt.name}</code>: {shortArgsSummary(nt.argumentsRaw)}
+                  </div>
+                ))}
+              </div>
+            )}
+            {item.output !== undefined && (
+              <>
+                <div className="tool-sublabel">Result</div>
+                <MarkdownView content={item.output} />
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  },
+);
+
+const TimelineItemRow: React.FC<{
+  item: UiTimelineItem;
+  showSpeedInHeader: boolean;
+  isRunning: boolean;
+  onProceedPlan: (planId: string) => void;
+  onContinue: () => void;
+}> = React.memo(({ item, showSpeedInHeader, isRunning, onProceedPlan, onContinue }) => {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+
+  if (item.kind === "user") {
+    return (
+      <div className="msg msg-user">
+        <div className="msg-bubble">
+          {item.attachments && item.attachments.length > 0 && (
+            <div className="msg-attachments">
+              {item.attachments.map((att) =>
+                att.isImage && att.dataUrl ? (
+                  <img
+                    key={att.id}
+                    src={att.dataUrl}
+                    alt={att.name}
+                    className="msg-att-thumb"
+                    title={att.path || att.name}
+                  />
+                ) : (
+                  <span key={att.id} className="att-chip" title={att.path || att.name}>
+                    📎 {att.name}
+                  </span>
+                ),
+              )}
+            </div>
+          )}
+          {item.content && <div className="msg-user-text">{item.content}</div>}
+        </div>
+      </div>
+    );
+  }
+  if (item.kind === "assistant") {
+    return (
+      <div className="msg msg-assistant">
+        {item.reasoning && item.reasoning.trim().length > 0 && (
+          <details className="reasoning-block">
+            <summary className="reasoning-summary">{t("chat.thinking")}</summary>
+            <div className="reasoning-body">{item.reasoning}</div>
+          </details>
+        )}
+        <MarkdownView content={item.content} />
+        {showSpeedInHeader && item.metrics && item.metrics.decodeTps > 0 && (
+          <div className="msg-metrics">
+            <span>⚡ {item.metrics.decodeTps} tok/s</span>
+            <span>· {item.metrics.completionTokens} tok</span>
+            {item.metrics.ttftMs !== null && (
+              <span>· TTFT {(item.metrics.ttftMs / 1000).toFixed(2)}s</span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (item.kind === "tool") {
+    return <ToolCard item={item} />;
+  }
+  if (item.kind === "subagent") {
+    return <SubagentCard item={item} />;
+  }
+  if (item.kind === "plan") {
+    return (
+      <div className="interactive-card plan-card">
+        <div className="plan-card-header">
+          <span className="card-title">{t("chat.planReady")}</span>
+          <button
+            className="btn btn-primary btn-sm"
+            disabled={isRunning || item.approved}
+            onClick={() => onProceedPlan(item.id)}
+          >
+            {item.approved ? "✓ " : ""}
+            {t("chat.proceed")}
+          </button>
+        </div>
+        <MarkdownView content={item.plan} />
+      </div>
+    );
+  }
+  return (
+    <div
+      className={`notice-bar ${item.isError ? "notice-error" : ""} ${
+        item.action === "continue" ? "notice-with-action" : ""
+      }`}
+    >
+      <span>{item.text}</span>
+      {item.action === "continue" && (
+        <button
+          type="button"
+          className="btn btn-primary btn-xs"
+          disabled={isRunning}
+          onClick={onContinue}
+        >
+          {t("chat.continue")}
+        </button>
+      )}
+    </div>
+  );
+});
+
+const LiveSpeedBadge: React.FC = () => {
+  const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
+  const isRunning = useAppStore((s) => s.isRunning);
+  const liveTps = useAppStore((s) => s.liveTps);
+  const lastTps = useAppStore((s) => s.lastTps);
+
+  const displayedTps = isRunning && liveTps > 0 ? liveTps : lastTps;
+  if (!showSpeedInHeader || displayedTps <= 0) return null;
 
   return (
-    <div className={`tool-card ${item.isError ? "tool-error" : ""}`}>
-      <button className="tool-card-header" onClick={() => setExpanded((v) => !v)}>
-        <span className="tool-badge">{item.name}</span>
-        <span className="tool-summary">{shortArgsSummary(item.argumentsRaw)}</span>
-        <span className={`tool-status ${item.done ? (item.isError ? "err" : "ok") : "run"}`}>
-          {item.done
-            ? item.isError
-              ? t("chat.toolError")
-              : t("chat.toolDone")
-            : t("chat.toolRunning")}
-        </span>
-        <span className="caret">{expanded ? "▾" : "▸"}</span>
-      </button>
-      {expanded && (
-        <div className="tool-card-body">
-          <div className="tool-sublabel">Args</div>
-          <pre className="code-pre">{item.argumentsRaw}</pre>
-          {item.output !== undefined && (
-            <>
-              <div className="tool-sublabel">Output</div>
-              <pre className="code-pre">{item.output.slice(0, 4000)}</pre>
-            </>
-          )}
+    <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
+      ⚡ {displayedTps} tok/s
+    </span>
+  );
+};
+
+const StreamingBubble: React.FC<{ onGrow: () => void }> = ({ onGrow }) => {
+  const { t } = useTranslation();
+  const streamingText = useAppStore((s) => s.streamingText);
+  const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
+  const liveTps = useAppStore((s) => s.liveTps);
+  const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
+
+  useEffect(() => {
+    if (streamingText) onGrow();
+  }, [streamingText, onGrow]);
+
+  if (!streamingText) return null;
+
+  return (
+    <div className="msg msg-assistant streaming">
+      <MarkdownView content={streamingText} enableMermaid={false} />
+      {showSpeedInHeader && liveTps > 0 && (
+        <div className="msg-metrics live">
+          <span>⚡ {liveTps} tok/s</span>
+          <span>· {liveGeneratedTokens} tok</span>
+          <span>· {t("chat.generating")}...</span>
         </div>
       )}
     </div>
   );
 };
 
-const SubagentCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "subagent" }> }> = ({
-  item,
-}) => {
+const ContextControl: React.FC = () => {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const messages = useAppStore((s) => s.activeConversation.messages);
+  const workspacePath = useAppStore((s) => s.activeConversation.workspacePath);
+  const mode = useAppStore((s) => s.activeConversation.mode);
+  const lastCompactedAt = useAppStore((s) => s.activeConversation.lastCompactedAt);
+  const skills = useAppStore((s) => s.skills);
+  const mcpTools = useAppStore((s) => s.mcpTools);
+  const mcpPromptSection = useAppStore((s) => s.mcpPromptSection);
+  const webSearchEnabled = useAppStore((s) => s.settings.webSearchEnabled);
+  const maxContext = useAppStore((s) => s.settings.model.maxContext);
+  const autoCompactEnabled = useAppStore((s) => s.settings.model.autoCompactEnabled);
+  const autoCompactPercent = useAppStore((s) => s.settings.model.autoCompactPercent);
+  const isRunning = useAppStore((s) => s.isRunning);
+  const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
+  const pendingRestartForContext = useAppStore((s) => s.pendingRestartForContext);
+  const modelReady = useAppStore((s) => s.modelStatus.state === "ready");
+  const language = useAppStore((s) => s.settings.language);
+
+  const setContextPreset = useAppStore((s) => s.setContextPreset);
+  const setAutoCompact = useAppStore((s) => s.setAutoCompact);
+  const compactActiveChat = useAppStore((s) => s.compactActiveChat);
+  const restartModel = useAppStore((s) => s.restartModel);
+
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
+
+  const breakdown = useMemo(
+    () =>
+      computeContextBreakdown({
+        messages,
+        workspacePath,
+        mode,
+        skills,
+        mcpSection: mcpPromptSection,
+        mcpTools,
+        webSearchEnabled,
+        maxContext,
+        autoCompactEnabled,
+        autoCompactPercent,
+        liveGeneratedTokens: isRunning ? liveGeneratedTokens : 0,
+      }),
+    [
+      messages,
+      workspacePath,
+      mode,
+      skills,
+      mcpPromptSection,
+      mcpTools,
+      webSearchEnabled,
+      maxContext,
+      autoCompactEnabled,
+      autoCompactPercent,
+      isRunning,
+      liveGeneratedTokens,
+    ],
+  );
+
+  const ctxPctExact = breakdown.usedPct;
+  const ctxPctInt = Math.round(ctxPctExact);
+  const ctxSeverity =
+    autoCompactEnabled && ctxPctExact >= autoCompactPercent
+      ? "hot"
+      : ctxPctExact >= Math.max(55, autoCompactPercent - 15)
+        ? "warn"
+        : "normal";
+  const ringRadius = 8.5;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - ctxPctExact / 100);
 
   return (
-    <div className="subagent-card">
-      <button className="tool-card-header" onClick={() => setExpanded((v) => !v)}>
-        <span className="tool-badge subagent-badge">
-          {t("chat.subagent")}: {item.role} ({item.typeName})
-        </span>
-        <span className="tool-summary">{item.prompt.slice(0, 80)}</span>
-        <span className={`tool-status ${item.done ? "ok" : "run"}`}>
-          {item.done ? t("chat.toolDone") : t("chat.toolRunning")}
-        </span>
-        <span className="caret">{expanded ? "▾" : "▸"}</span>
+    <div className="ctx-anchor">
+      <button
+        type="button"
+        className={`ctx-trigger-btn sev-${ctxSeverity} ${contextPopoverOpen ? "open" : ""}`}
+        title={`${t("context.title")}: ${breakdown.usedTokens.toLocaleString()} / ${maxContext.toLocaleString()} (${ctxPctInt}%)`}
+        onClick={() => setContextPopoverOpen((v) => !v)}
+      >
+        <svg className="ctx-ring" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+          <circle className="ctx-ring-track" cx="11" cy="11" r={ringRadius} />
+          <circle
+            className={`ctx-ring-fill sev-${ctxSeverity}`}
+            cx="11"
+            cy="11"
+            r={ringRadius}
+            strokeDasharray={ringCircumference}
+            strokeDashoffset={ringOffset}
+          />
+        </svg>
+        <span className="ctx-trigger-pct">{ctxPctInt}%</span>
       </button>
-      {expanded && (
-        <div className="tool-card-body">
-          <div className="tool-sublabel">Prompt</div>
-          <pre className="code-pre">{item.prompt}</pre>
-          {item.nestedTools.length > 0 && (
-            <div className="nested-tools">
-              {item.nestedTools.map((nt, i) => (
-                <div key={i} className="nested-tool-row">
-                  <code>{nt.name}</code>: {shortArgsSummary(nt.argumentsRaw)}
-                </div>
-              ))}
-            </div>
-          )}
-          {item.output !== undefined && (
-            <>
-              <div className="tool-sublabel">Result</div>
-              <MarkdownView content={item.output} />
-            </>
-          )}
-        </div>
+
+      {contextPopoverOpen && (
+        <ContextPopover
+          breakdown={breakdown}
+          canCompact={!isRunning && messages.length >= 4 && modelReady}
+          isRunning={isRunning}
+          pendingRestartForContext={pendingRestartForContext}
+          modelReady={modelReady}
+          lastCompactedAt={lastCompactedAt}
+          language={language}
+          onChangeMaxContext={(val) => void setContextPreset(val)}
+          onChangeAutoCompact={(enabled, pct) => void setAutoCompact(enabled, pct)}
+          onCompactNow={() => {
+            setContextPopoverOpen(false);
+            void compactActiveChat();
+          }}
+          onRestartModel={() => void restartModel()}
+          onClose={() => setContextPopoverOpen(false)}
+        />
       )}
     </div>
   );
@@ -236,51 +513,92 @@ export const ChatPanel: React.FC = () => {
   const bridge = useAppStore((s) => s.bridge);
 
   const activeConversation = useAppStore((s) => s.activeConversation);
-  const streamingText = useAppStore((s) => s.streamingText);
   const isRunning = useAppStore((s) => s.isRunning);
   const pendingApproval = useAppStore((s) => s.pendingApproval);
   const pendingQuestion = useAppStore((s) => s.pendingQuestion);
 
   const modelStatus = useAppStore((s) => s.modelStatus);
   const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
-  const lastTps = useAppStore((s) => s.lastTps);
-  const liveTps = useAppStore((s) => s.liveTps);
-  const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
   const isCompacting = useAppStore((s) => s.isCompacting);
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
-  const autoCompactEnabled = useAppStore((s) => s.settings.model.autoCompactEnabled);
-  const autoCompactPercent = useAppStore((s) => s.settings.model.autoCompactPercent);
   const thinkingEffort = useAppStore((s) => s.settings.model.thinkingEffort);
   const executionPolicy = useAppStore((s) => s.settings.executionPolicy);
-  const webSearchEnabled = useAppStore((s) => s.settings.webSearchEnabled);
-  const skills = useAppStore((s) => s.skills);
-  const mcpTools = useAppStore((s) => s.mcpTools);
-  const mcpPromptSection = useAppStore((s) => s.mcpPromptSection);
   const pendingRestartForContext = useAppStore((s) => s.pendingRestartForContext);
-  const language = useAppStore((s) => s.settings.language);
 
   const sendMessage = useAppStore((s) => s.sendMessage);
   const proceedPlan = useAppStore((s) => s.proceedPlan);
-  const compactActiveChat = useAppStore((s) => s.compactActiveChat);
   const stopAgent = useAppStore((s) => s.stopAgent);
   const resolveApproval = useAppStore((s) => s.resolveApproval);
   const resolveQuestion = useAppStore((s) => s.resolveQuestion);
-  const setContextPreset = useAppStore((s) => s.setContextPreset);
   const setThinkingEffort = useAppStore((s) => s.setThinkingEffort);
-  const setAutoCompact = useAppStore((s) => s.setAutoCompact);
   const setExecutionPolicy = useAppStore((s) => s.setExecutionPolicy);
   const restartModel = useAppStore((s) => s.restartModel);
 
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
-  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  useEffect(() => {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const isPinnedRef = useRef(true);
+
+  const scrollIfPinned = useCallback(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [activeConversation.uiItems.length, streamingText, pendingApproval, pendingQuestion]);
+    if (el && isPinnedRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
+  const jumpToBottom = useCallback((smooth = false) => {
+    const el = scrollRef.current;
+    isPinnedRef.current = true;
+    setShowScrollBottom(false);
+    if (!el) return;
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const pinned = distance <= 64;
+    isPinnedRef.current = pinned;
+    const shouldShow = !pinned && el.scrollHeight > el.clientHeight + 80;
+    setShowScrollBottom((prev) => (prev === shouldShow ? prev : shouldShow));
+  }, []);
+
+  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) {
+      isPinnedRef.current = false;
+    }
+  }, []);
+
+  // Re-pin and scroll to bottom when switching conversations
+  useEffect(() => {
+    isPinnedRef.current = true;
+    setShowScrollBottom(false);
+    const raf = requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeConversation.id]);
+
+  // Sticky auto-scroll when new items arrive (only if user stayed at bottom)
+  useEffect(() => {
+    scrollIfPinned();
+  }, [
+    activeConversation.uiItems.length,
+    pendingApproval,
+    pendingQuestion,
+    isCompacting,
+    scrollIfPinned,
+  ]);
 
   const attachLocalPaths = useCallback(
     async (paths: string[]) => {
@@ -407,58 +725,43 @@ export const ChatPanel: React.FC = () => {
     }
   };
 
-  const handleSend = () => {
+  const handleSend = useCallback(() => {
     if ((!input.trim() && attachments.length === 0) || isRunning) return;
     const text = input;
     const toSend = attachments;
     setInput("");
     setAttachments([]);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
+    isPinnedRef.current = true;
+    setShowScrollBottom(false);
     void sendMessage(text, toSend);
-  };
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, [input, attachments, isRunning, sendMessage]);
 
-  const breakdown = useMemo(
-    () =>
-      computeContextBreakdown({
-        messages: activeConversation.messages,
-        workspacePath: activeConversation.workspacePath,
-        mode: activeConversation.mode,
-        skills,
-        mcpSection: mcpPromptSection,
-        mcpTools,
-        webSearchEnabled,
-        maxContext,
-        autoCompactEnabled,
-        autoCompactPercent,
-        liveGeneratedTokens: isRunning ? liveGeneratedTokens : 0,
-      }),
-    [
-      activeConversation.messages,
-      activeConversation.workspacePath,
-      activeConversation.mode,
-      skills,
-      mcpPromptSection,
-      mcpTools,
-      webSearchEnabled,
-      maxContext,
-      autoCompactEnabled,
-      autoCompactPercent,
-      isRunning,
-      liveGeneratedTokens,
-    ],
+  const handleContinue = useCallback(() => {
+    if (isRunning) return;
+    isPinnedRef.current = true;
+    setShowScrollBottom(false);
+    void sendMessage(t("chat.continuePrompt"));
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, [isRunning, sendMessage, t]);
+
+  const handleProceedPlan = useCallback(
+    (planId: string) => {
+      void proceedPlan(planId);
+    },
+    [proceedPlan],
   );
 
-  const ctxPctExact = breakdown.usedPct;
-  const ctxPctInt = Math.round(ctxPctExact);
-  const ctxSeverity =
-    autoCompactEnabled && ctxPctExact >= autoCompactPercent
-      ? "hot"
-      : ctxPctExact >= Math.max(55, autoCompactPercent - 15)
-        ? "warn"
-        : "normal";
-  const ringRadius = 8.5;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringOffset = ringCircumference * (1 - ctxPctExact / 100);
-  const displayedTps = isRunning && liveTps > 0 ? liveTps : lastTps;
+  const isEmpty = activeConversation.uiItems.length === 0;
 
   return (
     <main
@@ -478,9 +781,14 @@ export const ChatPanel: React.FC = () => {
     >
       <StepsBar steps={activeConversation.steps} />
 
-      <div className="chat-messages" ref={scrollRef}>
-        <div className="chat-column">
-          {activeConversation.uiItems.length === 0 && !streamingText && (
+      <div
+        className="chat-messages"
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+      >
+        <div className={`chat-column ${isEmpty ? "is-empty" : ""}`}>
+          {isEmpty && (
             <div className="chat-empty">
               <img src={gleipnirIcon} alt="Gleipnir" className="empty-logo" />
               <h2>{t("chat.emptyTitle")}</h2>
@@ -488,87 +796,16 @@ export const ChatPanel: React.FC = () => {
             </div>
           )}
 
-          {activeConversation.uiItems.map((item) => {
-            if (item.kind === "user") {
-              return (
-                <div key={item.id} className="msg msg-user">
-                  <div className="msg-bubble">
-                    {item.attachments && item.attachments.length > 0 && (
-                      <div className="msg-attachments">
-                        {item.attachments.map((att) =>
-                          att.isImage && att.dataUrl ? (
-                            <img
-                              key={att.id}
-                              src={att.dataUrl}
-                              alt={att.name}
-                              className="msg-att-thumb"
-                              title={att.path || att.name}
-                            />
-                          ) : (
-                            <span key={att.id} className="att-chip" title={att.path || att.name}>
-                              📎 {att.name}
-                            </span>
-                          ),
-                        )}
-                      </div>
-                    )}
-                    {item.content && <div className="msg-user-text">{item.content}</div>}
-                  </div>
-                </div>
-              );
-            }
-            if (item.kind === "assistant") {
-              return (
-                <div key={item.id} className="msg msg-assistant">
-                  {item.reasoning && item.reasoning.trim().length > 0 && (
-                    <details className="reasoning-block">
-                      <summary className="reasoning-summary">{t("chat.thinking")}</summary>
-                      <div className="reasoning-body">{item.reasoning}</div>
-                    </details>
-                  )}
-                  <MarkdownView content={item.content} />
-                  {showSpeedInHeader && item.metrics && item.metrics.decodeTps > 0 && (
-                    <div className="msg-metrics">
-                      <span>⚡ {item.metrics.decodeTps} tok/s</span>
-                      <span>· {item.metrics.completionTokens} tok</span>
-                      {item.metrics.ttftMs !== null && (
-                        <span>· TTFT {(item.metrics.ttftMs / 1000).toFixed(2)}s</span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            }
-            if (item.kind === "tool") {
-              return <ToolCard key={item.id} item={item} />;
-            }
-            if (item.kind === "subagent") {
-              return <SubagentCard key={item.id} item={item} />;
-            }
-            if (item.kind === "plan") {
-              return (
-                <div key={item.id} className="interactive-card plan-card">
-                  <div className="plan-card-header">
-                    <span className="card-title">{t("chat.planReady")}</span>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      disabled={isRunning || item.approved}
-                      onClick={() => void proceedPlan(item.id)}
-                    >
-                      {item.approved ? "✓ " : ""}
-                      {t("chat.proceed")}
-                    </button>
-                  </div>
-                  <MarkdownView content={item.plan} />
-                </div>
-              );
-            }
-            return (
-              <div key={item.id} className={`notice-bar ${item.isError ? "notice-error" : ""}`}>
-                {item.text}
-              </div>
-            );
-          })}
+          {activeConversation.uiItems.map((item) => (
+            <TimelineItemRow
+              key={item.id}
+              item={item}
+              showSpeedInHeader={showSpeedInHeader}
+              isRunning={isRunning}
+              onProceedPlan={handleProceedPlan}
+              onContinue={handleContinue}
+            />
+          ))}
 
           {isCompacting && (
             <div className="compacting-banner">
@@ -584,18 +821,7 @@ export const ChatPanel: React.FC = () => {
             </div>
           )}
 
-          {streamingText && (
-            <div className="msg msg-assistant streaming">
-              <MarkdownView content={streamingText} enableMermaid={false} />
-              {showSpeedInHeader && liveTps > 0 && (
-                <div className="msg-metrics live">
-                  <span>⚡ {liveTps} tok/s</span>
-                  <span>· {liveGeneratedTokens} tok</span>
-                  <span>· {t("chat.generating")}...</span>
-                </div>
-              )}
-            </div>
-          )}
+          <StreamingBubble onGrow={scrollIfPinned} />
 
           {pendingApproval && (
             <div className="interactive-card approval-card">
@@ -625,6 +851,18 @@ export const ChatPanel: React.FC = () => {
           )}
         </div>
       </div>
+
+      {showScrollBottom && (
+        <button
+          type="button"
+          className="scroll-bottom-btn"
+          title={t("chat.scrollToBottom")}
+          aria-label={t("chat.scrollToBottom")}
+          onClick={() => jumpToBottom(true)}
+        >
+          ↓
+        </button>
+      )}
 
       {isDragging && (
         <div className="drop-overlay">
@@ -657,14 +895,25 @@ export const ChatPanel: React.FC = () => {
             )}
 
             <textarea
+              ref={textareaRef}
               className="composer-input"
-              rows={3}
+              rows={2}
               value={input}
               placeholder={t("chat.placeholder")}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                const el = e.target;
+                el.style.height = "auto";
+                el.style.height = `${Math.min(180, el.scrollHeight)}px`;
+              }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  !e.nativeEvent.isComposing
+                ) {
                   e.preventDefault();
                   handleSend();
                 }
@@ -692,11 +941,7 @@ export const ChatPanel: React.FC = () => {
                   </button>
                 )}
 
-                {showSpeedInHeader && displayedTps > 0 && (
-                  <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
-                    ⚡ {displayedTps} tok/s
-                  </span>
-                )}
+                <LiveSpeedBadge />
               </div>
 
               <div className="composer-toolbar-right">
@@ -746,51 +991,7 @@ export const ChatPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className="ctx-anchor">
-            <button
-              type="button"
-              className={`ctx-trigger-btn sev-${ctxSeverity} ${contextPopoverOpen ? "open" : ""}`}
-              title={`${t("context.title")}: ${breakdown.usedTokens.toLocaleString()} / ${maxContext.toLocaleString()} (${ctxPctInt}%)`}
-              onClick={() => setContextPopoverOpen((v) => !v)}
-            >
-              <svg className="ctx-ring" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-                <circle className="ctx-ring-track" cx="11" cy="11" r={ringRadius} />
-                <circle
-                  className={`ctx-ring-fill sev-${ctxSeverity}`}
-                  cx="11"
-                  cy="11"
-                  r={ringRadius}
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
-                />
-              </svg>
-              <span className="ctx-trigger-pct">{ctxPctInt}%</span>
-            </button>
-
-            {contextPopoverOpen && (
-              <ContextPopover
-                breakdown={breakdown}
-                canCompact={
-                  !isRunning &&
-                  activeConversation.messages.length >= 4 &&
-                  modelStatus.state === "ready"
-                }
-                isRunning={isRunning}
-                pendingRestartForContext={pendingRestartForContext}
-                modelReady={modelStatus.state === "ready"}
-                lastCompactedAt={activeConversation.lastCompactedAt}
-                language={language}
-                onChangeMaxContext={(val) => void setContextPreset(val)}
-                onChangeAutoCompact={(enabled, pct) => void setAutoCompact(enabled, pct)}
-                onCompactNow={() => {
-                  setContextPopoverOpen(false);
-                  void compactActiveChat();
-                }}
-                onRestartModel={() => void restartModel()}
-                onClose={() => setContextPopoverOpen(false)}
-              />
-            )}
-          </div>
+          <ContextControl />
         </div>
       </div>
     </main>

@@ -43,32 +43,31 @@ function MermaidBlock({ code }: { code: string }) {
   return <div className="mermaid-box" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
-export const MarkdownView: React.FC<{ content: string; enableMermaid?: boolean }> = ({
-  content,
-  enableMermaid = true,
-}) => {
-  return (
-    <div className="markdown-body">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
-        components={{
-          code(props) {
-            const { className, children, ...rest } = props;
-            const match = /language-(\w+)/.exec(className || "");
-            if (enableMermaid && match?.[1] === "mermaid") {
-              return <MermaidBlock code={String(children).replace(/\n$/, "")} />;
-            }
-            return (
-              <code className={className} {...rest}>
-                {children}
-              </code>
-            );
-          },
-        }}
-      >
-        {content}
-      </ReactMarkdown>
-    </div>
-  );
-};
+export const MarkdownView: React.FC<{ content: string; enableMermaid?: boolean }> = React.memo(
+  ({ content, enableMermaid = true }) => {
+    return (
+      <div className="markdown-body">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          rehypePlugins={[rehypeHighlight]}
+          components={{
+            code(props) {
+              const { className, children, ...rest } = props;
+              const match = /language-(\w+)/.exec(className || "");
+              if (enableMermaid && match?.[1] === "mermaid") {
+                return <MermaidBlock code={String(children).replace(/\n$/, "")} />;
+              }
+              return (
+                <code className={className} {...rest}>
+                  {children}
+                </code>
+              );
+            },
+          }}
+        >
+          {content}
+        </ReactMarkdown>
+      </div>
+    );
+  },
+);
