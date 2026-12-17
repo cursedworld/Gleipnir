@@ -69,7 +69,8 @@ function parseCliArgs(argv: string[]): CliArgs {
 }
 
 async function ensureModelReady(bridge: NodeBridge, allowStart: boolean): Promise<string> {
-  const manager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
+  const { minRamMiB, minVramMiB } = (await loadSettings(bridge)).model;
+  const manager = new ModelManager(bridge, { ...DEFAULT_MODEL_CONFIG, minRamMiB, minVramMiB });
   let status = await manager.checkNow();
   if (status.state !== "ready") {
     if (!allowStart) {
@@ -78,7 +79,8 @@ async function ensureModelReady(bridge: NodeBridge, allowStart: boolean): Promis
       );
     }
     console.error("Model not running, starting Strata (Eco mode)...");
-    await manager.start();
+    const started = await manager.start();
+    if (started.state === "error") throw new Error(started.error ?? "Model start error");
     const deadline = Date.now() + 300_000;
     while (Date.now() < deadline) {
       status = await manager.checkNow();

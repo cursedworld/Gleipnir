@@ -139,6 +139,10 @@ export class TauriBridge implements HostBridge {
     return listen<McpExitEvent>("mcp-exit", (e) => cb(e.payload));
   }
 
+  systemResources(): Promise<import("../core/resourceGuard").Resources> {
+    return invoke("system_resources");
+  }
+
   modelStart(scriptPath: string, args: string[]): Promise<number> {
     return invoke<number>("model_start", { scriptPath, args });
   }

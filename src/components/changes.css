@@ -1,0 +1,47 @@
+.right-tabs-list { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.right-tabs-list .tab-btn { white-space: nowrap; padding-inline: 8px; }
+.changes-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  background: var(--bg-sidebar);
+  font-size: 12px;
+}
+.changes-expanded { position: fixed; inset: 44px 0 0; z-index: 80; }
+.snap-create, .snap-pick, .snap-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 6px 12px;
+}
+.snap-create { padding-top: 12px; }
+.snap-create input, .snap-pick select { min-width: 0; flex: 1; font-size: 12px; }
+.snap-files { overflow-y: auto; min-height: 36px; max-height: 21vh; border-block: 1px solid var(--border); }
+.snap-files button {
+  display: flex; align-items: center; width: 100%; gap: 9px;
+  padding: 7px 13px; background: transparent; color: var(--text);
+  font: 12px var(--mono); border: none; cursor: pointer;
+}
+.snap-files button:hover { background: var(--bg-hover); }
+.snap-files button.active { background: #4c8dff22; box-shadow: inset 2px 0 var(--accent); }
+.snap-files small { margin-left: auto; color: var(--text-muted); white-space: nowrap; }
+.snap-files b { font-size: 14px; }
+.snap-files .added { color: var(--ok); }
+.snap-files .deleted { color: var(--err); }
+.snap-files .modified { color: #91b8ff; }
+.snap-heading, .snap-hint { color: var(--text-muted); }
+.snap-hint { padding: 7px 12px; line-height: 1.5; font-size: 11px; }
+.snap-diff { flex: 1; min-height: 180px; overflow: hidden; border-block: 1px solid var(--border); }
+.snap-heading .btn, .snap-create .btn { flex-shrink: 0; }
+.resource-guard { padding: 10px; background: var(--bg-sidebar); border-radius: 8px; font-size: 12px; }
+.guard-stats { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; margin: 8px 0; }
+.guard-value { margin: 4px 0; }
+.guard-stats meter { width: 100%; display: block; }
+.guard-min { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.guard-min select { background: var(--bg-card); color: var(--text); padding: 4px; border: 1px solid var(--border-strong); border-radius: 5px; }
+.guard-warning:not(:empty) { color: var(--warn); padding: 6px 0; }
+.changes-panel > .guard-warning { padding-inline: 12px; }
+.resource-guard .muted { line-height: 1.45; font-size: 11px; }

@@ -216,6 +216,8 @@ export interface AppSettings {
     scriptPath: string;
     scriptArgs: string[];
     autoStart: boolean;
+    minRamMiB: number;
+    minVramMiB: number;
     ecoMode: boolean;
     maxContext: number;
     kvFormat: KvCacheFormat;
@@ -389,6 +391,8 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
     scriptPath: DEFAULT_MODEL_CONFIG.scriptPath,
     scriptArgs: [...DEFAULT_MODEL_CONFIG.scriptArgs],
     autoStart: false,
+    minRamMiB: 8192,
+    minVramMiB: 8192,
     ecoMode: true,
     maxContext: 65536,
     kvFormat: "int8",

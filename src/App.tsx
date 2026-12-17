@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArtifactsTab } from "./components/ArtifactsTab";
+import { ChangesTab } from "./components/ChangesTab";
 import { ChatPanel } from "./components/ChatPanel";
 import { FilesTab } from "./components/FilesTab";
 import { ModelTab } from "./components/ModelTab";
@@ -120,6 +121,7 @@ export function App() {
 
   const tabs: Array<{ id: RightTab; label: string; badge?: number }> = [
     { id: "files", label: t("tabs.files") },
+    { id: "changes", label: t("tabs.changes") },
     { id: "artifacts", label: t("tabs.artifacts"), badge: artifactsCount || undefined },
     { id: "model", label: t("tabs.model") },
     { id: "tasks", label: t("tabs.tasks"), badge: runningTasksCount || undefined },
@@ -182,6 +184,7 @@ export function App() {
 
             <div className="right-panel-body">
               {rightTab === "files" && <FilesTab />}
+              {rightTab === "changes" && <ChangesTab />}
               {rightTab === "artifacts" && <ArtifactsTab />}
               {rightTab === "model" && <ModelTab />}
               {rightTab === "tasks" && <TasksTab />}

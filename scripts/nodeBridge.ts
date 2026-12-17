@@ -2,7 +2,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import type {
   DirEntry,
@@ -424,6 +425,19 @@ export class NodeBridge implements HostBridge {
   async onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn> {
     this.mcpExitListeners.add(cb);
     return () => this.mcpExitListeners.delete(cb);
+  }
+
+  async systemResources() {
+    const output = await promisify(execFile)("nvidia-smi", [
+      "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits", "-i", "0",
+    ], { timeout: 2000, windowsHide: true }).catch(() => null);
+    const [free, total] = output?.stdout.trim().split(",").map(Number) ?? [];
+    return {
+      ramFree: Math.floor(os.freemem() / 1048576),
+      ramTotal: Math.floor(os.totalmem() / 1048576),
+      vramFree: Number.isFinite(free) ? free : null,
+      vramTotal: Number.isFinite(total) ? total : null,
+    };
   }
 
   async modelStart(scriptPath: string, args: string[]): Promise<number> {

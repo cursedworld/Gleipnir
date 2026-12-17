@@ -80,6 +80,7 @@ export const TitleBar: React.FC = () => {
 
   const panelButtons: Array<{ id: RightTab; icon: string; title: string }> = [
     { id: "files", icon: "▤", title: t("tabs.files") },
+    { id: "changes", icon: "±", title: t("tabs.changes") },
     { id: "artifacts", icon: "◈", title: t("tabs.artifacts") },
     { id: "model", icon: "◉", title: t("tabs.model") },
     { id: "tasks", icon: "⌘", title: t("tabs.tasks") },

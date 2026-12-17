@@ -99,6 +99,7 @@ export interface HostBridge {
   onMcpMessage(cb: (ev: McpMessageEvent) => void): Promise<UnlistenFn>;
   onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn>;
 
+  systemResources?(): Promise<import("./resourceGuard").Resources>;
   modelStart(scriptPath: string, args: string[]): Promise<number>;
   modelStop(): Promise<boolean>;
   modelLogTail(lines?: number): Promise<string>;

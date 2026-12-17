@@ -10,7 +10,7 @@ import { useHorizontalResize } from "./useHorizontalResize";
 
 setupOfflineMonaco();
 
-function detectLanguage(filePath: string): string {
+export function detectLanguage(filePath: string): string {
   const lower = filePath.toLowerCase();
   if (lower.endsWith(".ts") || lower.endsWith(".tsx")) return "typescript";
   if (lower.endsWith(".js") || lower.endsWith(".jsx") || lower.endsWith(".mjs")) return "javascript";

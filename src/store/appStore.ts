@@ -1,3 +1,6 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { checkpoints } from "../core/checkpoints";
+import { criticalMemory, type Resources } from "../core/resourceGuard";
 import { create, type StoreApi } from "zustand";
 import { TauriBridge } from "../bridge/tauriBridge";
 import { runAgent, type AgentEvent, type ApprovalState } from "../core/agent";
@@ -62,7 +65,7 @@ import { createWebTools } from "../core/tools/webTools";
 import type { ApprovalDecision, ApprovalRequest, QuestionItem } from "../core/tools/types";
 import i18n from "../i18n";
 
-export type RightTab = "files" | "artifacts" | "model" | "tasks";
+export type RightTab = "changes" | "files" | "artifacts" | "model" | "tasks";
 export type SettingsSection = "model" | "memory" | "skills" | "mcp" | "general";
 
 export interface PendingApproval {
@@ -83,12 +86,16 @@ const mcpHub = new McpHub(bridge);
 let abortController: AbortController | null = null;
 let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
 let metricsInFlight = false;
+let probing = false;
+let criticalSamples = 0;
 let chatContextReady: Promise<unknown> = Promise.resolve();
 const approvalStatesByChat = new Map<string, ApprovalState>();
 
 function syncModelManagerConfig(m: AppSettings["model"]): void {
   modelManager.updateConfig({
     provider: m.provider,
+    minRamMiB: m.minRamMiB,
+    minVramMiB: m.minVramMiB,
     modelIdOverride: m.modelIdOverride,
     baseUrl: m.baseUrl,
     scriptPath: m.scriptPath,
@@ -166,6 +173,13 @@ interface SendOptions {
 
 interface AppStoreState {
   initialized: boolean;
+  checkpointBusy: boolean;
+  checkpointId: string | null;
+  checkpointRevision: number;
+  showCheckpoint: (id: string) => void;
+  resources: Resources | null;
+  guardAlert: string | null;
+  refreshResources: () => Promise<void>;
   bridge: HostBridge;
   settings: AppSettings;
   skills: SkillEntry[];
@@ -280,7 +294,7 @@ async function withRunLock(
   set: AppStore["setState"],
   run: (controller: AbortController) => Promise<void>,
 ) {
-  if (get().isRunning) return;
+  if (get().isRunning || get().checkpointBusy) return;
   const controller = new AbortController();
   abortController = controller;
   set({ isRunning: true });
@@ -309,6 +323,39 @@ const initialSettings = getDefaultSettings("C:\\Users\\Example\\AppData\\Roaming
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   initialized: false,
+  checkpointBusy: false,
+  checkpointId: null,
+  checkpointRevision: 0,
+  showCheckpoint: (id) => set((s) => ({
+    rightPanelOpen: true, rightTab: "changes", checkpointId: id,
+    checkpointRevision: s.checkpointRevision + 1,
+  })),
+  resources: null,
+  guardAlert: null,
+  refreshResources: async () => {
+    if (probing || !bridge.systemResources) return;
+    probing = true;
+    try {
+      const resources = await bridge.systemResources();
+      set({ resources });
+      const { modelStatus, settings } = get();
+      const owned = modelStatus.launchedMaxContext !== null &&
+        (modelStatus.state === "ready" || modelStatus.state === "starting");
+      const gpu = settings.model.provider === "strata" && settings.model.minVramMiB > 0;
+      criticalSamples = owned && criticalMemory(resources, gpu) ? criticalSamples + 1 : 0;
+      if (criticalSamples >= 2) {
+        criticalSamples = 0;
+        get().stopAgent();
+        set({ guardAlert: i18n.t("guard.stopped"), rightPanelOpen: true, rightTab: "model" });
+        await get().stopModel();
+      }
+    } catch (error) {
+      criticalSamples = 0;
+      set({ resources: null, guardAlert: String(error) });
+    } finally {
+      probing = false;
+    }
+  },
   bridge,
   settings: initialSettings,
   skills: [],
@@ -364,6 +411,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     modelManager.startPolling(3000);
 
     if (!metricsIntervalId) {
+      setInterval(() => {
+        const s = get();
+        if ((s.rightPanelOpen && s.rightTab === "model") || s.modelStatus.launchedMaxContext !== null) {
+          void s.refreshResources();
+        }
+      }, 4000);
       metricsIntervalId = setInterval(() => {
         const st = get();
         if (st.modelStatus.state !== "ready") return;
@@ -457,7 +510,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (mergedSettings.model.autoStart) {
       const snap = await modelManager.checkNow();
       if (snap.state === "stopped") {
-        void modelManager.start();
+        void get().startModel();
       }
     }
   },
@@ -479,6 +532,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (get().isRunning) return;
     set({
       activeConversation: conversation,
+      checkpointId: null,
       lastContextTokens: conversation.lastContextTokens ?? estimateTotalTokens(conversation.messages),
       streamingText: "",
       pendingApproval: null,
@@ -712,6 +766,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const nextMessages: ChatMessage[] = [...conv0.messages, userLlmMessage];
     if (controller.signal.aborted) return;
+    const history = isTauri() && conv0.workspacePath ? checkpoints(conv0.workspacePath) : null;
+    let checkpointId: string | undefined;
     const effectiveMode = planItemId ? "execute" : state0.settings.requirePlanApproval ? "plan" : "auto";
     const previousItems = conv0.uiItems.map((item) =>
       item.kind === "plan" && item.id === planItemId ? { ...item, approved: true } : item,
@@ -1096,6 +1152,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : undefined,
         visionTokensPerImage: settings.model.visionMaxTokens || 512,
         signal: controller.signal,
+        beforeFirstMutation: async () => {
+          if (history) checkpointId = (await history.create(titleSeed, true)).id;
+        },
         onCheckpoint: (messages) => {
           set((s) => ({ activeConversation: { ...s.activeConversation, messages } }));
         },
@@ -1118,6 +1177,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } catch (error) {
       // runAgent emits the error notice. Keep the last complete checkpoint for retry.
       if (!reportedError) {
+        handleEvent({ type: "error", message: String(error) });
+      }
+    }
+    if (history && checkpointId) {
+      try {
+        const { count, skipped } = await history.finish(checkpointId);
+        if (count || skipped) {
+          set((s) => ({
+            checkpointId: count ? checkpointId : s.checkpointId,
+            checkpointRevision: s.checkpointRevision + 1,
+            activeConversation: {
+              ...s.activeConversation,
+              uiItems: [...s.activeConversation.uiItems, {
+                kind: "notice", id: makeId("changes"),
+                text: i18n.t("changes.summary", { n: count }) +
+                  (skipped ? " · " + i18n.t("changes.skipped", { n: skipped }) : ""),
+                checkpointId: count ? checkpointId : undefined,
+              }],
+            },
+          }));
+        }
+      } catch (error) {
         handleEvent({ type: "error", message: String(error) });
       }
     }
@@ -1353,6 +1434,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   startModel: async () => {
+    criticalSamples = 0;
+    set({ guardAlert: null });
     syncModelManagerConfig(get().settings.model);
     set({ pendingRestartForContext: false });
     await modelManager.start();
@@ -1364,6 +1447,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   restartModel: async () => {
+    criticalSamples = 0;
+    set({ guardAlert: null });
     syncModelManagerConfig(get().settings.model);
     set({ pendingRestartForContext: false });
     await modelManager.restart();

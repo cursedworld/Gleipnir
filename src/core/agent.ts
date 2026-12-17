@@ -202,6 +202,7 @@ export interface RunAgentOptions {
   outsideWorkspaceWritePolicy?: "ask" | "auto";
   onEvent?: (ev: AgentEvent) => void;
   onCheckpoint?: (messages: ChatMessage[]) => void;
+  beforeFirstMutation?: () => Promise<void>;
   onApprovalRequest?: (req: ApprovalRequest) => Promise<ApprovalDecision>;
   onQuestion?: (questions: QuestionItem[]) => Promise<string>;
 }
@@ -260,6 +261,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   }
 
   const usedCallIds = new Set(messages.flatMap((m) => m.tool_calls?.map((tc) => tc.id) ?? []));
+  let beforeMutation = opts.beforeFirstMutation;
   let approvalSeq = 0;
   let subagentSeq = 0;
   let stopAfterTool = false;
@@ -580,6 +582,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           continue;
         }
 
+        const tool = toolMap.get(tc.name);
+        // Snapshot only on a potentially mutating call. A failed backup stops the turn.
+        if (tool && !tool.readOnly && beforeMutation && res.finishReason !== "length") {
+          await beforeMutation();
+          beforeMutation = undefined;
+        }
         emit({
           type: "tool-start",
           callId: tc.id,
@@ -591,7 +599,6 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let toolImages: ToolImageAttachment[] = [];
         let isError = false;
 
-        const tool = toolMap.get(tc.name);
         if (!tool) {
           output = `Error: Unknown or unavailable tool '${tc.name}' in mode '${opts.mode}'.`;
           isError = true;
@@ -605,6 +612,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             isError = true;
           } else {
             try {
+              if (opts.signal?.aborted) throw new Error("Cancelled before execution.");
               const normalizedArgs = normalizeToolArgs(parsedArgs.value, tool.parameters);
               const rawResult = await tool.execute(normalizedArgs, toolCtx);
               const norm = normalizeToolOutput(rawResult);

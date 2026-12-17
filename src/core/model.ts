@@ -1,3 +1,4 @@
+import { launchBudget, type MemoryLimits } from "./resourceGuard";
 import type { HostBridge } from "./bridge";
 import type {
   KvCacheFormat,
@@ -42,7 +43,7 @@ export interface StrataLaunchSettings {
   visionMaxTokens?: number;
 }
 
-export interface ModelConfig extends Partial<StrataLaunchSettings> {
+export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits {
   provider?: LocalModelProvider;
   modelIdOverride?: string;
   baseUrl: string;
@@ -548,37 +549,49 @@ export class ModelManager {
     return this.getSnapshot();
   }
 
-  async start(): Promise<ModelStatusSnapshot> {
+  private launchPromise: Promise<ModelStatusSnapshot> | null = null;
+
+  start(): Promise<ModelStatusSnapshot> {
+    this.launchPromise ??= this.launch().finally(() => { this.launchPromise = null; });
+    return this.launchPromise;
+  }
+
+  private async launch(): Promise<ModelStatusSnapshot> {
     if (this.transitioning) {
       return this.getSnapshot();
     }
     const current = await this.checkNow();
-    if (current.state === "ready") {
+    if (current.state === "ready" || current.state === "starting") {
       return current;
     }
 
     const desiredContext = this.config.maxContext ?? 65536;
-    const desiredEco = this.config.ecoMode ?? true;
-
-    this.startingSince = Date.now();
-    this.emit({
-      state: "starting",
-      modelId: null,
-      error: null,
-      launchedMaxContext: desiredContext,
-      launchedEcoMode: desiredEco,
-    });
+    const provider = this.config.provider ?? "strata";
+    const config = this.config;
     try {
-      let launchScript = this.config.scriptPath;
-      let launchArgs = this.config.scriptArgs;
-      const provider = this.config.provider ?? "strata";
-
+      let launchScript = config.scriptPath;
+      let launchArgs = config.scriptArgs;
+      let reduce = false;
+      if (this.bridge.systemResources && (provider === "strata" || launchScript.trim())) {
+        const budget = launchBudget(await this.bridge.systemResources(), config, provider === "strata");
+        if (budget.blocked) throw new Error(`Memory guard — ${budget.blocked}`);
+        reduce = budget.reduce;
+      }
+      if (config !== this.config || this.transitioning) return this.getSnapshot();
+      const desiredEco = reduce || (config.ecoMode ?? true);
+      this.startingSince = Date.now();
+      this.emit({
+        state: "starting", modelId: null, error: null,
+        launchedMaxContext: desiredContext, launchedEcoMode: desiredEco,
+      });
       if (provider === "strata") {
         const generated = await prepareStrataLauncher(this.bridge, this.config.scriptPath, {
           maxContext: desiredContext,
           ecoMode: desiredEco,
           kvFormat: this.config.kvFormat,
-          customVramReserveMib: this.config.customVramReserveMib,
+          customVramReserveMib: reduce
+            ? Math.max(2048, config.customVramReserveMib ?? 0)
+            : config.customVramReserveMib,
           temperature: this.config.temperature,
           topP: this.config.topP,
           topK: this.config.topK,
@@ -597,7 +610,8 @@ export class ModelManager {
           visionMmprojPath: this.config.visionMmprojPath,
           visionDevice: this.config.visionDevice,
           visionMaxTokens: this.config.visionMaxTokens,
-        }).catch(() => null);
+        });
+        if (reduce && !generated) throw new Error("Memory guard — Eco profile unavailable");
         if (generated) {
           launchScript = generated.scriptPath;
           launchArgs = generated.args;
@@ -608,6 +622,7 @@ export class ModelManager {
         );
       }
 
+      if (this.startingSince === null || this.transitioning) return this.getSnapshot();
       await this.bridge.modelStart(launchScript, launchArgs);
     } catch (err) {
       this.startingSince = null;

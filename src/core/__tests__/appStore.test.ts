@@ -87,6 +87,33 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(get().activeConversation.mode).toBe("plan");
   });
 
+  it("captures one native checkpoint before the first mutation and closes it on model error", async () => {
+    vi.stubGlobal("isTauri", true);
+    const invoke = vi.fn(async (_cmd: string, payload: { action: { kind: string } }) => {
+      if (payload.action.kind === "create") {
+        expect(files.has("C:/ws/one")).toBe(false);
+        return { id: "test-id", skipped: 0 };
+      }
+      expect(files.get("C:/ws/two")).toBe("ok");
+      return { count: 2, skipped: 0 };
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    try {
+      await get().sendMessage("just chat");
+      expect(invoke).not.toHaveBeenCalled();
+      vi.mocked(bridge.fetch)
+        .mockResolvedValueOnce(sse(call("write_file", { Path: "one", Content: "ok" }) +
+          call("write_file", { Path: "two", Content: "ok" })))
+        .mockRejectedValueOnce(new Error("offline"));
+      await get().sendMessage("write two files");
+      expect(invoke.mock.calls.map(([, p]) => p.action.kind)).toEqual(["create", "finish"]);
+      expect(get().checkpointId).toBe("test-id");
+      expect(get().activeConversation.uiItems.slice(-1)[0]).toMatchObject({ checkpointId: "test-id" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("persists completed actions after a later connection failure", async () => {
     vi.mocked(bridge.fetch)
       .mockResolvedValueOnce(sse(call("write_file", { Path: "out", Content: "ok" })))

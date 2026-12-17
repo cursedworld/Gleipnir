@@ -1,3 +1,5 @@
+mod checkpoints;
+mod resources;
 pub mod fs;
 pub mod mcp;
 pub mod model;
@@ -28,6 +30,8 @@ pub fn run() {
         .manage(model::ModelManager::default())
         .invoke_handler(tauri::generate_handler![
             get_app_data_dir,
+            checkpoints::checkpoint,
+            resources::system_resources,
             fs::fs_read_text,
             fs::fs_write_text,
             fs::fs_list_dir,

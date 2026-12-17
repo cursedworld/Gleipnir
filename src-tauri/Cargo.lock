@@ -1317,15 +1317,17 @@ dependencies = [
 
 [[package]]
 name = "gleipnir"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
  "globset",
+ "hex",
  "ignore",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

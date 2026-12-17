@@ -10,6 +10,7 @@ import {
   type LocalModelProvider,
 } from "../core/settings";
 import { useAppStore } from "../store/appStore";
+import { ResourceGuard } from "./ResourceGuard";
 import { HardwareMonitor } from "./HardwareMonitor";
 
 export const ModelTab: React.FC = () => {
@@ -350,6 +351,7 @@ export const ModelTab: React.FC = () => {
           </form>
         )}
 
+        <ResourceGuard />
         <div className="info-row">
           <span className={`status-badge state-${modelStatus.state}`}>
             <span className={`dot dot-${modelStatus.state}`} />
@@ -403,7 +405,7 @@ export const ModelTab: React.FC = () => {
             {isStrata && (
               <span className="muted">
                 · {modelSettings.kvFormat} ·{" "}
-                {modelSettings.ecoMode ? t("model.profileEco") : t("model.profileFull")}
+                {(modelStatus.launchedEcoMode ?? modelSettings.ecoMode) ? t("model.profileEco") : t("model.profileFull")}
                 {strataMetrics?.engine.images
                   ? " · Vision ✓"
                   : modelSettings.visionEnabled

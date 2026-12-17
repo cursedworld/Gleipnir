@@ -1,0 +1,621 @@
+use ignore::WalkBuilder;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Component, Path, PathBuf},
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Manager};
+use uuid::Uuid;
+
+const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_TOTAL: u64 = 128 * 1024 * 1024;
+const LIMIT: usize = 20;
+static LOCK: Mutex<()> = Mutex::new(());
+type Result<T> = std::result::Result<T, String>;
+type Files = BTreeMap<String, String>;
+
+// A missing key means absent. An empty hash means deliberately skipped, never absent.
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    id: String,
+    stamp: u64,
+    label: String,
+    kind: String,
+    skipped: usize,
+    before: Files,
+    after: Option<Files>,
+}
+
+#[derive(Deserialize)]
+pub struct Selection {
+    path: String,
+    expected: Option<String>,
+    replacement: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Action {
+    List,
+    Create {
+        label: String,
+        automatic: bool,
+    },
+    Finish {
+        id: String,
+    },
+    Changes {
+        id: String,
+    },
+    Preview {
+        id: String,
+        path: String,
+        expected: Option<String>,
+    },
+    Restore {
+        id: String,
+        files: Vec<Selection>,
+    },
+    Delete {
+        id: String,
+    },
+}
+
+fn hash(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or("Invalid destination")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let temp = parent.join(format!(".gleipnir-{}.tmp", Uuid::new_v4()));
+    if let Err(e) = fs::write(&temp, bytes).and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(temp);
+        return Err(format!("{} — {e}", path.display()));
+    }
+    Ok(())
+}
+
+fn link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+fn excluded(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        ".git"
+            | ".hg"
+            | ".svn"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | ".venv"
+            | "__pycache__"
+            | ".next"
+            | ".cache"
+    )
+}
+
+struct Store {
+    root: PathBuf,
+    dir: PathBuf,
+}
+
+impl Store {
+    fn open(root: &Path, app: &Path) -> Result<Self> {
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        if !root.is_dir() || root.parent().is_none() {
+            return Err("Select a project folder".into());
+        }
+        let key = hash(root.to_string_lossy().as_bytes());
+        let dir = app.join("checkpoints").join(key);
+        fs::create_dir_all(dir.join("objects")).map_err(|e| e.to_string())?;
+        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+        if dir.starts_with(&root) || root.starts_with(&dir) {
+            return Err("Checkpoint storage overlaps the project".into());
+        }
+        Ok(Self { root, dir })
+    }
+
+    fn target(&self, relative: &str) -> Result<PathBuf> {
+        let mut path = self.root.clone();
+        if relative.is_empty() || relative.contains([':', '\\']) {
+            return Err("Invalid project path".into());
+        }
+        for part in Path::new(relative).components() {
+            let Component::Normal(name) = part else {
+                return Err("Invalid project path".into());
+            };
+            if excluded(&name.to_string_lossy()) {
+                return Err("Excluded project path".into());
+            }
+            path.push(name);
+            match fs::symlink_metadata(&path) {
+                Ok(m) if link(&m) => return Err(format!("Link skipped — {relative}")),
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(path)
+    }
+
+    fn read_file(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = self.target(name)?;
+        match fs::metadata(&path) {
+            Ok(m) if m.is_file() && m.len() <= MAX_BYTES => {
+                fs::read(path).map(Some).map_err(|e| e.to_string())
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            _ => Err(format!("File unavailable or too large — {name}")),
+        }
+    }
+
+    fn put(&self, data: &[u8]) -> Result<String> {
+        let digest = hash(data);
+        let dst = self.dir.join("objects").join(&digest);
+        if !dst.is_file() {
+            atomic_write(&dst, data)?;
+        }
+        Ok(digest)
+    }
+
+    fn blob(&self, digest: Option<&String>) -> Result<Option<Vec<u8>>> {
+        let Some(digest) = digest else {
+            return Ok(None);
+        };
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid checkpoint hash".into());
+        }
+        let bytes = fs::read(self.dir.join("objects").join(digest)).map_err(|e| e.to_string())?;
+        if hash(&bytes) != *digest {
+            return Err("Damaged checkpoint".into());
+        }
+        Ok(Some(bytes))
+    }
+
+    fn scan(&self, persist: bool) -> Result<Files> {
+        let mut files = Files::new();
+        let mut total = 0;
+        let walk = WalkBuilder::new(&self.root)
+            .standard_filters(false)
+            .follow_links(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || (!excluded(&e.file_name().to_string_lossy())
+                        && fs::symlink_metadata(e.path()).is_ok_and(|m| !link(&m)))
+            })
+            .build();
+        for entry in walk {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                continue;
+            }
+            if files.len() >= 20_000 {
+                return Err("Checkpoint limit — 20,000 files".into());
+            }
+            let name = entry
+                .path()
+                .strip_prefix(&self.root)
+                .map_err(|e| e.to_string())?
+                .to_str()
+                .ok_or("Unsupported file name")?
+                .replace('\\', "/");
+            let size = entry.metadata().map_err(|e| e.to_string())?.len();
+            if size > MAX_BYTES || total + size > MAX_TOTAL {
+                files.insert(name, String::new());
+                continue;
+            }
+            total += size;
+            let data = fs::read(entry.path()).map_err(|e| format!("{name} — {e}"))?;
+            if data.len() as u64 != size {
+                return Err(format!("File changed during snapshot — {name}"));
+            }
+            files.insert(
+                name,
+                if persist {
+                    self.put(&data)?
+                } else {
+                    hash(&data)
+                },
+            );
+        }
+        Ok(files)
+    }
+
+    fn manifest(&self, id: &str) -> Result<PathBuf> {
+        let uuid = Uuid::parse_str(id).map_err(|e| e.to_string())?;
+        Ok(self.dir.join(format!("{uuid}.json")))
+    }
+
+    fn save(&self, item: &Snapshot) -> Result<()> {
+        atomic_write(
+            &self.manifest(&item.id)?,
+            &serde_json::to_vec(item).map_err(|e| e.to_string())?,
+        )
+    }
+
+    fn load(&self, id: &str) -> Result<Snapshot> {
+        let raw = fs::read(self.manifest(id)?).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&raw).map_err(|e| e.to_string())
+    }
+
+    fn list(&self) -> Result<Vec<Snapshot>> {
+        let mut result = Vec::new();
+        for entry in fs::read_dir(&self.dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                result.push(self.load(&path.file_stem().unwrap().to_string_lossy())?);
+            }
+        }
+        result.sort_by_key(|s| std::cmp::Reverse(s.stamp));
+        Ok(result)
+    }
+
+    fn prune(&self) -> Result<()> {
+        let mut keep = BTreeSet::new();
+        for (i, item) in self.list()?.into_iter().enumerate() {
+            if i >= LIMIT {
+                fs::remove_file(self.manifest(&item.id)?).map_err(|e| e.to_string())?;
+            } else {
+                keep.extend(item.before.into_values());
+                if let Some(after) = item.after {
+                    keep.extend(after.into_values());
+                }
+            }
+        }
+        for entry in fs::read_dir(self.dir.join("objects"))
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.len() == 64 && !keep.contains(&name) {
+                fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn restore(&self, item: Snapshot, files: Vec<Selection>) -> Result<Value> {
+        if files.is_empty() {
+            return Err("Select files to restore".into());
+        }
+        let mut undo = Snapshot::new("rollback", item.label.clone(), Files::new());
+        // Only allow paths present in the compared versions, even for a manual snapshot.
+        let live = if item.after.is_none() {
+            Some(self.scan(false)?)
+        } else {
+            None
+        };
+        let reference = item
+            .after
+            .as_ref()
+            .or(live.as_ref())
+            .ok_or("Missing file list")?;
+        let mut after = Files::new();
+        let mut selected = BTreeSet::new();
+        for file in &files {
+            let name = &file.path;
+            if !selected.insert(name) || item.before.get(name).is_some_and(String::is_empty) {
+                return Err(format!("Invalid selection — {name}"));
+            }
+            let current = self.read_file(name)?;
+            let expected = current.as_deref().map(hash);
+            if expected != file.expected
+                || (!reference.contains_key(name) && !item.before.contains_key(name))
+                || reference.get(name) != expected.as_ref()
+            {
+                return Err(format!("File has changed — {name}"));
+            }
+            if let Some(data) = current {
+                let digest = self.put(&data)?;
+                self.blob(Some(&digest))?;
+                undo.before.insert(name.clone(), digest);
+            }
+            if let Some(text) = &file.replacement {
+                if files.len() != 1
+                    || text.len() as u64 > MAX_BYTES
+                    || !item.before.contains_key(name)
+                    || expected.is_none()
+                {
+                    return Err("Invalid partial restore".into());
+                }
+                after.insert(name.clone(), self.put(text.as_bytes())?);
+            } else if let Some(digest) = item.before.get(name) {
+                self.blob(Some(digest))?;
+                after.insert(name.clone(), digest.clone());
+            }
+        }
+        undo.after = Some(after);
+        self.save(&undo)?;
+        for file in files {
+            let name = &file.path;
+            let path = self.target(name)?;
+            if self.read_file(name)?.as_deref().map(hash) != file.expected {
+                return Err(format!("File has changed — {name}"));
+            }
+            match self.blob(undo.after.as_ref().unwrap().get(name))? {
+                Some(data) => atomic_write(&path, &data)?,
+                None => fs::remove_file(path).map_err(|e| format!("{name} — {e}"))?,
+            }
+        }
+        self.prune()?;
+        Ok(json!(undo.id))
+    }
+
+    fn run(&self, action: Action) -> Result<Value> {
+        match action {
+            Action::Create {label, automatic} => {
+                let item = Snapshot::new(if automatic {"agent"} else {"manual"}, label, self.scan(true)?);
+                self.save(&item)?;
+                if !automatic {self.prune()?;}
+                Ok(json!({"id":item.id,"skipped":item.skipped}))
+            }
+            Action::Finish{id} => {
+                let mut item = self.load(&id)?;
+                if item.kind!="agent" || item.after.is_some() {return Err("Not an open checkpoint".into())}
+                let mut after = self.scan(true)?;
+                let names = changed(&item.before, &after);
+                let count = names.len();
+                item.skipped = item.skipped.max(after.values().filter(|s|s.is_empty()).count());
+                if count==0 {
+                    fs::remove_file(self.manifest(&id)?).map_err(|e|e.to_string())?;
+                } else {
+                    item.before.retain(|path,_|names.contains(path));
+                    after.retain(|path,_|names.contains(path));
+                    item.after = Some(after);
+                    self.save(&item)?;
+                }
+                self.prune()?;
+                Ok(json!({"count":count,"skipped":item.skipped}))
+            }
+            Action::List => Ok(Value::Array(self.list()?.iter().map(|s|json!({
+                "id":s.id,"stamp":s.stamp,"label":s.label,"kind":s.kind,"skipped":s.skipped,
+                "count":s.after.as_ref().map(|after|changed(&s.before,after).len())
+            })).collect())),
+            Action::Changes{id} => {
+                let item = self.load(&id)?;
+                let live;
+                let after = match &item.after {
+                    Some(after) => after,
+                    None => {live=self.scan(false)?; &live}
+                };
+                let mut result = Vec::new();
+                for name in changed(&item.before,after) {
+                    let before = item.before.get(&name);
+                    let expected = after.get(&name);
+                    let status = if item.after.is_none() {"ready"} else {
+                        match self.read_file(&name).map(|v|v.as_deref().map(hash)) {
+                            Ok(h) if h.as_ref()==expected => "ready",
+                            Ok(h) if h.as_ref()==before => "restored",
+                            _ => "conflict",
+                        }
+                    };
+                    result.push(json!({"path":name,"expected":expected,"status":status,
+                        "type":if before.is_none() {"added"} else if expected.is_none() {"deleted"} else {"modified"}}));
+                }
+                Ok(Value::Array(result))
+            }
+            Action::Preview{id,path,expected} => {
+                let item = self.load(&id)?;
+                let before = self.blob(item.before.get(&path))?.unwrap_or_default();
+                let after = if let Some(after) = &item.after {self.blob(after.get(&path))?} else {
+                    let data = self.read_file(&path)?;
+                    if data.as_deref().map(hash)!=expected {return Err(format!("File has changed — {path}"))}
+                    data
+                }.unwrap_or_default();
+                if before.contains(&0) || after.contains(&0) {return Ok(Value::Null)}
+                match (String::from_utf8(before),String::from_utf8(after)) {
+                    (Ok(before),Ok(after)) => Ok(json!({"before":before,"after":after})),
+                    _ => Ok(Value::Null),
+                }
+            }
+            Action::Restore{id, files} => self.restore(self.load(&id)?, files),
+            Action::Delete{id} => {
+                fs::remove_file(self.manifest(&id)?).map_err(|e|e.to_string())?;
+                self.prune()?;
+                Ok(Value::Null)
+            }
+        }
+    }
+}
+
+impl Snapshot {
+    fn new(kind: &str, label: String, before: Files) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            stamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            label: label.chars().take(100).collect(),
+            kind: kind.into(),
+            skipped: before.values().filter(|s| s.is_empty()).count(),
+            before,
+            after: None,
+        }
+    }
+}
+
+fn changed(before: &Files, after: &Files) -> BTreeSet<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| {
+            let a = before.get(*k);
+            let b = after.get(*k);
+            a != b && !a.is_some_and(String::is_empty) && !b.is_some_and(String::is_empty)
+        })
+        .cloned()
+        .collect()
+}
+
+#[tauri::command]
+pub async fn checkpoint(app: AppHandle, workspace: String, action: Action) -> Result<Value> {
+    let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _guard = LOCK.lock().map_err(|e| e.to_string())?;
+        Store::open(Path::new(&workspace), &app_dir)?.run(action)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Project {
+        base: PathBuf,
+        store: Store,
+    }
+    impl Project {
+        fn new() -> Self {
+            let base = std::env::temp_dir().join(format!("gleipnir-test-{}", Uuid::new_v4()));
+            let root = base.join("workspace");
+            fs::create_dir_all(&root).unwrap();
+            let store = Store::open(&root, &base.join("data")).unwrap();
+            Self { base, store }
+        }
+        fn write(&self, name: &str, text: &[u8]) {
+            atomic_write(&self.store.root.join(name), text).unwrap();
+        }
+        fn create(&self, auto: bool) -> String {
+            self.store
+                .run(Action::Create {
+                    label: "test".into(),
+                    automatic: auto,
+                })
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+        fn changes(&self, id: &str) -> Value {
+            self.store.run(Action::Changes { id: id.into() }).unwrap()
+        }
+        fn revert(&self, id: &str, changes: Value) -> Result<Value> {
+            self.store.run(
+                serde_json::from_value(json!({"kind":"restore","id":id,"files":changes})).unwrap(),
+            )
+        }
+    }
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[test]
+    fn snapshot_round_trip_and_undo_preserve_bytes() {
+        let p = Project::new();
+        let original = b"\xef\xbb\xbfhello\r\n";
+        p.write("src/main.rs", original);
+        p.write("deleted.bin", &[0, 255, 10]);
+        let id = p.create(true);
+        p.write("src/main.rs", b"later");
+        p.write("created", b"");
+        fs::remove_file(p.store.root.join("deleted.bin")).unwrap();
+        let result = p.store.run(Action::Finish { id: id.clone() }).unwrap();
+        assert_eq!(result["count"], 3);
+        let changes = p.changes(&id);
+        let preview = p
+            .store
+            .run(Action::Preview {
+                id: id.clone(),
+                path: "src/main.rs".into(),
+                expected: Some(hash(b"later")),
+            })
+            .unwrap();
+        assert_eq!(preview["before"], "\u{feff}hello\r\n");
+        assert_eq!(preview["after"], "later");
+        let undo = p.revert(&id, changes).unwrap();
+        assert_eq!(
+            fs::read(p.store.root.join("src/main.rs")).unwrap(),
+            original
+        );
+        assert_eq!(
+            fs::read(p.store.root.join("deleted.bin")).unwrap(),
+            [0, 255, 10]
+        );
+        assert!(!p.store.root.join("created").exists());
+        assert_eq!(p.changes(&id)[0]["status"], "restored");
+        let inverse = undo.as_str().unwrap();
+        p.revert(inverse, p.changes(inverse)).unwrap();
+        assert_eq!(
+            fs::read(p.store.root.join("src/main.rs")).unwrap(),
+            b"later"
+        );
+        assert!(!p.store.root.join("deleted.bin").exists());
+        assert!(p.store.root.join("created").exists());
+    }
+
+    #[test]
+    fn conflicts_prevent_the_entire_restore_before_writes() {
+        let p = Project::new();
+        p.write("a", b"old");
+        let id = p.create(true);
+        p.write("a", b"new");
+        p.write("z", b"agent");
+        p.store.run(Action::Finish { id: id.clone() }).unwrap();
+        let changes = p.changes(&id);
+        p.write("z", b"newer user work");
+        assert!(p.revert(&id, changes).is_err());
+        assert_eq!(p.changes(&id)[1]["status"], "conflict");
+        assert_eq!(fs::read(p.store.root.join("a")).unwrap(), b"new");
+        assert_eq!(
+            fs::read(p.store.root.join("z")).unwrap(),
+            b"newer user work"
+        );
+    }
+
+    #[test]
+    fn manual_preview_staleness_and_partial_restore() {
+        let p = Project::new();
+        p.write("notes", b"1\n2");
+        let id = p.create(false);
+        p.write("notes", b"A\nB");
+        let mut changes = p.changes(&id);
+        changes[0]["replacement"] = json!("1\nB");
+        p.revert(&id, changes.clone()).unwrap();
+        assert_eq!(fs::read(p.store.root.join("notes")).unwrap(), b"1\nB");
+        assert!(p.revert(&id, changes).is_err());
+        assert!(p.store.target("../escape").is_err());
+        assert!(p.store.target("dir/.git/config").is_err());
+    }
+
+    #[test]
+    fn limits_deduplication_retention_and_empty_runs() {
+        let p = Project::new();
+        p.write("src/a", b"same");
+        p.write("src/b", b"same");
+        p.write("node_modules/vendor.js", b"dependency");
+        p.write(".git/index", b"ignored");
+        p.write("large", &vec![0; MAX_BYTES as usize + 1]);
+        let empty = p.create(true);
+        assert_eq!(p.store.load(&empty).unwrap().skipped, 1);
+        assert_eq!(p.store.load(&empty).unwrap().before.len(), 3);
+        p.store.run(Action::Finish { id: empty }).unwrap();
+        assert!(p.store.list().unwrap().is_empty());
+        for _ in 0..LIMIT + 2 {
+            p.create(false);
+        }
+        assert_eq!(p.store.list().unwrap().len(), LIMIT);
+        assert_eq!(
+            fs::read_dir(p.store.dir.join("objects")).unwrap().count(),
+            1
+        );
+    }
+}

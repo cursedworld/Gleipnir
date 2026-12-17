@@ -335,10 +335,16 @@ const TimelineItemRow: React.FC<{
   return (
     <div
       className={`notice-bar ${item.isError ? "notice-error" : ""} ${
-        item.action === "continue" ? "notice-with-action" : ""
+        item.action === "continue" || item.checkpointId ? "notice-with-action" : ""
       }`}
     >
       <span>{item.text}</span>
+      {item.checkpointId && (
+        <button className="btn btn-secondary btn-xs"
+          onClick={() => useAppStore.getState().showCheckpoint(item.checkpointId!)}>
+          {t("changes.review")}
+        </button>
+      )}
       {item.action === "continue" && (
         <button
           type="button"
