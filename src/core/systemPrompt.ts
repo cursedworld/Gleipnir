@@ -6,6 +6,8 @@ export interface SystemPromptOptions {
   mode: AgentMode;
   skillsSection?: string;
   mcpSection?: string;
+  memorySection?: string;
+  autoLearnEnabled?: boolean;
 }
 
 export function buildSystemPrompt(opts: SystemPromptOptions): string {
@@ -58,7 +60,20 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
       "- If a tool call returns an error or denial, read the error carefully and adjust instead of repeating the identical call blindly.",
     ].join("\n"),
     modeBlock,
+    [
+      "## Memory & Self-Learning",
+      "- Any Persistent Memory section below is always active and is NEVER removed by compaction — follow it strictly.",
+      opts.autoLearnEnabled !== false
+        ? "- Use `save_memory` ONLY for durable, high-signal facts: (1) explicit user requests ('запомни...', 'always do...'), (2) user corrections, or (3) verified non-obvious mistake -> working fix discoveries (`lesson_project` or `lesson_global`)."
+        : "- Use `save_memory` (`project`, `global`, `chat`) only when the user explicitly asks to remember a rule or preference (autonomous lesson saving is currently disabled).",
+      "- Keep every saved memory/lesson to ONE concise actionable sentence (<= 200 chars). NEVER save one-off task logs, file lists, temporary paths, or unverified guesses.",
+      "- If an existing memory entry or lesson is contradicted or obsolete, update it with `ReplaceMatch` or remove it via `remove_memory`.",
+    ].join("\n"),
   ];
+
+  if (opts.memorySection && opts.memorySection.trim().length > 0) {
+    sections.push(opts.memorySection.trim());
+  }
 
   if (opts.skillsSection && opts.skillsSection.trim().length > 0) {
     sections.push(

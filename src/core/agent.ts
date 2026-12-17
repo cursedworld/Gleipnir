@@ -50,6 +50,8 @@ const SUBAGENT_EXCLUDED_TOOLS = new Set([
   "run_workflow",
   "ask_question",
   "exit_plan_mode",
+  "save_memory",
+  "remove_memory",
 ]);
 
 function buildSubagentSystemPrompt(
@@ -175,6 +177,9 @@ export interface RunAgentOptions {
   systemPromptOverride?: string;
   skillsSection?: string;
   mcpSection?: string;
+  memorySection?: string;
+  autoLearnEnabled?: boolean;
+  getMemorySection?: () => Promise<string>;
   extraTools?: AgentTool[];
   toolFilter?: (tool: AgentTool) => boolean;
   isSubagent?: boolean;
@@ -232,7 +237,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const toolDefs = tools.map(toToolDefinition);
   const toolSchemaTokens = toolDefs.length > 0 ? estimateTokens(JSON.stringify(toolDefs)) : 0;
 
-  const systemPrompt =
+  const composeSystemPrompt = (memSection?: string): string =>
     opts.systemPromptOverride ??
     buildSystemPrompt({
       workspacePath: opts.workspacePath,
@@ -240,7 +245,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       mode: opts.mode,
       skillsSection: opts.skillsSection,
       mcpSection: opts.mcpSection,
+      memorySection: memSection,
+      autoLearnEnabled: opts.autoLearnEnabled,
     });
+
+  const systemPrompt = composeSystemPrompt(opts.memorySection);
 
   let messages: ChatMessage[] = [...opts.messages];
   if (messages.length > 0 && messages[0].role === "system") {
@@ -676,6 +685,18 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
         if (toolImages.length > 0) {
           messages = pruneOldImagesInMessages(messages, 2);
+        }
+
+        if (!isError && (tc.name === "save_memory" || tc.name === "remove_memory")) {
+          if (opts.getMemorySection && !opts.systemPromptOverride) {
+            try {
+              const refreshedMem = await opts.getMemorySection();
+              messages[0] = { role: "system", content: composeSystemPrompt(refreshedMem) };
+            } catch {
+              // best-effort prompt refresh
+            }
+          }
+          emit({ type: "memory-updated" });
         }
 
         emit({
