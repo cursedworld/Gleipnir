@@ -147,6 +147,16 @@ describe("LlmClient SSE parsing", () => {
     expect(res.content).toBe("Got path fallback.");
   });
 
+  it("rejects a disconnected tool stream but accepts a terminal finish_reason without DONE", async () => {
+    const options = { baseUrl: "http://test/v1", model: "test", messages: [] };
+    const delta = { tool_calls: [{ index: 0, id: "x", function: { name: "write_file", arguments: "{}" } }] };
+    const client = (finish_reason: string | null) => new LlmClient(makeFakeBridge(async () =>
+      sseResponse([`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}`]),
+    ));
+    await expect(client(null).chatCompletion(options)).rejects.toThrow("before completion");
+    expect((await client("tool_calls").chatCompletion(options)).toolCalls).toHaveLength(1);
+  });
+
   it("emits live onStreamStats with positive liveTps and generatedTokens during streaming", async () => {
     const stats: Array<{ liveTps: number; generatedTokens: number }> = [];
     const bridge = makeFakeBridge(async () =>

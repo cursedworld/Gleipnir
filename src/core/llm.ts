@@ -406,6 +406,11 @@ export class LlmClient {
       maybeEmitStats(Date.now(), true);
     }
 
+    // A clean HTTP EOF can still be a truncated SSE turn. Never execute partial calls.
+    if (!acc.done && !acc.finishReason) {
+      throw new Error("Response stream ended before completion.");
+    }
+
     const endedAt = Date.now();
     const totalMs = Math.max(1, endedAt - startedAt);
     const ttftMs = acc.firstTokenAtMs !== null ? Math.max(0, acc.firstTokenAtMs - startedAt) : null;
