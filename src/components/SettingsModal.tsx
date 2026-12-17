@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { computeVramPlan } from "../core/model";
 import {
   CONTEXT_PRESETS,
+  formatContextPreset,
   type AppSettings,
   type ApprovalPolicy,
   type ExecutionPolicy,
@@ -195,7 +196,7 @@ export const SettingsModal: React.FC = () => {
                   >
                     {CONTEXT_PRESETS.map((preset) => (
                       <option key={preset} value={preset}>
-                        {Math.round(preset / 1024)}K ({preset.toLocaleString()})
+                        {formatContextPreset(preset)} ({preset.toLocaleString()})
                       </option>
                     ))}
                   </select>

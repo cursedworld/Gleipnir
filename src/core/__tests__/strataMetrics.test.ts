@@ -47,6 +47,8 @@ describe("strataMetrics parser", () => {
         gpu_pcie_width_max: 16,
         gpu_pcie_rx_mb: 27,
         cpu: 32,
+        ram_used: 24.8 * 1024 ** 3,
+        ram_total: 32 * 1024 ** 3,
         disk_read_mb: 5.1,
         disk_write_mb: 0.3,
       },
@@ -57,12 +59,14 @@ describe("strataMetrics parser", () => {
       },
       history: {
         tok_s: [84.4, 97.3, 127.0],
+        prefill_tok_s_mean: [620, 859, 940],
         gpu_util: [15, 22, 18],
         gpu_mem_used: [10.5 * 1024 ** 3, 10.5 * 1024 ** 3],
         gpu_temp: [44, 45, 45],
         gpu_power: [110, 118, 115],
         gpu_pcie_rx_mb: [0, 42, 27],
         cpu: [28, 35, 32],
+        ram_used: [24.2 * 1024 ** 3, 24.8 * 1024 ** 3],
         disk_read_mb: [1.2, 8.4, 5.1],
       },
     };
@@ -78,7 +82,11 @@ describe("strataMetrics parser", () => {
     expect(parsed.hardware.gpuName).toBe("NVIDIA GeForce RTX 4070 SUPER");
     expect(parsed.hardware.pcieGenMax).toBe(4);
     expect(parsed.hardware.cpuCores).toBe(6);
+    expect(parsed.hardware.ramUsedBytes).toBe(24.8 * 1024 ** 3);
+    expect(parsed.hardware.ramTotalBytes).toBe(32 * 1024 ** 3);
     expect(parsed.hardware.diskWriteMb).toBe(0.3);
     expect(parsed.history.gpuUtil).toEqual([15, 22, 18]);
+    expect(parsed.history.ramUsed).toEqual([24.2 * 1024 ** 3, 24.8 * 1024 ** 3]);
+    expect(parsed.history.prefillTokS).toEqual([620, 859, 940]);
   });
 });

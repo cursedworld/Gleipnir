@@ -158,7 +158,11 @@
     "powerLimit": "of {{limit}} W limit",
     "expertsCached": "{{count}} experts cached",
     "coresThreads": "{{cores}} cores · {{threads}} threads",
-    "diskRead": "Disk read"
+    "diskRead": "Disk read",
+    "ram": "System RAM",
+    "ramFree": "{{pct}}% · {{free}} GB free",
+    "promptCache": "Prompt cache",
+    "cacheStats": "{{reused}} / {{prompt}} in · {{out}} out"
   },
   "tasks": {
     "empty": "No running or finished shell tasks",

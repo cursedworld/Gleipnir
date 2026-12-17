@@ -50,6 +50,8 @@ export interface StrataMetricsSnapshot {
     cpuPct: number | null;
     cpuCores: number | null;
     cpuThreads: number | null;
+    ramUsedBytes: number | null;
+    ramTotalBytes: number | null;
     diskReadMb: number | null;
     diskWriteMb: number | null;
   };
@@ -62,6 +64,7 @@ export interface StrataMetricsSnapshot {
     gpuPower: number[];
     gpuPcieRxMb: number[];
     cpu: number[];
+    ramUsed: number[];
     diskReadMb: number[];
   };
 }
@@ -195,6 +198,8 @@ export function parseStrataMetrics(raw: unknown): StrataMetricsSnapshot {
       cpuPct: numOrNull(hw.cpu),
       cpuCores: numOrNull(st.cores),
       cpuThreads: numOrNull(st.threads),
+      ramUsedBytes: numOrNull(hw.ram_used),
+      ramTotalBytes: numOrNull(hw.ram_total),
       diskReadMb: numOrNull(hw.disk_read_mb),
       diskWriteMb: numOrNull(hw.disk_write_mb),
     },
@@ -207,6 +212,7 @@ export function parseStrataMetrics(raw: unknown): StrataMetricsSnapshot {
       gpuPower: numSeries(hist.gpu_power),
       gpuPcieRxMb: numSeries(hist.gpu_pcie_rx_mb),
       cpu: numSeries(hist.cpu),
+      ramUsed: numSeries(hist.ram_used),
       diskReadMb: numSeries(hist.disk_read_mb),
     },
   };

@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ContextBreakdown } from "../core/contextBreakdown";
-import { CONTEXT_PRESETS } from "../core/settings";
+import { CONTEXT_PRESETS, formatContextPreset } from "../core/settings";
 
 const AUTO_COMPACT_OPTIONS = [50, 60, 70, 75, 80, 85, 90, 95] as const;
 
 function fmtTok(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${m.toFixed(1).replace(/\.0$/, "")}M`;
+  }
   if (tokens >= 1000) {
     const k = tokens / 1000;
     return k >= 100 ? `${Math.round(k)}K` : `${k.toFixed(1).replace(/\.0$/, "")}K`;
@@ -14,7 +18,7 @@ function fmtTok(tokens: number): string {
 }
 
 function fmtCtx(tokens: number): string {
-  return `${Math.round(tokens / 1024)}K`;
+  return formatContextPreset(tokens);
 }
 
 function fmtPct(tokens: number, maxContext: number): string {

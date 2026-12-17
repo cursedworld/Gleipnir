@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { computeVramPlan } from "../core/model";
 import {
   CONTEXT_PRESETS,
+  formatContextPreset,
   MODEL_TEMPLATES,
   type LocalModelProfile,
   type LocalModelProvider,
@@ -328,7 +329,7 @@ export const ModelTab: React.FC = () => {
               >
                 {CONTEXT_PRESETS.map((p) => (
                   <option key={p} value={p}>
-                    {Math.round(p / 1024)}K ({p.toLocaleString()})
+                    {formatContextPreset(p)} ({p.toLocaleString()})
                   </option>
                 ))}
               </select>
@@ -396,7 +397,7 @@ export const ModelTab: React.FC = () => {
                 className={`preset-pill ${modelSettings.maxContext === preset ? "active" : ""}`}
                 onClick={() => void setContextPreset(preset)}
               >
-                {Math.round(preset / 1024)}K
+                {formatContextPreset(preset)}
               </button>
             ))}
             {isStrata && (

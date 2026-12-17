@@ -7,7 +7,12 @@ import {
   prepareEcoLauncher,
   prepareStrataLauncher,
 } from "../model";
-import { getDefaultSettings, syncActiveModelSettings } from "../settings";
+import {
+  CONTEXT_PRESETS,
+  formatContextPreset,
+  getDefaultSettings,
+  syncActiveModelSettings,
+} from "../settings";
 
 function makeMockBridge() {
   const files = new Map<string, string>();
@@ -94,6 +99,32 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(custom896.vramReserveMib).toBe(896);
     expect(custom896.peakVramMib).toBeGreaterThanOrEqual(11_000);
     expect(custom896.guaranteedFreeMib).toBeGreaterThanOrEqual(896);
+  });
+
+  it("supports 512K and 1M context presets cleanly without inflating vramReserveMib", () => {
+    expect(CONTEXT_PRESETS).toContain(524288);
+    expect(CONTEXT_PRESETS).toContain(1048576);
+    expect(formatContextPreset(524288)).toBe("512K");
+    expect(formatContextPreset(1048576)).toBe("1M");
+
+    // 512K + q4_0 fits on 12 GB with exact 896 MiB reserve
+    const plan512q4 = computeVramPlan(524288, {
+      ecoMode: false,
+      kvFormat: "q4_0",
+      customVramReserveMib: 896,
+    });
+    expect(plan512q4.vramReserveMib).toBe(896);
+    expect(plan512q4.vramOverflowWarning).toBe(false);
+    expect(plan512q4.guaranteedFreeMib).toBeGreaterThanOrEqual(896);
+
+    // 1M on 12 GB accurately flags overflow warning while keeping exact vramReserveMib
+    const plan1m = computeVramPlan(1048576, {
+      ecoMode: false,
+      kvFormat: "q4_0",
+      customVramReserveMib: 896,
+    });
+    expect(plan1m.vramReserveMib).toBe(896);
+    expect(plan1m.vramOverflowWarning).toBe(true);
   });
 
   it("writes all Strata settings and calibrated flags into qwen4-active.json without touching source", async () => {

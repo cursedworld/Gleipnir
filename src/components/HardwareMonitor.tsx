@@ -1,5 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
+import { formatContextPreset } from "../core/settings";
 import type { StrataMetricsSnapshot } from "../core/strataMetrics";
 
 type SparkTone = "ok" | "warn" | "info";
@@ -50,7 +51,13 @@ function fmtGb(bytes: number | null, digits = 1): string {
 
 function fmtCtx(ctx: number | null): string {
   if (!ctx) return "";
-  return `${Math.round(ctx / 1024)}K`;
+  return formatContextPreset(ctx);
+}
+
+function fmtCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  return String(n);
 }
 
 export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }> = ({ metrics }) => {
@@ -85,6 +92,15 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
   const sinceTime = totals.since
     ? new Date(totals.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : "—";
+
+  const ramPct =
+    hw.ramUsedBytes !== null && hw.ramTotalBytes && hw.ramTotalBytes > 0
+      ? Math.round((100 * hw.ramUsedBytes) / hw.ramTotalBytes)
+      : null;
+  const ramFreeBytes =
+    hw.ramUsedBytes !== null && hw.ramTotalBytes !== null
+      ? Math.max(0, hw.ramTotalBytes - hw.ramUsedBytes)
+      : null;
 
   return (
     <div className="hw-grid">
@@ -289,6 +305,52 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
           {hw.diskWriteMb !== null ? `write ${hw.diskWriteMb.toFixed(1)} MB/s` : "—"}
         </div>
         <Sparkline values={history.diskReadMb} tone="info" />
+      </div>
+
+      {/* 10. System RAM */}
+      <div className="hw-card">
+        <div className="hw-card-head">
+          <span className="hw-icon">▤</span>
+          <span>{t("monitor.ram")}</span>
+        </div>
+        <div className="hw-big">
+          {fmtGb(hw.ramUsedBytes, 1)}
+          <span className="hw-unit">
+            {hw.ramTotalBytes ? ` / ${fmtGb(hw.ramTotalBytes, 0)} GB` : " GB"}
+          </span>
+        </div>
+        <div className="hw-sub">
+          {ramPct !== null && ramFreeBytes !== null
+            ? t("monitor.ramFree", { pct: ramPct, free: fmtGb(ramFreeBytes, 1) })
+            : "—"}
+        </div>
+        <Sparkline
+          values={history.ramUsed}
+          max={hw.ramTotalBytes}
+          tone={ramPct !== null && ramPct >= 85 ? "warn" : "ok"}
+        />
+      </div>
+
+      {/* 11. Prompt Cache */}
+      <div className="hw-card">
+        <div className="hw-card-head">
+          <span className="hw-icon">♻</span>
+          <span>{t("monitor.promptCache")}</span>
+        </div>
+        <div className="hw-big">
+          {totals.promptReusedPct !== null ? totals.promptReusedPct : "—"}
+          <span className="hw-unit"> %</span>
+        </div>
+        <div className="hw-sub truncate">
+          {totals.promptTokens > 0
+            ? t("monitor.cacheStats", {
+                reused: fmtCompactTokens(totals.reused),
+                prompt: fmtCompactTokens(totals.promptTokens),
+                out: fmtCompactTokens(totals.outputTokens),
+              })
+            : "—"}
+        </div>
+        <Sparkline values={history.prefillTokS} tone="info" />
       </div>
     </div>
   );

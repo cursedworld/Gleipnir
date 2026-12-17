@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
 import { computeContextBreakdown } from "../core/contextBreakdown";
 import type { ChatAttachment, UiTimelineItem } from "../core/conversations";
-import { basenameOfPath } from "../core/settings";
+import { basenameOfPath, formatContextPreset } from "../core/settings";
 import type { QuestionItem, StepItem } from "../core/tools/types";
 import { useAppStore } from "../store/appStore";
 import { ContextPopover } from "./ContextPopover";
@@ -31,7 +31,7 @@ function isImageFileName(name: string): boolean {
 }
 
 function formatContextLabel(tokens: number): string {
-  return `${Math.round(tokens / 1024)}K`;
+  return formatContextPreset(tokens);
 }
 
 function shortArgsSummary(raw: string): string {

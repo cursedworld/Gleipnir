@@ -158,7 +158,11 @@
     "powerLimit": "из {{limit}} W лимита",
     "expertsCached": "{{count}} экспертов в VRAM",
     "coresThreads": "{{cores}} ядер · {{threads}} потоков",
-    "diskRead": "Чтение диска"
+    "diskRead": "Чтение диска",
+    "ram": "Оперативная память",
+    "ramFree": "{{pct}}% · свободно {{free}} ГБ",
+    "promptCache": "Кэш промпта",
+    "cacheStats": "{{reused}} / {{prompt}} вх · {{out}} вых"
   },
   "tasks": {
     "empty": "Нет запущенных или завершённых команд",

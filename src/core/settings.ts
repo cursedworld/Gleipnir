@@ -9,8 +9,15 @@ export type ThinkingEffort = "off" | "low" | "high" | "xhigh";
 export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "openai-compatible";
 
-export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144] as const;
+export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
+
+export function formatContextPreset(tokens: number): string {
+  if (tokens >= 1048576 && tokens % 1048576 === 0) {
+    return `${tokens / 1048576}M`;
+  }
+  return `${Math.round(tokens / 1024)}K`;
+}
 
 export interface ProjectEntry {
   id: string;
