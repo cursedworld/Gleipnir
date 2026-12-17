@@ -99,6 +99,10 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
     engineSilenceS: m.engineSilenceS,
     undeclaredToolCalls: m.undeclaredToolCalls,
     apiMonitor: m.apiMonitor,
+    visionEnabled: m.visionEnabled,
+    visionMmprojPath: m.visionMmprojPath,
+    visionDevice: m.visionDevice,
+    visionMaxTokens: m.visionMaxTokens,
   });
 }
 
@@ -115,7 +119,11 @@ function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model
     a.fitMaxTokens !== b.fitMaxTokens ||
     a.engineSilenceS !== b.engineSilenceS ||
     a.undeclaredToolCalls !== b.undeclaredToolCalls ||
-    a.apiMonitor !== b.apiMonitor
+    a.apiMonitor !== b.apiMonitor ||
+    a.visionEnabled !== b.visionEnabled ||
+    a.visionMmprojPath !== b.visionMmprojPath ||
+    a.visionDevice !== b.visionDevice ||
+    a.visionMaxTokens !== b.visionMaxTokens
   );
 }
 
@@ -947,6 +955,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     try {
+      if (settings.model.provider === "strata" && !get().strataMetrics) {
+        await get().refreshStrataMetrics();
+      }
       const result = await runAgent({
         bridge,
         llm,

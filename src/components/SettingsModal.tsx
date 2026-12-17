@@ -11,6 +11,7 @@ import {
   type ThinkingEffort,
   type UiLanguage,
   type UndeclaredToolCallsMode,
+  type VisionDevice,
 } from "../core/settings";
 import { useAppStore, type SettingsSection } from "../store/appStore";
 import { McpSettingsPane } from "./McpSettingsPane";
@@ -536,6 +537,82 @@ export const SettingsModal: React.FC = () => {
                 />
                 <span>{t("settings.apiMonitor")}</span>
               </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={draft.model.visionEnabled}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      model: { ...draft.model, visionEnabled: e.target.checked },
+                    })
+                  }
+                />
+                <span>{t("settings.visionEnabled")}</span>
+              </label>
+
+              {draft.model.visionEnabled && (
+                <>
+                  <div className="form-row-2">
+                    <label className="form-field">
+                      <span>{t("settings.visionDevice")}</span>
+                      <select
+                        className="text-input"
+                        value={draft.model.visionDevice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            model: {
+                              ...draft.model,
+                              visionDevice: e.target.value as VisionDevice,
+                            },
+                          })
+                        }
+                      >
+                        <option value="cpu">{t("settings.visionDeviceCpu")}</option>
+                        <option value="gpu">{t("settings.visionDeviceGpu")}</option>
+                      </select>
+                    </label>
+
+                    <label className="form-field">
+                      <span>{t("settings.visionMaxTokens")}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="2048"
+                        step="64"
+                        className="text-input"
+                        value={draft.model.visionMaxTokens}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            model: {
+                              ...draft.model,
+                              visionMaxTokens: Math.max(0, Math.min(2048, Number(e.target.value) || 0)),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <label className="form-field">
+                    <span>{t("settings.visionMmprojPath")}</span>
+                    <input
+                      className="text-input mono"
+                      placeholder="auto (mmproj-BF16.gguf)"
+                      value={draft.model.visionMmprojPath}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          model: { ...draft.model, visionMmprojPath: e.target.value },
+                        })
+                      }
+                    />
+                  </label>
+                </>
+              )}
 
               <div className="compact-box">
                 <label className="checkbox-row">

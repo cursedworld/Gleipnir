@@ -265,4 +265,45 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(snap.state).toBe("ready");
     expect(snap.modelId).toBe("qwen2.5-coder:32b");
   });
+
+  it("wires Strata Vision (--vision + vision block) when mmproj and strata-vision.exe exist, and strips when disabled", async () => {
+    const { bridge, files } = makeMockBridge();
+    const mmprojPath = "D:\\test-models\\Qwen4\\mmproj-BF16.gguf";
+    const visionExePath = "D:\\test-models\\Strata-CUDA13\\strata-cuda13\\strata-vision.exe";
+    files.set(mmprojPath, "stub");
+    files.set(visionExePath, "stub");
+
+    const enabledRes = await prepareStrataLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd", {
+      maxContext: 65536,
+      ecoMode: false,
+      visionEnabled: true,
+      visionDevice: "cpu",
+      visionMaxTokens: 512,
+    });
+    expect(enabledRes).not.toBeNull();
+    const activeOn = JSON.parse(
+      files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
+    ) as Record<string, unknown>;
+    expect(activeOn.args).toContain("--vision");
+    expect(activeOn.vision).toEqual({
+      exe: visionExePath,
+      mmproj: mmprojPath,
+      model: "D:\\test-models\\Qwen4\\prepared\\qwen4-trunk40.gguf",
+      gpu: false,
+      max_tokens: 512,
+      threads: 4,
+    });
+
+    const disabledRes = await prepareStrataLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd", {
+      maxContext: 65536,
+      ecoMode: false,
+      visionEnabled: false,
+    });
+    expect(disabledRes).not.toBeNull();
+    const activeOff = JSON.parse(
+      files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
+    ) as Record<string, unknown>;
+    expect(activeOff.args).not.toContain("--vision");
+    expect(activeOff.vision).toBeUndefined();
+  });
 });

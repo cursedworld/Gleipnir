@@ -4,6 +4,7 @@ import type {
   LocalModelProvider,
   ThinkingEffort,
   UndeclaredToolCallsMode,
+  VisionDevice,
 } from "./settings";
 
 export type ModelState = "stopped" | "starting" | "ready" | "error";
@@ -35,6 +36,10 @@ export interface StrataLaunchSettings {
   engineSilenceS?: number;
   undeclaredToolCalls?: UndeclaredToolCallsMode;
   apiMonitor?: boolean;
+  visionEnabled?: boolean;
+  visionMmprojPath?: string;
+  visionDevice?: VisionDevice;
+  visionMaxTokens?: number;
 }
 
 export interface ModelConfig extends Partial<StrataLaunchSettings> {
@@ -284,6 +289,48 @@ export async function prepareStrataLauncher(
   }
   if (typeof opts.apiMonitor === "boolean") activeProfile.api_monitor = opts.apiMonitor;
 
+  // Strata Vision (strata-vision.exe + mmproj-BF16.gguf, CPU default = 0 MiB VRAM overhead)
+  const wantVision = opts.visionEnabled !== false;
+  if (wantVision) {
+    const mmprojPath = opts.visionMmprojPath?.trim() || joinWin(modelDir, "mmproj-BF16.gguf");
+    const visionExePath =
+      typeof profile.exe === "string" && profile.exe.trim()
+        ? joinWin(dirName(profile.exe.trim()), "strata-vision.exe")
+        : joinWin(dirName(modelDir), "Strata-CUDA13", "strata-cuda13", "strata-vision.exe");
+    const [mmprojStat, visionExeStat] = await Promise.all([
+      bridge.fsStat(mmprojPath).catch(() => ({ exists: false })),
+      bridge.fsStat(visionExePath).catch(() => ({ exists: false })),
+    ]);
+    if (mmprojStat.exists && visionExeStat.exists) {
+      if (!activeArgs.includes("--vision")) {
+        activeArgs.push("--vision");
+      }
+      const nativeModelPath =
+        getCliFlagValue(activeArgs, "--native") ?? joinWin(modelDir, "prepared", "qwen4-trunk40.gguf");
+      const maxTokens =
+        typeof opts.visionMaxTokens === "number" &&
+        Number.isFinite(opts.visionMaxTokens) &&
+        opts.visionMaxTokens >= 0
+          ? Math.floor(opts.visionMaxTokens)
+          : 512;
+      activeProfile.vision = {
+        exe: visionExePath,
+        mmproj: mmprojPath,
+        model: nativeModelPath,
+        gpu: opts.visionDevice === "gpu",
+        max_tokens: maxTokens,
+        threads: 4,
+      };
+    } else {
+      activeArgs = activeArgs.filter((a) => a !== "--vision");
+      delete activeProfile.vision;
+    }
+  } else {
+    activeArgs = activeArgs.filter((a) => a !== "--vision");
+    delete activeProfile.vision;
+  }
+  activeProfile.args = activeArgs;
+
   const appDataDir = await bridge.getAppDataDir();
   const profilePath = joinWin(appDataDir, "profiles", "qwen4-active.json");
   const cmdPath = joinWin(appDataDir, "profiles", "start-qwen4-active.cmd");
@@ -515,6 +562,10 @@ export class ModelManager {
           engineSilenceS: this.config.engineSilenceS,
           undeclaredToolCalls: this.config.undeclaredToolCalls,
           apiMonitor: this.config.apiMonitor,
+          visionEnabled: this.config.visionEnabled,
+          visionMmprojPath: this.config.visionMmprojPath,
+          visionDevice: this.config.visionDevice,
+          visionMaxTokens: this.config.visionMaxTokens,
         }).catch(() => null);
         if (generated) {
           launchScript = generated.scriptPath;

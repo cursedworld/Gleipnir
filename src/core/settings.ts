@@ -8,6 +8,7 @@ export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
 export type ThinkingEffort = "off" | "low" | "high" | "xhigh";
 export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "openai-compatible";
+export type VisionDevice = "cpu" | "gpu";
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
@@ -51,6 +52,10 @@ export interface LocalModelProfile {
   engineSilenceS: number;
   undeclaredToolCalls: UndeclaredToolCallsMode;
   apiMonitor: boolean;
+  visionEnabled: boolean;
+  visionMmprojPath: string;
+  visionDevice: VisionDevice;
+  visionMaxTokens: number;
 }
 
 export interface ModelTemplate {
@@ -89,6 +94,10 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
       engineSilenceS: 300,
       undeclaredToolCalls: "text",
       apiMonitor: false,
+      visionEnabled: true,
+      visionMmprojPath: "",
+      visionDevice: "cpu",
+      visionMaxTokens: 512,
     },
   },
   {
@@ -119,6 +128,10 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
       engineSilenceS: 300,
       undeclaredToolCalls: "text",
       apiMonitor: false,
+      visionEnabled: false,
+      visionMmprojPath: "",
+      visionDevice: "cpu",
+      visionMaxTokens: 512,
     },
   },
   {
@@ -150,6 +163,10 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
       engineSilenceS: 300,
       undeclaredToolCalls: "text",
       apiMonitor: false,
+      visionEnabled: false,
+      visionMmprojPath: "",
+      visionDevice: "cpu",
+      visionMaxTokens: 512,
     },
   },
   {
@@ -181,6 +198,10 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
       engineSilenceS: 300,
       undeclaredToolCalls: "text",
       apiMonitor: false,
+      visionEnabled: false,
+      visionMmprojPath: "",
+      visionDevice: "cpu",
+      visionMaxTokens: 512,
     },
   },
 ];
@@ -214,6 +235,10 @@ export interface AppSettings {
     engineSilenceS: number;
     undeclaredToolCalls: UndeclaredToolCallsMode;
     apiMonitor: boolean;
+    visionEnabled: boolean;
+    visionMmprojPath: string;
+    visionDevice: VisionDevice;
+    visionMaxTokens: number;
   };
   models: LocalModelProfile[];
   activeModelId: string;
@@ -292,6 +317,10 @@ export function profileFromModelSettings(
     engineSilenceS: m.engineSilenceS,
     undeclaredToolCalls: m.undeclaredToolCalls,
     apiMonitor: m.apiMonitor,
+    visionEnabled: m.visionEnabled ?? true,
+    visionMmprojPath: m.visionMmprojPath ?? "",
+    visionDevice: m.visionDevice ?? "cpu",
+    visionMaxTokens: m.visionMaxTokens ?? 512,
   };
 }
 
@@ -324,6 +353,10 @@ export function applyProfileToModelSettings(
     engineSilenceS: profile.engineSilenceS,
     undeclaredToolCalls: profile.undeclaredToolCalls,
     apiMonitor: profile.apiMonitor,
+    visionEnabled: profile.visionEnabled ?? true,
+    visionMmprojPath: profile.visionMmprojPath ?? "",
+    visionDevice: profile.visionDevice ?? "cpu",
+    visionMaxTokens: profile.visionMaxTokens ?? 512,
   };
 }
 
@@ -371,6 +404,10 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
     engineSilenceS: 300,
     undeclaredToolCalls: "text",
     apiMonitor: false,
+    visionEnabled: true,
+    visionMmprojPath: "",
+    visionDevice: "cpu",
+    visionMaxTokens: 512,
   };
   const defaultProfile = profileFromModelSettings(
     "model_default",
@@ -458,6 +495,14 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         40,
         Math.min(95, parsed.model?.autoCompactPercent ?? defaults.model.autoCompactPercent),
       ),
+      visionEnabled: parsed.model?.visionEnabled ?? defaults.model.visionEnabled,
+      visionMmprojPath: parsed.model?.visionMmprojPath ?? defaults.model.visionMmprojPath,
+      visionDevice: parsed.model?.visionDevice === "gpu" ? "gpu" : "cpu",
+      visionMaxTokens:
+        typeof parsed.model?.visionMaxTokens === "number" &&
+        Number.isFinite(parsed.model.visionMaxTokens)
+          ? Math.max(0, Math.min(4096, Math.floor(parsed.model.visionMaxTokens)))
+          : defaults.model.visionMaxTokens,
     };
 
     const rawModels =

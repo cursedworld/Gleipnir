@@ -404,6 +404,11 @@ export const ModelTab: React.FC = () => {
               <span className="muted">
                 · {modelSettings.kvFormat} ·{" "}
                 {modelSettings.ecoMode ? t("model.profileEco") : t("model.profileFull")}
+                {strataMetrics?.engine.images
+                  ? " · Vision ✓"
+                  : modelSettings.visionEnabled
+                    ? " · Vision"
+                    : ""}
               </span>
             )}
           </div>
