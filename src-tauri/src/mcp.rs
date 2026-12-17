@@ -23,6 +23,7 @@ pub struct McpMessageEvent {
 pub struct McpExitEvent {
     pub id: String,
     pub code: i32,
+    pub stderr: Option<String>,
 }
 
 struct McpProcess {
@@ -33,6 +34,19 @@ struct McpProcess {
 #[derive(Default)]
 pub struct McpManager {
     procs: Arc<Mutex<HashMap<String, McpProcess>>>,
+}
+
+impl McpManager {
+    pub fn stop_all_sync(&self) {
+        if let Ok(mut guard) = self.procs.try_lock() {
+            let drained: Vec<McpProcess> = guard.drain().map(|(_, v)| v).collect();
+            for p in drained {
+                if let Some(pid) = p.pid {
+                    kill_process_tree(pid);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -130,13 +144,21 @@ pub async fn mcp_spawn(
         }
     });
 
-    // Drain stderr so child never blocks on a full pipe
+    // Capture trailing stderr (capped at 2048 bytes) so errors are surfaced in UI
+    let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stderr_buf_task = stderr_buf.clone();
     let stderr_task = tokio::spawn(async move {
         if let Some(mut err) = stderr {
             let mut buf = [0u8; 4096];
             while let Ok(n) = err.read(&mut buf).await {
                 if n == 0 {
                     break;
+                }
+                let mut guard = stderr_buf_task.lock().await;
+                guard.extend_from_slice(&buf[..n]);
+                if guard.len() > 2048 {
+                    let excess = guard.len() - 2048;
+                    guard.drain(0..excess);
                 }
             }
         }
@@ -151,7 +173,23 @@ pub async fn mcp_spawn(
         let _ = stderr_task.await;
         procs_wait.lock().await.remove(&id_wait);
         let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-        let _ = app_wait.emit("mcp-exit", McpExitEvent { id: id_wait, code });
+        let err_text = {
+            let guard = stderr_buf.lock().await;
+            let trimmed = String::from_utf8_lossy(&guard).trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        };
+        let _ = app_wait.emit(
+            "mcp-exit",
+            McpExitEvent {
+                id: id_wait,
+                code,
+                stderr: err_text,
+            },
+        );
     });
 
     Ok(())

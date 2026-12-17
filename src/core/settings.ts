@@ -7,6 +7,7 @@ export type UiLanguage = "ru" | "en";
 export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
 export type ThinkingEffort = "off" | "low" | "high" | "xhigh";
 export type UndeclaredToolCallsMode = "text" | "call";
+export type LocalModelProvider = "strata" | "openai-compatible";
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
@@ -17,8 +18,170 @@ export interface ProjectEntry {
   path: string;
 }
 
+export interface LocalModelProfile {
+  id: string;
+  name: string;
+  provider: LocalModelProvider;
+  baseUrl: string;
+  scriptPath: string;
+  scriptArgs: string[];
+  modelIdOverride?: string;
+  ecoMode: boolean;
+  maxContext: number;
+  kvFormat: KvCacheFormat;
+  customVramReserveMib: number | null;
+  temperature: number;
+  topP: number;
+  topK: number;
+  minP: number;
+  thinkingEffort: ThinkingEffort;
+  reasoningBudgetTokens: number;
+  draftConf: number;
+  specTokens: number;
+  idleUnloadS: number;
+  lazyLoad: boolean;
+  fitMaxTokens: boolean;
+  engineSilenceS: number;
+  undeclaredToolCalls: UndeclaredToolCallsMode;
+  apiMonitor: boolean;
+}
+
+export interface ModelTemplate {
+  id: string;
+  label: string;
+  provider: LocalModelProvider;
+  defaults: Omit<LocalModelProfile, "id">;
+}
+
+export const MODEL_TEMPLATES: ModelTemplate[] = [
+  {
+    id: "strata",
+    label: "Strata (.cmd)",
+    provider: "strata",
+    defaults: {
+      name: "Strata Local Model",
+      provider: "strata",
+      baseUrl: "http://127.0.0.1:8088/v1",
+      scriptPath: "",
+      scriptArgs: ["--server-only"],
+      ecoMode: false,
+      maxContext: 65536,
+      kvFormat: "int8",
+      customVramReserveMib: 1024,
+      temperature: 0.7,
+      topP: 0.95,
+      topK: 20,
+      minP: 0,
+      thinkingEffort: "high",
+      reasoningBudgetTokens: 0,
+      draftConf: 0.35,
+      specTokens: 2,
+      idleUnloadS: 0,
+      lazyLoad: false,
+      fitMaxTokens: true,
+      engineSilenceS: 300,
+      undeclaredToolCalls: "text",
+      apiMonitor: false,
+    },
+  },
+  {
+    id: "llamacpp",
+    label: "llama.cpp / скрипт",
+    provider: "openai-compatible",
+    defaults: {
+      name: "llama.cpp Server",
+      provider: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8080/v1",
+      scriptPath: "",
+      scriptArgs: [],
+      ecoMode: false,
+      maxContext: 65536,
+      kvFormat: "int8",
+      customVramReserveMib: null,
+      temperature: 0.7,
+      topP: 0.95,
+      topK: 40,
+      minP: 0.05,
+      thinkingEffort: "off",
+      reasoningBudgetTokens: 0,
+      draftConf: 0.35,
+      specTokens: 0,
+      idleUnloadS: 0,
+      lazyLoad: false,
+      fitMaxTokens: true,
+      engineSilenceS: 300,
+      undeclaredToolCalls: "text",
+      apiMonitor: false,
+    },
+  },
+  {
+    id: "ollama",
+    label: "Ollama",
+    provider: "openai-compatible",
+    defaults: {
+      name: "Ollama Local",
+      provider: "openai-compatible",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      scriptPath: "",
+      scriptArgs: [],
+      modelIdOverride: "",
+      ecoMode: false,
+      maxContext: 65536,
+      kvFormat: "int8",
+      customVramReserveMib: null,
+      temperature: 0.7,
+      topP: 0.95,
+      topK: 40,
+      minP: 0,
+      thinkingEffort: "off",
+      reasoningBudgetTokens: 0,
+      draftConf: 0.35,
+      specTokens: 0,
+      idleUnloadS: 0,
+      lazyLoad: false,
+      fitMaxTokens: true,
+      engineSilenceS: 300,
+      undeclaredToolCalls: "text",
+      apiMonitor: false,
+    },
+  },
+  {
+    id: "lmstudio",
+    label: "LM Studio",
+    provider: "openai-compatible",
+    defaults: {
+      name: "LM Studio",
+      provider: "openai-compatible",
+      baseUrl: "http://127.0.0.1:1234/v1",
+      scriptPath: "",
+      scriptArgs: [],
+      modelIdOverride: "",
+      ecoMode: false,
+      maxContext: 65536,
+      kvFormat: "int8",
+      customVramReserveMib: null,
+      temperature: 0.7,
+      topP: 0.95,
+      topK: 40,
+      minP: 0,
+      thinkingEffort: "off",
+      reasoningBudgetTokens: 0,
+      draftConf: 0.35,
+      specTokens: 0,
+      idleUnloadS: 0,
+      lazyLoad: false,
+      fitMaxTokens: true,
+      engineSilenceS: 300,
+      undeclaredToolCalls: "text",
+      apiMonitor: false,
+    },
+  },
+];
+
 export interface AppSettings {
   model: {
+    provider: LocalModelProvider;
+    modelIdOverride?: string;
     baseUrl: string;
     scriptPath: string;
     scriptArgs: string[];
@@ -45,6 +208,8 @@ export interface AppSettings {
     undeclaredToolCalls: UndeclaredToolCallsMode;
     apiMonitor: boolean;
   };
+  models: LocalModelProfile[];
+  activeModelId: string;
   ui: {
     showSpeedInHeader: boolean;
     showGpuInHeader: boolean;
@@ -89,37 +254,126 @@ export function ensureProjectForPath(projects: ProjectEntry[], targetPath: strin
   ];
 }
 
+export function profileFromModelSettings(
+  id: string,
+  name: string,
+  m: AppSettings["model"],
+): LocalModelProfile {
+  return {
+    id,
+    name,
+    provider: m.provider ?? "strata",
+    baseUrl: m.baseUrl,
+    scriptPath: m.scriptPath,
+    scriptArgs: [...m.scriptArgs],
+    modelIdOverride: m.modelIdOverride,
+    ecoMode: m.ecoMode,
+    maxContext: m.maxContext,
+    kvFormat: m.kvFormat,
+    customVramReserveMib: m.customVramReserveMib,
+    temperature: m.temperature,
+    topP: m.topP,
+    topK: m.topK,
+    minP: m.minP,
+    thinkingEffort: m.thinkingEffort,
+    reasoningBudgetTokens: m.reasoningBudgetTokens,
+    draftConf: m.draftConf,
+    specTokens: m.specTokens,
+    idleUnloadS: m.idleUnloadS,
+    lazyLoad: m.lazyLoad,
+    fitMaxTokens: m.fitMaxTokens,
+    engineSilenceS: m.engineSilenceS,
+    undeclaredToolCalls: m.undeclaredToolCalls,
+    apiMonitor: m.apiMonitor,
+  };
+}
+
+export function applyProfileToModelSettings(
+  current: AppSettings["model"],
+  profile: LocalModelProfile,
+): AppSettings["model"] {
+  return {
+    ...current,
+    provider: profile.provider,
+    modelIdOverride: profile.modelIdOverride,
+    baseUrl: profile.baseUrl,
+    scriptPath: profile.scriptPath,
+    scriptArgs: [...profile.scriptArgs],
+    ecoMode: profile.ecoMode,
+    maxContext: profile.maxContext,
+    kvFormat: profile.kvFormat,
+    customVramReserveMib: profile.customVramReserveMib,
+    temperature: profile.temperature,
+    topP: profile.topP,
+    topK: profile.topK,
+    minP: profile.minP,
+    thinkingEffort: profile.thinkingEffort,
+    reasoningBudgetTokens: profile.reasoningBudgetTokens,
+    draftConf: profile.draftConf,
+    specTokens: profile.specTokens,
+    idleUnloadS: profile.idleUnloadS,
+    lazyLoad: profile.lazyLoad,
+    fitMaxTokens: profile.fitMaxTokens,
+    engineSilenceS: profile.engineSilenceS,
+    undeclaredToolCalls: profile.undeclaredToolCalls,
+    apiMonitor: profile.apiMonitor,
+  };
+}
+
+export function syncActiveModelSettings(settings: AppSettings): AppSettings {
+  const models =
+    settings.models && settings.models.length > 0
+      ? settings.models
+      : [profileFromModelSettings("model_default", "Qwen4-35B-A3B (Strata)", settings.model)];
+  const active = models.find((p) => p.id === settings.activeModelId) ?? models[0];
+  return {
+    ...settings,
+    models,
+    activeModelId: active.id,
+    model: applyProfileToModelSettings(settings.model, active),
+  };
+}
+
 export function getDefaultSettings(appDataDir: string): AppSettings {
   const sep = appDataDir.includes("\\") ? "\\" : "/";
   const appSkillsDir = `${appDataDir.replace(/[\\/]+$/, "")}${sep}skills`;
+  const defaultModel: AppSettings["model"] = {
+    provider: "strata",
+    baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
+    scriptPath: DEFAULT_MODEL_CONFIG.scriptPath,
+    scriptArgs: [...DEFAULT_MODEL_CONFIG.scriptArgs],
+    autoStart: false,
+    ecoMode: true,
+    maxContext: 65536,
+    kvFormat: "int8",
+    customVramReserveMib: null,
+    autoCompactEnabled: true,
+    autoCompactPercent: 80,
+    temperature: 0.6,
+    topP: 0.95,
+    topK: 20,
+    minP: 0.0,
+    maxSteps: 60,
+    thinkingEffort: "off",
+    reasoningBudgetTokens: 0,
+    draftConf: 0.35,
+    specTokens: 2,
+    idleUnloadS: 0,
+    lazyLoad: false,
+    fitMaxTokens: true,
+    engineSilenceS: 300,
+    undeclaredToolCalls: "text",
+    apiMonitor: false,
+  };
+  const defaultProfile = profileFromModelSettings(
+    "model_default",
+    "Qwen4-35B-A3B (Strata)",
+    defaultModel,
+  );
   return {
-    model: {
-      baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
-      scriptPath: DEFAULT_MODEL_CONFIG.scriptPath,
-      scriptArgs: [...DEFAULT_MODEL_CONFIG.scriptArgs],
-      autoStart: false,
-      ecoMode: true,
-      maxContext: 65536,
-      kvFormat: "int8",
-      customVramReserveMib: null,
-      autoCompactEnabled: true,
-      autoCompactPercent: 80,
-      temperature: 0.6,
-      topP: 0.95,
-      topK: 20,
-      minP: 0.0,
-      maxSteps: 60,
-      thinkingEffort: "off",
-      reasoningBudgetTokens: 0,
-      draftConf: 0.35,
-      specTokens: 2,
-      idleUnloadS: 0,
-      lazyLoad: false,
-      fitMaxTokens: true,
-      engineSilenceS: 300,
-      undeclaredToolCalls: "text",
-      apiMonitor: false,
-    },
+    model: defaultModel,
+    models: [defaultProfile],
+    activeModelId: defaultProfile.id,
     ui: {
       showSpeedInHeader: true,
       showGpuInHeader: true,
@@ -153,6 +407,12 @@ function joinPath(base: string, ...parts: string[]): string {
   );
 }
 
+function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): ThinkingEffort {
+  if (raw === "medium") return "high";
+  if (raw === "off" || raw === "low" || raw === "high" || raw === "xhigh") return raw;
+  return fallback;
+}
+
 export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   const appDataDir = await bridge.getAppDataDir();
   const defaults = getDefaultSettings(appDataDir);
@@ -177,26 +437,47 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         : mergedApprovals.commandPolicy === "auto"
           ? "auto"
           : "review");
-    return {
+
+    const mergedModel: AppSettings["model"] = {
+      ...defaults.model,
+      ...(parsed.model ?? {}),
+      provider: parsed.model?.provider ?? "strata",
+      thinkingEffort: normalizeThinkingEffort(
+        parsed.model?.thinkingEffort,
+        defaults.model.thinkingEffort,
+      ),
+      autoCompactEnabled: parsed.model?.autoCompactEnabled ?? defaults.model.autoCompactEnabled,
+      autoCompactPercent: Math.max(
+        40,
+        Math.min(95, parsed.model?.autoCompactPercent ?? defaults.model.autoCompactPercent),
+      ),
+    };
+
+    const rawModels =
+      Array.isArray(parsed.models) && parsed.models.length > 0
+        ? parsed.models.map((p) => ({
+            ...profileFromModelSettings(p.id || "model_default", p.name || "Local Model", mergedModel),
+            ...p,
+            provider: p.provider ?? "strata",
+            thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, mergedModel.thinkingEffort),
+          }))
+        : [profileFromModelSettings("model_default", "Qwen4-35B-A3B (Strata)", mergedModel)];
+
+    const activeModelId =
+      parsed.activeModelId && rawModels.some((m) => m.id === parsed.activeModelId)
+        ? parsed.activeModelId
+        : rawModels[0].id;
+
+    return syncActiveModelSettings({
       ...defaults,
       ...parsed,
       lastWorkspace: lastWs,
       projects,
       executionPolicy: inferredPolicy,
       requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
-      model: {
-        ...defaults.model,
-        ...(parsed.model ?? {}),
-        thinkingEffort:
-          (parsed.model?.thinkingEffort as string | undefined) === "medium"
-            ? "high"
-            : (parsed.model?.thinkingEffort ?? defaults.model.thinkingEffort),
-        autoCompactEnabled: parsed.model?.autoCompactEnabled ?? defaults.model.autoCompactEnabled,
-        autoCompactPercent: Math.max(
-          40,
-          Math.min(95, parsed.model?.autoCompactPercent ?? defaults.model.autoCompactPercent),
-        ),
-      },
+      model: mergedModel,
+      models: rawModels,
+      activeModelId,
       ui: {
         ...defaults.ui,
         ...(parsed.ui ?? {}),
@@ -208,8 +489,8 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         disabled: parsed.skills?.disabled ?? {},
         enabledOverrides: parsed.skills?.enabledOverrides ?? {},
       },
-      approvals: { ...defaults.approvals, ...(parsed.approvals ?? {}) },
-    };
+      approvals: mergedApprovals,
+    });
   } catch {
     return defaults;
   }

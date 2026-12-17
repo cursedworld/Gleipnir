@@ -16,22 +16,28 @@ import {
   type UiTimelineItem,
 } from "../core/conversations";
 import { LlmClient, type ChatContentPart, type ChatMessage } from "../core/llm";
-import { createCallMcpTool, McpHub, type McpServerStatus } from "../core/mcp";
+import { createCallMcpTool, createMcpDirectTools, McpHub, type McpServerStatus } from "../core/mcp";
 import {
   importAntigravityPluginMcps,
+  importExternalMcps,
   loadMcpConfig,
   saveMcpConfig,
   type McpConfigFile,
+  type McpServerConfigEntry,
 } from "../core/mcpConfig";
 import { DEFAULT_MODEL_CONFIG, ModelManager, type ModelStatusSnapshot } from "../core/model";
 import { fetchStrataMetrics, type StrataMetricsSnapshot } from "../core/strataMetrics";
 import {
+  applyProfileToModelSettings,
   ensureProjectForPath,
   getDefaultSettings,
   loadSettings,
+  profileFromModelSettings,
   saveSettings,
+  syncActiveModelSettings,
   type AppSettings,
   type ExecutionPolicy,
+  type LocalModelProfile,
   type ThinkingEffort,
   type UiLanguage,
 } from "../core/settings";
@@ -70,6 +76,8 @@ const approvalStatesByChat = new Map<string, ApprovalState>();
 
 function syncModelManagerConfig(m: AppSettings["model"]): void {
   modelManager.updateConfig({
+    provider: m.provider,
+    modelIdOverride: m.modelIdOverride,
     baseUrl: m.baseUrl,
     scriptPath: m.scriptPath,
     scriptArgs: m.scriptArgs,
@@ -138,7 +146,12 @@ interface AppStoreState {
   skills: SkillEntry[];
   mcpConfig: McpConfigFile;
   mcpStatuses: McpServerStatus[];
-  mcpTools: Array<{ server: string; name: string; description: string }>;
+  mcpTools: Array<{
+    server: string;
+    name: string;
+    description: string;
+    inputSchema?: Record<string, unknown>;
+  }>;
   mcpPromptSection: string;
   modelStatus: ModelStatusSnapshot;
   strataMetrics: StrataMetricsSnapshot | null;
@@ -192,6 +205,10 @@ interface AppStoreState {
   setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
   setAutoCompact: (enabled: boolean, percent?: number) => Promise<void>;
   setExecutionPolicy: (policy: ExecutionPolicy) => Promise<void>;
+  switchActiveModel: (modelId: string) => Promise<void>;
+  addModelProfile: (profile: Omit<LocalModelProfile, "id">, switchTo?: boolean) => Promise<string>;
+  updateModelProfile: (profile: LocalModelProfile) => Promise<void>;
+  deleteModelProfile: (modelId: string) => Promise<void>;
   startModel: () => Promise<void>;
   stopModel: () => Promise<void>;
   restartModel: () => Promise<void>;
@@ -203,7 +220,12 @@ interface AppStoreState {
   updateSettings: (next: AppSettings) => Promise<void>;
   setLanguage: (lang: UiLanguage) => Promise<void>;
   saveMcpConfigObj: (cfg: McpConfigFile) => Promise<void>;
+  upsertMcpServer: (name: string, entry: McpServerConfigEntry, prevName?: string) => Promise<void>;
+  toggleMcpServer: (name: string, enabled: boolean) => Promise<void>;
+  deleteMcpServer: (name: string) => Promise<void>;
+  reconnectMcpServer: (name: string) => Promise<void>;
   importPluginMcps: () => Promise<number>;
+  importAllExternalMcps: () => Promise<{ addedCount: number; addedNames: string[] }>;
 
   refreshTasks: () => Promise<void>;
   killTask: (taskId: string) => Promise<void>;
@@ -643,6 +665,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       extraTools.push(...createWebTools());
     }
     if (mcpHub.hasReadyServers()) {
+      extraTools.push(...createMcpDirectTools(mcpHub, 40));
       extraTools.push(createCallMcpTool(mcpHub));
     }
     const mcpSection = mcpHub.describeForPrompt();
@@ -1128,6 +1151,92 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().updateSettings(next);
   },
 
+  switchActiveModel: async (modelId) => {
+    const cur = get().settings;
+    const target = cur.models.find((m) => m.id === modelId);
+    if (!target || cur.activeModelId === target.id) return;
+
+    const st = get().modelStatus.state;
+    if (st === "ready" || st === "starting") {
+      await modelManager.stop();
+    }
+
+    const next: AppSettings = syncActiveModelSettings({
+      ...cur,
+      activeModelId: target.id,
+      model: applyProfileToModelSettings(cur.model, target),
+    });
+    await saveSettings(bridge, next);
+    syncModelManagerConfig(next.model);
+    set({
+      settings: next,
+      pendingRestartForContext: false,
+      strataMetrics: null,
+    });
+    await modelManager.checkNow();
+  },
+
+  addModelProfile: async (profileInput, switchTo = true) => {
+    const cur = get().settings;
+    const id = makeId("mdl");
+    const newProfile: LocalModelProfile = { ...profileInput, id };
+    const nextModels = [...cur.models, newProfile];
+    const nextSettings: AppSettings = {
+      ...cur,
+      models: nextModels,
+    };
+    await saveSettings(bridge, nextSettings);
+    set({ settings: nextSettings });
+    if (switchTo) {
+      await get().switchActiveModel(id);
+    }
+    return id;
+  },
+
+  updateModelProfile: async (profile) => {
+    const cur = get().settings;
+    const nextModels = cur.models.map((m) => (m.id === profile.id ? profile : m));
+    const isActive = cur.activeModelId === profile.id;
+    const next: AppSettings = {
+      ...cur,
+      models: nextModels,
+      model: isActive ? applyProfileToModelSettings(cur.model, profile) : cur.model,
+    };
+    await get().updateSettings(next);
+  },
+
+  deleteModelProfile: async (modelId) => {
+    const cur = get().settings;
+    if (cur.models.length <= 1) return;
+    const remaining = cur.models.filter((m) => m.id !== modelId);
+    if (remaining.length === cur.models.length) return;
+
+    const wasActive = cur.activeModelId === modelId;
+    if (wasActive) {
+      const st = get().modelStatus.state;
+      if (st === "ready" || st === "starting") {
+        await modelManager.stop();
+      }
+    }
+
+    const nextActiveId = wasActive ? remaining[0].id : cur.activeModelId;
+    const next = syncActiveModelSettings({
+      ...cur,
+      models: remaining,
+      activeModelId: nextActiveId,
+    });
+    await saveSettings(bridge, next);
+    syncModelManagerConfig(next.model);
+    set({
+      settings: next,
+      pendingRestartForContext: false,
+      strataMetrics: wasActive ? null : get().strataMetrics,
+    });
+    if (wasActive) {
+      await modelManager.checkNow();
+    }
+  },
+
   startModel: async () => {
     syncModelManagerConfig(get().settings.model);
     set({ pendingRestartForContext: false });
@@ -1148,7 +1257,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   getModelLogTail: (lines = 120) => modelManager.logTail(lines),
 
   refreshStrataMetrics: async () => {
-    if (get().modelStatus.state !== "ready") {
+    if (
+      get().modelStatus.state !== "ready" ||
+      get().settings.model.provider !== "strata"
+    ) {
       if (get().strataMetrics !== null) {
         set({ strataMetrics: null });
       }
@@ -1203,13 +1315,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   updateSettings: async (next) => {
     const prev = get().settings;
-    await saveSettings(bridge, next);
-    void i18n.changeLanguage(next.language);
-    syncModelManagerConfig(next.model);
+    const activeExisting = next.models.find((m) => m.id === next.activeModelId);
+    const updatedModels = activeExisting
+      ? next.models.map((m) =>
+          m.id === activeExisting.id
+            ? profileFromModelSettings(activeExisting.id, activeExisting.name, next.model)
+            : m,
+        )
+      : next.models;
+    const synced: AppSettings = { ...next, models: updatedModels };
+    await saveSettings(bridge, synced);
+    void i18n.changeLanguage(synced.language);
+    syncModelManagerConfig(synced.model);
     const needRestart =
-      get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, next.model);
+      get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, synced.model);
     set((s) => ({
-      settings: next,
+      settings: synced,
       pendingRestartForContext: needRestart ? true : s.pendingRestartForContext,
     }));
   },
@@ -1225,11 +1346,86 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await mcpHub.startAll(cfg);
   },
 
+  upsertMcpServer: async (name, entry, prevName) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const cur = get().mcpConfig;
+    const nextServers = { ...cur.mcpServers };
+    if (prevName && prevName !== cleanName) {
+      delete nextServers[prevName];
+      await mcpHub.stopOne(prevName);
+    }
+    nextServers[cleanName] = entry;
+    const nextCfg: McpConfigFile = { mcpServers: nextServers };
+    await saveMcpConfig(bridge, nextCfg);
+    set({ mcpConfig: nextCfg });
+    if (entry.enabled === false) {
+      await mcpHub.stopOne(cleanName);
+    } else {
+      await mcpHub.startOne(cleanName, entry);
+    }
+  },
+
+  toggleMcpServer: async (name, enabled) => {
+    const cur = get().mcpConfig;
+    const existing = cur.mcpServers[name];
+    if (!existing) return;
+    const updated: McpServerConfigEntry = { ...existing, enabled };
+    const nextCfg: McpConfigFile = {
+      mcpServers: { ...cur.mcpServers, [name]: updated },
+    };
+    await saveMcpConfig(bridge, nextCfg);
+    set({ mcpConfig: nextCfg });
+    if (enabled) {
+      await mcpHub.startOne(name, updated);
+    } else {
+      await mcpHub.stopOne(name);
+    }
+  },
+
+  deleteMcpServer: async (name) => {
+    const cur = get().mcpConfig;
+    if (!cur.mcpServers[name]) return;
+    const nextServers = { ...cur.mcpServers };
+    delete nextServers[name];
+    const nextCfg: McpConfigFile = { mcpServers: nextServers };
+    await mcpHub.stopOne(name);
+    await saveMcpConfig(bridge, nextCfg);
+    set({ mcpConfig: nextCfg });
+  },
+
+  reconnectMcpServer: async (name) => {
+    const entry = get().mcpConfig.mcpServers[name];
+    if (!entry) return;
+    const enabledEntry: McpServerConfigEntry = { ...entry, enabled: true };
+    if (entry.enabled === false) {
+      const nextCfg: McpConfigFile = {
+        mcpServers: { ...get().mcpConfig.mcpServers, [name]: enabledEntry },
+      };
+      await saveMcpConfig(bridge, nextCfg);
+      set({ mcpConfig: nextCfg });
+    }
+    await mcpHub.restartOne(name, enabledEntry);
+  },
+
   importPluginMcps: async () => {
     const { config, addedCount } = await importAntigravityPluginMcps(bridge, get().mcpConfig);
     await saveMcpConfig(bridge, config);
     set({ mcpConfig: config });
     return addedCount;
+  },
+
+  importAllExternalMcps: async () => {
+    const res = await importExternalMcps(bridge, get().mcpConfig);
+    await saveMcpConfig(bridge, res.config);
+    set({ mcpConfig: res.config });
+    for (const name of res.addedNames) {
+      const entry = res.config.mcpServers[name];
+      if (entry && entry.enabled !== false) {
+        void mcpHub.startOne(name, entry);
+      }
+    }
+    return { addedCount: res.addedCount, addedNames: res.addedNames };
   },
 
   refreshTasks: async () => {

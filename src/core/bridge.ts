@@ -53,6 +53,7 @@ export interface McpMessageEvent {
 export interface McpExitEvent {
   id: string;
   code: number;
+  stderr?: string;
 }
 
 export type UnlistenFn = () => void;

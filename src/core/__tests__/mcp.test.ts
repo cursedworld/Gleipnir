@@ -2,13 +2,15 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { NodeBridge } from "../../../scripts/nodeBridge";
 import { runAgent } from "../agent";
+import type { HostBridge } from "../bridge";
 import type { LlmCallOptions, LlmClient, LlmResponse } from "../llm";
-import { createCallMcpTool, McpHub } from "../mcp";
+import { createCallMcpTool, createMcpDirectTools, McpHub } from "../mcp";
+import { importExternalMcps, parseMcpJsonSnippet } from "../mcpConfig";
 
 const FIXTURE_PATH = path.resolve(process.cwd(), "scripts", "fixtures", "echo-mcp.mjs");
 
-describe("McpHub stdio JSON-RPC integration", () => {
-  it("spawns echo-mcp.mjs, completes handshake, lists tools, and round-trips echo via agent", async () => {
+describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
+  it("spawns echo-mcp.mjs, exposes direct OpenAI tools, and round-trips Cyrillic via agent", async () => {
     const bridge = new NodeBridge();
     const hub = new McpHub(bridge);
 
@@ -25,16 +27,21 @@ describe("McpHub stdio JSON-RPC integration", () => {
 
       expect(hub.hasReadyServers()).toBe(true);
       const statuses = hub.getStatuses();
-      expect(statuses).toEqual([
-        { name: "echo_srv", status: "ready", error: null, toolCount: 1 },
-      ]);
+      expect(statuses).toHaveLength(1);
+      expect(statuses[0].name).toBe("echo_srv");
+      expect(statuses[0].status).toBe("ready");
+      expect(statuses[0].toolCount).toBe(1);
+      expect(statuses[0].tools[0].name).toBe("echo");
       expect(hub.describeForPrompt()).toContain("echo_srv: echo");
 
-      // Direct round-trip with Cyrillic text
-      const echoed = await hub.callTool("echo_srv", "echo", { text: "тест" });
-      expect(echoed).toBe("тест");
+      // Direct MCP tool wrapper exposes real schema + invokes hub
+      const directTools = createMcpDirectTools(hub);
+      expect(directTools).toHaveLength(1);
+      expect(directTools[0].name).toBe("mcp__echo_srv__echo");
+      const directResult = await directTools[0].execute({ text: "блендер" }, {} as never);
+      expect(directResult).toBe("блендер");
 
-      // Through runAgent with scripted LLM calling call_mcp_tool
+      // Through runAgent calling the direct MCP tool
       let step = 0;
       const fakeLlm = {
         chatCompletion: async (_opts: LlmCallOptions): Promise<LlmResponse> => {
@@ -46,12 +53,8 @@ describe("McpHub stdio JSON-RPC integration", () => {
               toolCalls: [
                 {
                   id: "mcp_1",
-                  name: "call_mcp_tool",
-                  argumentsRaw: JSON.stringify({
-                    ServerName: "echo_srv",
-                    ToolName: "echo",
-                    Arguments: { text: "тест" },
-                  }),
+                  name: "mcp__echo_srv__echo",
+                  argumentsRaw: JSON.stringify({ text: "тест" }),
                 },
               ],
               usage: { promptTokens: 50, completionTokens: 20, totalTokens: 70, estimated: true },
@@ -81,7 +84,7 @@ describe("McpHub stdio JSON-RPC integration", () => {
         mode: "execute",
         messages: [{ role: "user", content: "вызови echo через MCP с текстом тест" }],
         mcpSection: hub.describeForPrompt(),
-        extraTools: [createCallMcpTool(hub)],
+        extraTools: [...createMcpDirectTools(hub), createCallMcpTool(hub)],
       });
 
       const toolMsg = agentRes.messages.find((m) => m.role === "tool" && m.tool_call_id === "mcp_1");
@@ -91,4 +94,125 @@ describe("McpHub stdio JSON-RPC integration", () => {
       await hub.stopAll();
     }
   }, 15_000);
+
+  it("supports Streamable HTTP MCP transport with JSON and SSE responses", async () => {
+    const fakeBridge = {
+      onMcpMessage: async () => () => {},
+      onMcpExit: async () => () => {},
+      mcpKill: async () => {},
+      fetch: async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          id?: number;
+          method?: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (body.method === "initialize") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json", "Mcp-Session-Id": "sess_1" },
+            },
+          );
+        }
+        if (body.method === "notifications/initialized") {
+          return new Response("", { status: 202 });
+        }
+        if (body.method === "tools/list") {
+          const sse = `event: message\ndata: ${JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: "get_scene",
+                  description: "Inspect Blender scene",
+                  inputSchema: { type: "object", properties: { detail: { type: "boolean" } } },
+                },
+              ],
+            },
+          })}\n\n`;
+          return new Response(sse, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        if (body.method === "tools/call") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { content: [{ type: "text", text: "Cube, Camera, Light" }] },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    } as unknown as HostBridge;
+
+    const hub = new McpHub(fakeBridge);
+    await hub.startOne("blender_http", {
+      type: "http",
+      url: "http://127.0.0.1:8080/mcp",
+      enabled: true,
+    });
+
+    expect(hub.getStatuses()[0].status).toBe("ready");
+    expect(hub.getStatuses()[0].toolCount).toBe(1);
+    const out = await hub.callTool("blender_http", "get_scene", { detail: true });
+    expect(out).toBe("Cube, Camera, Light");
+    await hub.stopAll();
+  });
+
+  it("parses JSON snippets and imports blender + unityMCP from external configs", async () => {
+    const single = parseMcpJsonSnippet(
+      JSON.stringify({ command: "uvx", args: ["mcp-for-blender"] }),
+      "blender",
+    );
+    expect(single.blender).toEqual({
+      type: "stdio",
+      command: "uvx",
+      args: ["mcp-for-blender"],
+      enabled: true,
+    });
+
+    const files = new Map<string, string>([
+      [
+        "C:\\mock\\.gemini\\config\\mcp_config.json",
+        JSON.stringify({
+          mcpServers: {
+            unityMCP: { serverUrl: "http://127.0.0.1:8080/mcp", type: "http", disabled: false },
+            blender: { command: "uvx", args: ["mcp-for-blender"] },
+          },
+        }),
+      ],
+    ]);
+
+    const fakeBridge = {
+      fsStat: async (p: string) => ({
+        exists: files.has(p),
+        is_dir: false,
+        is_file: files.has(p),
+        size: 0,
+        modified_ms: 0,
+      }),
+      fsReadText: async (p: string) => ({ content: files.get(p) ?? "", total_lines: 1 }),
+      fsListDir: async () => [],
+    } as unknown as HostBridge;
+
+    const res = await importExternalMcps(
+      fakeBridge,
+      { mcpServers: {} },
+      {
+        configFiles: ["C:\\mock\\.gemini\\config\\mcp_config.json"],
+        pluginsRoot: "C:\\mock\\missing_plugins",
+      },
+    );
+
+    expect(res.addedCount).toBe(2);
+    expect(res.config.mcpServers.blender.command).toBe("uvx");
+    expect(res.config.mcpServers.unityMCP.type).toBe("http");
+    expect(res.config.mcpServers.unityMCP.url).toBe("http://127.0.0.1:8080/mcp");
+  });
 });

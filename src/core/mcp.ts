@@ -15,6 +15,7 @@ export interface McpServerStatus {
   status: McpServerStatusState;
   error: string | null;
   toolCount: number;
+  tools: Array<{ name: string; description: string }>;
 }
 
 interface PendingRpc {
@@ -26,14 +27,80 @@ interface PendingRpc {
 interface ServerRuntime {
   name: string;
   config: McpServerConfigEntry;
+  transport: "stdio" | "http";
   status: McpServerStatusState;
   error: string | null;
   tools: McpToolInfo[];
   nextId: number;
   pending: Map<number, PendingRpc>;
+  httpSessionId?: string;
 }
 
-const RPC_TIMEOUT_MS = 30_000;
+const INIT_TIMEOUT_MS = 90_000;
+const CALL_TIMEOUT_MS = 60_000;
+const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+
+function isHttpEntry(entry: McpServerConfigEntry): boolean {
+  return entry.type === "http" || (Boolean(entry.url) && !entry.command);
+}
+
+function parseSseJsonRpc(bodyText: string, expectedId?: number): unknown {
+  const lines = bodyText.split(/\r?\n/);
+  let lastParsed: unknown = null;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const obj = JSON.parse(payload) as { id?: number; result?: unknown; error?: unknown };
+      lastParsed = obj;
+      if (expectedId !== undefined && obj.id === expectedId) {
+        return obj;
+      }
+    } catch {
+      // ignore non-json SSE data lines
+    }
+  }
+  return lastParsed;
+}
+
+export function sanitizeMcpSchema(schema?: Record<string, unknown>): Record<string, unknown> {
+  if (!schema || typeof schema !== "object") {
+    return { type: "object", properties: {} };
+  }
+  const properties =
+    schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)
+      ? schema.properties
+      : {};
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter((r): r is string => typeof r === "string")
+    : undefined;
+  return {
+    type: "object",
+    properties,
+    ...(required && required.length > 0 ? { required } : {}),
+  };
+}
+
+function summarizeSchemaParams(schema?: Record<string, unknown>): string {
+  if (!schema || typeof schema !== "object") return "";
+  const props = schema.properties as Record<string, unknown> | undefined;
+  if (!props || typeof props !== "object") return "";
+  const reqSet = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter((x): x is string => typeof x === "string")
+      : [],
+  );
+  const keys = Object.keys(props).slice(0, 6);
+  if (keys.length === 0) return "";
+  const formatted = keys.map((k) => (reqSet.has(k) ? `${k}*` : k));
+  return formatted.join(", ");
+}
+
+function safeToolToken(s: string): string {
+  return s.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "") || "tool";
+}
 
 export class McpHub {
   private readonly bridge: HostBridge;
@@ -63,6 +130,7 @@ export class McpHub {
       status: s.status,
       error: s.error,
       toolCount: s.tools.length,
+      tools: s.tools.map((t) => ({ name: t.name, description: t.description })),
     }));
   }
 
@@ -73,8 +141,18 @@ export class McpHub {
     return false;
   }
 
-  listAllTools(): Array<{ server: string; name: string; description: string }> {
-    const out: Array<{ server: string; name: string; description: string }> = [];
+  listAllTools(): Array<{
+    server: string;
+    name: string;
+    description: string;
+    inputSchema?: Record<string, unknown>;
+  }> {
+    const out: Array<{
+      server: string;
+      name: string;
+      description: string;
+      inputSchema?: Record<string, unknown>;
+    }> = [];
     for (const s of this.servers.values()) {
       if (s.status !== "ready" || s.tools.length === 0) continue;
       for (const tool of s.tools) {
@@ -82,6 +160,7 @@ export class McpHub {
           server: s.name,
           name: tool.name,
           description: tool.description || "",
+          inputSchema: tool.inputSchema,
         });
       }
     }
@@ -94,10 +173,12 @@ export class McpHub {
       if (s.status !== "ready" || s.tools.length === 0) continue;
       const toolStrs = s.tools.map((t) => {
         const desc = t.description.replace(/\s+/g, " ").trim();
-        const short = desc.length > 80 ? `${desc.slice(0, 77)}...` : desc;
-        return short ? `${t.name} (${short})` : t.name;
+        const short = desc.length > 72 ? `${desc.slice(0, 69)}...` : desc;
+        const params = summarizeSchemaParams(t.inputSchema);
+        const sig = params ? `${t.name}(${params})` : t.name;
+        return short ? `${sig}: ${short}` : sig;
       });
-      lines.push(`- ${s.name}: ${toolStrs.join(", ")}`);
+      lines.push(`- ${s.name}: ${toolStrs.join("; ")}`);
     }
     return lines.join("\n");
   }
@@ -112,14 +193,17 @@ export class McpHub {
       this.unlistenExit = await this.bridge.onMcpExit((ev) => {
         const rt = this.servers.get(ev.id);
         if (!rt) return;
+        const detail = ev.stderr
+          ? `Process exited (code ${ev.code}): ${ev.stderr.slice(-400)}`
+          : `Process exited with code ${ev.code}`;
         for (const [, p] of rt.pending) {
           clearTimeout(p.timer);
-          p.reject(new Error(`MCP server '${ev.id}' exited (code ${ev.code})`));
+          p.reject(new Error(`MCP server '${ev.id}' ${detail}`));
         }
         rt.pending.clear();
         if (rt.status !== "stopped") {
           rt.status = "error";
-          rt.error = `Process exited with code ${ev.code}`;
+          rt.error = detail;
           this.notify();
         }
       });
@@ -158,24 +242,91 @@ export class McpHub {
     }
   }
 
+  private async sendHttpRpc(
+    rt: ServerRuntime,
+    payload: Record<string, unknown>,
+    timeoutMs: number,
+    expectResponse: boolean,
+  ): Promise<unknown> {
+    const url = rt.config.url?.trim();
+    if (!url) throw new Error(`MCP HTTP server '${rt.name}' has no url`);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...(rt.config.headers ?? {}),
+      };
+      if (rt.httpSessionId) {
+        headers["Mcp-Session-Id"] = rt.httpSessionId;
+      }
+
+      const res = await this.bridge.fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      const sid = res.headers.get("mcp-session-id") ?? res.headers.get("Mcp-Session-Id");
+      if (sid) rt.httpSessionId = sid;
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 300) || res.statusText}`);
+      }
+
+      if (!expectResponse || res.status === 202 || res.status === 204) {
+        return undefined;
+      }
+
+      const text = await res.text();
+      if (!text.trim()) return undefined;
+
+      const ctype = (res.headers.get("content-type") ?? "").toLowerCase();
+      type HttpRpcMsg = { result?: unknown; error?: { code?: number; message?: string } };
+      let msg: HttpRpcMsg | null = null;
+      if (ctype.includes("text/event-stream") || text.trimStart().startsWith("event:") || text.trimStart().startsWith("data:")) {
+        msg = parseSseJsonRpc(text, typeof payload.id === "number" ? payload.id : undefined) as HttpRpcMsg | null;
+      } else {
+        msg = JSON.parse(text) as HttpRpcMsg;
+      }
+
+      if (msg?.error) {
+        throw new Error(`MCP error ${msg.error.code ?? ""}: ${msg.error.message ?? "Unknown error"}`);
+      }
+      return msg?.result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async sendRequest(
     rt: ServerRuntime,
     method: string,
     params?: Record<string, unknown>,
+    timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
   ): Promise<unknown> {
     const id = rt.nextId++;
-    const payload = JSON.stringify({
+    const payloadObj: Record<string, unknown> = {
       jsonrpc: "2.0",
       id,
       method,
       ...(params !== undefined ? { params } : {}),
-    });
+    };
 
+    if (rt.transport === "http") {
+      return this.sendHttpRpc(rt, payloadObj, timeoutMs, true);
+    }
+
+    const payload = JSON.stringify(payloadObj);
     const promise = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         rt.pending.delete(id);
-        reject(new Error(`MCP request '${method}' to '${rt.name}' timed out after 30s`));
-      }, RPC_TIMEOUT_MS);
+        reject(new Error(`MCP request '${method}' to '${rt.name}' timed out after ${Math.round(timeoutMs / 1000)}s`));
+      }, timeoutMs);
       rt.pending.set(id, { resolve, reject, timer });
     });
 
@@ -188,12 +339,16 @@ export class McpHub {
     method: string,
     params?: Record<string, unknown>,
   ): Promise<void> {
-    const payload = JSON.stringify({
+    const payloadObj: Record<string, unknown> = {
       jsonrpc: "2.0",
       method,
       ...(params !== undefined ? { params } : {}),
-    });
-    await this.bridge.mcpSend(rt.name, payload);
+    };
+    if (rt.transport === "http") {
+      await this.sendHttpRpc(rt, payloadObj, 10_000, false).catch(() => {});
+      return;
+    }
+    await this.bridge.mcpSend(rt.name, JSON.stringify(payloadObj));
   }
 
   async startAll(config: McpConfigFile): Promise<void> {
@@ -206,6 +361,7 @@ export class McpHub {
       const rt: ServerRuntime = {
         name,
         config: entry,
+        transport: isHttpEntry(entry) ? "http" : "stdio",
         status: "starting",
         error: null,
         tools: [],
@@ -216,30 +372,81 @@ export class McpHub {
     }
     this.notify();
 
-    await Promise.all(
-      Array.from(this.servers.values()).map((rt) => this.startSingle(rt)),
-    );
+    await Promise.all(Array.from(this.servers.values()).map((rt) => this.startSingle(rt)));
+  }
+
+  async startOne(name: string, entry: McpServerConfigEntry): Promise<void> {
+    await this.stopOne(name);
+    if (entry.enabled === false) return;
+    await this.ensureListeners();
+
+    const rt: ServerRuntime = {
+      name,
+      config: entry,
+      transport: isHttpEntry(entry) ? "http" : "stdio",
+      status: "starting",
+      error: null,
+      tools: [],
+      nextId: 1,
+      pending: new Map(),
+    };
+    this.servers.set(name, rt);
+    this.notify();
+    await this.startSingle(rt);
+  }
+
+  async stopOne(name: string): Promise<void> {
+    const rt = this.servers.get(name);
+    if (rt) {
+      rt.status = "stopped";
+      for (const [, p] of rt.pending) {
+        clearTimeout(p.timer);
+        p.reject(new Error(`MCP server '${name}' stopped`));
+      }
+      rt.pending.clear();
+      this.servers.delete(name);
+      if (rt.transport === "stdio") {
+        await this.bridge.mcpKill(name).catch(() => {});
+      }
+      this.notify();
+    } else {
+      await this.bridge.mcpKill(name).catch(() => {});
+    }
+  }
+
+  async restartOne(name: string, entry: McpServerConfigEntry): Promise<void> {
+    await this.startOne(name, { ...entry, enabled: true });
   }
 
   private async startSingle(rt: ServerRuntime): Promise<void> {
     try {
-      await this.bridge.mcpSpawn(
-        rt.name,
-        rt.config.command,
-        rt.config.args ?? [],
-        rt.config.env,
-        rt.config.cwd,
-      );
+      if (rt.transport === "stdio") {
+        if (!rt.config.command?.trim()) {
+          throw new Error("Missing command for stdio MCP server");
+        }
+        await this.bridge.mcpSpawn(
+          rt.name,
+          rt.config.command,
+          rt.config.args ?? [],
+          rt.config.env,
+          rt.config.cwd,
+        );
+      }
 
-      await this.sendRequest(rt, "initialize", {
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "Gleipnir", version: "0.1.0" },
-      });
+      await this.sendRequest(
+        rt,
+        "initialize",
+        {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "Gleipnir", version: "0.3.0" },
+        },
+        INIT_TIMEOUT_MS,
+      );
 
       await this.sendNotification(rt, "notifications/initialized");
 
-      const listRes = (await this.sendRequest(rt, "tools/list", {})) as {
+      const listRes = (await this.sendRequest(rt, "tools/list", {}, DEFAULT_RPC_TIMEOUT_MS)) as {
         tools?: Array<{
           name?: string;
           description?: string;
@@ -257,8 +464,10 @@ export class McpHub {
       rt.status = "ready";
       rt.error = null;
     } catch (err) {
-      rt.status = "error";
-      rt.error = err instanceof Error ? err.message : String(err);
+      if (rt.status !== "stopped") {
+        rt.status = "error";
+        rt.error = err instanceof Error ? err.message : String(err);
+      }
     }
     this.notify();
   }
@@ -276,17 +485,24 @@ export class McpHub {
       throw new Error(`MCP server '${serverName}' is not ready (status: ${rt.status})`);
     }
 
-    const res = (await this.sendRequest(rt, "tools/call", {
-      name: toolName,
-      arguments: args,
-    })) as {
+    const res = (await this.sendRequest(
+      rt,
+      "tools/call",
+      {
+        name: toolName,
+        arguments: args,
+      },
+      CALL_TIMEOUT_MS,
+    )) as {
       content?: Array<{ type?: string; text?: string; [k: string]: unknown }>;
       isError?: boolean;
     };
 
     const items = Array.isArray(res?.content) ? res.content : [];
     const flattened = items
-      .map((item) => (item.type === "text" && typeof item.text === "string" ? item.text : JSON.stringify(item)))
+      .map((item) =>
+        item.type === "text" && typeof item.text === "string" ? item.text : JSON.stringify(item),
+      )
       .join("\n");
 
     if (res?.isError) {
@@ -296,9 +512,10 @@ export class McpHub {
   }
 
   async stopAll(): Promise<void> {
-    const names = Array.from(this.servers.keys());
+    const stdioNames: string[] = [];
     for (const rt of this.servers.values()) {
       rt.status = "stopped";
+      if (rt.transport === "stdio") stdioNames.push(rt.name);
       for (const [, p] of rt.pending) {
         clearTimeout(p.timer);
         p.reject(new Error("MCP hub stopped"));
@@ -307,7 +524,7 @@ export class McpHub {
     }
     this.servers.clear();
 
-    for (const name of names) {
+    for (const name of stdioNames) {
       await this.bridge.mcpKill(name).catch(() => {});
     }
 
@@ -321,6 +538,42 @@ export class McpHub {
     }
     this.notify();
   }
+}
+
+/**
+ * Exposes each ready MCP server's tools directly as first-class OpenAI function tools
+ * (`mcp__<server>__<tool>`) with their exact JSON schemas so local models like Qwen4
+ * can invoke Blender / Unity / Playwright tools accurately on the first attempt.
+ */
+export function createMcpDirectTools(hub: McpHub, maxDirectTools = 40): AgentTool[] {
+  const all = hub.listAllTools();
+  const seen = new Set<string>();
+  const out: AgentTool[] = [];
+
+  for (const item of all) {
+    if (out.length >= maxDirectTools) break;
+    const rawName = `mcp__${safeToolToken(item.server)}__${safeToolToken(item.name)}`;
+    let toolName = rawName.slice(0, 64);
+    let suffix = 2;
+    while (seen.has(toolName)) {
+      toolName = `${rawName.slice(0, 60)}_${suffix++}`;
+    }
+    seen.add(toolName);
+
+    const server = item.server;
+    const remoteTool = item.name;
+    out.push({
+      name: toolName,
+      description: `[MCP ${server}] ${item.description || remoteTool}`,
+      readOnly: false,
+      planAllowed: false,
+      parameters: sanitizeMcpSchema(item.inputSchema),
+      async execute(args) {
+        return hub.callTool(server, remoteTool, args);
+      },
+    });
+  }
+  return out;
 }
 
 export function createCallMcpTool(hub: McpHub): AgentTool {

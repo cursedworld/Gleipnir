@@ -1,5 +1,10 @@
 import type { HostBridge } from "./bridge";
-import type { KvCacheFormat, ThinkingEffort, UndeclaredToolCallsMode } from "./settings";
+import type {
+  KvCacheFormat,
+  LocalModelProvider,
+  ThinkingEffort,
+  UndeclaredToolCallsMode,
+} from "./settings";
 
 export type ModelState = "stopped" | "starting" | "ready" | "error";
 
@@ -33,6 +38,8 @@ export interface StrataLaunchSettings {
 }
 
 export interface ModelConfig extends Partial<StrataLaunchSettings> {
+  provider?: LocalModelProvider;
+  modelIdOverride?: string;
   baseUrl: string;
   scriptPath: string;
   scriptArgs: string[];
@@ -64,8 +71,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   kvFormat: "int8",
 };
 
-// Calibrated from Strata qwen4_fit.py + live RTX 4070 Super logs & screenshots:
-// 3,745 slots = 4.12 GiB (1.13 MiB/slot), init 16K int8 KV = 205 MiB, fixed trunk + DFlash2 + WDDM ≈ 5,632 MiB
+// Calibrated from Strata qwen4_fit.py + live RTX 4070 Super logs (01:56:02: 7.49 GiB free -> 5,340 slots @ 896 MiB reserve)
 const KV_BYTES_PER_TOKEN: Record<string, number> = {
   fp16: 20_480,
   int8: 10_560,
@@ -75,7 +81,7 @@ const KV_BYTES_PER_TOKEN: Record<string, number> = {
 };
 const INDEXER_BYTES_PER_TOKEN = 1_280;
 const GDN_STATE_BYTES = 62_914_560; // 30 * 32 * 128 * 128 * 4 (~60 MiB)
-const NON_EXPERT_FIXED_MIB = 5_632; // dense trunk + projections + CUDA ctx + DFlash2 draft + WDDM overhead
+const NON_EXPERT_FIXED_MIB = 5_200; // dense trunk + projections + CUDA ctx + DFlash2 draft + post-cache + WDDM
 const EXPERT_SLOT_MIB = 1.13;
 const INITIAL_KV_GROW_MIB = 205; // elastic K/V starts around 16K cells (~0.20 GiB)
 
@@ -410,7 +416,11 @@ export class ModelManager {
       const res = await this.bridge.fetch(url, { method: "GET", signal: controller.signal });
       if (res.ok) {
         const json = (await res.json()) as { data?: Array<{ id?: string }> };
-        const id = json.data?.[0]?.id ?? null;
+        const override = this.config.modelIdOverride?.trim();
+        const ids = (json.data ?? []).map((d) => d.id).filter((x): x is string => Boolean(x));
+        const id = override
+          ? (ids.find((x) => x === override) ?? override)
+          : (ids[0] ?? null);
         if (id) {
           this.startingSince = null;
           this.emit({
@@ -483,30 +493,37 @@ export class ModelManager {
     try {
       let launchScript = this.config.scriptPath;
       let launchArgs = this.config.scriptArgs;
+      const provider = this.config.provider ?? "strata";
 
-      const generated = await prepareStrataLauncher(this.bridge, this.config.scriptPath, {
-        maxContext: desiredContext,
-        ecoMode: desiredEco,
-        kvFormat: this.config.kvFormat,
-        customVramReserveMib: this.config.customVramReserveMib,
-        temperature: this.config.temperature,
-        topP: this.config.topP,
-        topK: this.config.topK,
-        minP: this.config.minP,
-        thinkingEffort: this.config.thinkingEffort,
-        reasoningBudgetTokens: this.config.reasoningBudgetTokens,
-        draftConf: this.config.draftConf,
-        specTokens: this.config.specTokens,
-        idleUnloadS: this.config.idleUnloadS,
-        lazyLoad: this.config.lazyLoad,
-        fitMaxTokens: this.config.fitMaxTokens,
-        engineSilenceS: this.config.engineSilenceS,
-        undeclaredToolCalls: this.config.undeclaredToolCalls,
-        apiMonitor: this.config.apiMonitor,
-      }).catch(() => null);
-      if (generated) {
-        launchScript = generated.scriptPath;
-        launchArgs = generated.args;
+      if (provider === "strata") {
+        const generated = await prepareStrataLauncher(this.bridge, this.config.scriptPath, {
+          maxContext: desiredContext,
+          ecoMode: desiredEco,
+          kvFormat: this.config.kvFormat,
+          customVramReserveMib: this.config.customVramReserveMib,
+          temperature: this.config.temperature,
+          topP: this.config.topP,
+          topK: this.config.topK,
+          minP: this.config.minP,
+          thinkingEffort: this.config.thinkingEffort,
+          reasoningBudgetTokens: this.config.reasoningBudgetTokens,
+          draftConf: this.config.draftConf,
+          specTokens: this.config.specTokens,
+          idleUnloadS: this.config.idleUnloadS,
+          lazyLoad: this.config.lazyLoad,
+          fitMaxTokens: this.config.fitMaxTokens,
+          engineSilenceS: this.config.engineSilenceS,
+          undeclaredToolCalls: this.config.undeclaredToolCalls,
+          apiMonitor: this.config.apiMonitor,
+        }).catch(() => null);
+        if (generated) {
+          launchScript = generated.scriptPath;
+          launchArgs = generated.args;
+        }
+      } else if (!launchScript.trim()) {
+        throw new Error(
+          `External server at ${this.config.baseUrl} is not reachable. Start it manually or set a launch script.`,
+        );
       }
 
       await this.bridge.modelStart(launchScript, launchArgs);

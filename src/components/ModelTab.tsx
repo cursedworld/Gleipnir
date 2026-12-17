@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { computeVramPlan } from "../core/model";
-import { CONTEXT_PRESETS } from "../core/settings";
+import {
+  CONTEXT_PRESETS,
+  MODEL_TEMPLATES,
+  type LocalModelProfile,
+  type LocalModelProvider,
+} from "../core/settings";
 import { useAppStore } from "../store/appStore";
 import { HardwareMonitor } from "./HardwareMonitor";
 
@@ -10,8 +16,16 @@ export const ModelTab: React.FC = () => {
   const modelStatus = useAppStore((s) => s.modelStatus);
   const strataMetrics = useAppStore((s) => s.strataMetrics);
   const modelSettings = useAppStore((s) => s.settings.model);
+  const models = useAppStore((s) => s.settings.models);
+  const activeModelId = useAppStore((s) => s.settings.activeModelId);
+  const isRunning = useAppStore((s) => s.isRunning);
   const pendingRestartForContext = useAppStore((s) => s.pendingRestartForContext);
+
   const setContextPreset = useAppStore((s) => s.setContextPreset);
+  const switchActiveModel = useAppStore((s) => s.switchActiveModel);
+  const addModelProfile = useAppStore((s) => s.addModelProfile);
+  const updateModelProfile = useAppStore((s) => s.updateModelProfile);
+  const deleteModelProfile = useAppStore((s) => s.deleteModelProfile);
   const startModel = useAppStore((s) => s.startModel);
   const stopModel = useAppStore((s) => s.stopModel);
   const restartModel = useAppStore((s) => s.restartModel);
@@ -20,9 +34,27 @@ export const ModelTab: React.FC = () => {
 
   const [logsOpen, setLogsOpen] = useState(false);
   const [logs, setLogs] = useState("");
-  const [busyAction, setBusyAction] = useState<"start" | "stop" | "restart" | null>(null);
+  const [busyAction, setBusyAction] = useState<"start" | "stop" | "restart" | "switch" | null>(
+    null,
+  );
 
-  const runAction = async (kind: "start" | "stop" | "restart", fn: () => Promise<void>) => {
+  // Add / Edit local model form state
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [mName, setMName] = useState("");
+  const [mProvider, setMProvider] = useState<LocalModelProvider>("strata");
+  const [mBaseUrl, setMBaseUrl] = useState("http://127.0.0.1:8088/v1");
+  const [mScriptPath, setMScriptPath] = useState("");
+  const [mArgsText, setMArgsText] = useState("--server-only");
+  const [mModelIdOverride, setMModelIdOverride] = useState("");
+  const [mMaxContext, setMMaxContext] = useState(65536);
+
+  const activeProfile = models.find((m) => m.id === activeModelId) ?? models[0];
+
+  const runAction = async (
+    kind: "start" | "stop" | "restart" | "switch",
+    fn: () => Promise<void>,
+  ) => {
     if (busyAction) return;
     setBusyAction(kind);
     try {
@@ -43,7 +75,7 @@ export const ModelTab: React.FC = () => {
 
   useEffect(() => {
     void refreshStrataMetrics();
-  }, [refreshStrataMetrics]);
+  }, [refreshStrataMetrics, activeModelId]);
 
   useEffect(() => {
     if (!logsOpen) return;
@@ -52,7 +84,89 @@ export const ModelTab: React.FC = () => {
     return () => clearInterval(timer);
   }, [logsOpen, refreshLogs]);
 
+  const applyTemplate = (tplId: string) => {
+    const tpl = MODEL_TEMPLATES.find((x) => x.id === tplId);
+    if (!tpl) return;
+    setMName(tpl.defaults.name);
+    setMProvider(tpl.defaults.provider);
+    setMBaseUrl(tpl.defaults.baseUrl);
+    setMScriptPath(tpl.defaults.scriptPath);
+    setMArgsText(tpl.defaults.scriptArgs.join(" "));
+    setMModelIdOverride(tpl.defaults.modelIdOverride ?? "");
+    setMMaxContext(tpl.defaults.maxContext);
+  };
+
+  const openAddForm = () => {
+    setEditingId(null);
+    applyTemplate("strata");
+    setFormOpen(true);
+  };
+
+  const openEditForm = () => {
+    if (!activeProfile) return;
+    setEditingId(activeProfile.id);
+    setMName(activeProfile.name);
+    setMProvider(activeProfile.provider);
+    setMBaseUrl(activeProfile.baseUrl);
+    setMScriptPath(activeProfile.scriptPath);
+    setMArgsText(activeProfile.scriptArgs.join(" "));
+    setMModelIdOverride(activeProfile.modelIdOverride ?? "");
+    setMMaxContext(activeProfile.maxContext);
+    setFormOpen(true);
+  };
+
+  const handleBrowseScript = async () => {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "Scripts / Executables", extensions: ["cmd", "bat", "ps1", "exe"] }],
+      });
+      if (typeof selected === "string" && selected) {
+        setMScriptPath(selected);
+        if (!mName.trim() || mName === "Strata Local Model" || mName === "llama.cpp Server") {
+          const parts = selected.split(/[\\/]/).filter(Boolean);
+          const parent = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+          if (parent) setMName(parent);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveModelForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = mName.trim() || "Local Model";
+    const parsedArgs = mArgsText.trim() ? mArgsText.trim().split(/\s+/) : [];
+    const baseTemplate =
+      editingId && activeProfile
+        ? activeProfile
+        : (MODEL_TEMPLATES.find((x) => x.provider === mProvider) ?? MODEL_TEMPLATES[0]).defaults;
+
+    const payload: Omit<LocalModelProfile, "id"> = {
+      ...baseTemplate,
+      name: cleanName,
+      provider: mProvider,
+      baseUrl: mBaseUrl.trim() || "http://127.0.0.1:8088/v1",
+      scriptPath: mScriptPath.trim(),
+      scriptArgs: parsedArgs,
+      modelIdOverride: mModelIdOverride.trim() || undefined,
+      maxContext: mMaxContext,
+    };
+
+    setFormOpen(false);
+    if (editingId) {
+      await updateModelProfile({ ...payload, id: editingId });
+    } else {
+      await runAction("switch", async () => {
+        await addModelProfile(payload, true);
+      });
+    }
+  };
+
   const statusLabel = t(`model.${modelStatus.state}`);
+  const isStrata = modelSettings.provider !== "openai-compatible";
   const vramPlan = computeVramPlan(modelSettings.maxContext, {
     ecoMode: modelSettings.ecoMode,
     kvFormat: modelSettings.kvFormat,
@@ -62,6 +176,179 @@ export const ModelTab: React.FC = () => {
   return (
     <div className="model-tab">
       <div className="info-card">
+        <div className="model-switcher-row">
+          <select
+            className="text-input model-switcher-select"
+            value={activeModelId}
+            disabled={busyAction !== null || isRunning}
+            onChange={(e) => {
+              const targetId = e.target.value;
+              void runAction("switch", () => switchActiveModel(targetId));
+            }}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} ({m.provider === "strata" ? "Strata" : "API"})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            title={t("models.add")}
+            disabled={busyAction !== null}
+            onClick={openAddForm}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            title={t("models.edit")}
+            disabled={busyAction !== null}
+            onClick={openEditForm}
+          >
+            ✎
+          </button>
+          {models.length > 1 && (
+            <button
+              type="button"
+              className="btn btn-danger btn-xs"
+              title={t("app.delete")}
+              disabled={busyAction !== null || isRunning}
+              onClick={() => void runAction("switch", () => deleteModelProfile(activeModelId))}
+            >
+              ×
+            </button>
+          )}
+        </div>
+
+        {formOpen && (
+          <form className="model-form-card" onSubmit={(e) => void handleSaveModelForm(e)}>
+            <div className="mcp-form-head">
+              <strong>{editingId ? t("models.edit") : t("models.add")}</strong>
+              <button type="button" className="icon-btn" onClick={() => setFormOpen(false)}>
+                ×
+              </button>
+            </div>
+
+            {!editingId && (
+              <div className="mcp-preset-row">
+                {MODEL_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="preset-pill"
+                    onClick={() => applyTemplate(tpl.id)}
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="form-row-2">
+              <label className="form-field">
+                <span>{t("models.name")}</span>
+                <input
+                  className="text-input"
+                  value={mName}
+                  onChange={(e) => setMName(e.target.value)}
+                />
+              </label>
+
+              <label className="form-field">
+                <span>{t("models.provider")}</span>
+                <select
+                  className="text-input"
+                  value={mProvider}
+                  onChange={(e) => setMProvider(e.target.value as LocalModelProvider)}
+                >
+                  <option value="strata">Strata (Qwen4 / .cmd)</option>
+                  <option value="openai-compatible">OpenAI-compatible (llama.cpp / Ollama / LM Studio)</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="form-field">
+              <span>{t("settings.baseUrl")}</span>
+              <input
+                className="text-input mono"
+                value={mBaseUrl}
+                onChange={(e) => setMBaseUrl(e.target.value)}
+              />
+            </label>
+
+            <label className="form-field">
+              <span>{t("models.scriptOptional")}</span>
+              <div className="input-with-btn">
+                <input
+                  className="text-input mono"
+                  placeholder="D:\test-models\...\Start.cmd"
+                  value={mScriptPath}
+                  onChange={(e) => setMScriptPath(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => void handleBrowseScript()}
+                >
+                  …
+                </button>
+              </div>
+            </label>
+
+            <div className="form-row-2">
+              <label className="form-field">
+                <span>{t("settings.scriptArgs")}</span>
+                <input
+                  className="text-input mono"
+                  value={mArgsText}
+                  onChange={(e) => setMArgsText(e.target.value)}
+                />
+              </label>
+
+              <label className="form-field">
+                <span>{t("models.modelIdOverride")}</span>
+                <input
+                  className="text-input mono"
+                  placeholder="auto"
+                  value={mModelIdOverride}
+                  onChange={(e) => setMModelIdOverride(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label className="form-field">
+              <span>{t("settings.maxContext")}</span>
+              <select
+                className="text-input"
+                value={mMaxContext}
+                onChange={(e) => setMMaxContext(Number(e.target.value) || 65536)}
+              >
+                {CONTEXT_PRESETS.map((p) => (
+                  <option key={p} value={p}>
+                    {Math.round(p / 1024)}K ({p.toLocaleString()})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="btn-row">
+              <button type="submit" className="btn btn-primary btn-xs">
+                {t("app.save")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setFormOpen(false)}
+              >
+                {t("app.cancel")}
+              </button>
+            </div>
+          </form>
+        )}
+
         <div className="info-row">
           <span className={`status-badge state-${modelStatus.state}`}>
             <span className={`dot dot-${modelStatus.state}`} />
@@ -70,7 +357,11 @@ export const ModelTab: React.FC = () => {
           <div className="btn-row">
             <button
               className="btn btn-primary btn-xs"
-              disabled={busyAction !== null || modelStatus.state === "starting" || modelStatus.state === "ready"}
+              disabled={
+                busyAction !== null ||
+                modelStatus.state === "starting" ||
+                modelStatus.state === "ready"
+              }
               onClick={() => void runAction("start", startModel)}
             >
               ▶ {t("model.start")}
@@ -82,7 +373,9 @@ export const ModelTab: React.FC = () => {
             >
               ■ {t("model.stop")}
             </button>
-            {(pendingRestartForContext || modelStatus.state === "ready" || modelStatus.state === "error") && (
+            {(pendingRestartForContext ||
+              modelStatus.state === "ready" ||
+              modelStatus.state === "error") && (
               <button
                 className="btn btn-secondary btn-xs"
                 disabled={busyAction !== null}
@@ -106,35 +399,47 @@ export const ModelTab: React.FC = () => {
                 {Math.round(preset / 1024)}K
               </button>
             ))}
-            <span className="muted">
-              · {modelSettings.kvFormat} ·{" "}
-              {modelSettings.ecoMode ? t("model.profileEco") : t("model.profileFull")}
-            </span>
+            {isStrata && (
+              <span className="muted">
+                · {modelSettings.kvFormat} ·{" "}
+                {modelSettings.ecoMode ? t("model.profileEco") : t("model.profileFull")}
+              </span>
+            )}
           </div>
         </div>
 
-        <div className={`vram-plan-box ${vramPlan.vramOverflowWarning ? "vram-warn" : ""}`}>
-          <div className="vram-plan-title">{t("model.vramBudget")}</div>
-          <div className="vram-plan-text">
-            {t("model.vramSummary", {
-              kv: vramPlan.kvFormat,
-              kvMib: vramPlan.kvMib.toLocaleString(),
-              startupSlots: vramPlan.startupExpertSlots.toLocaleString(),
-              slots: vramPlan.expertCacheSlots.toLocaleString(),
-              expGib: vramPlan.expertCacheGib.toFixed(2),
-              reserveMib: vramPlan.vramReserveMib.toLocaleString(),
-              freeGib: Math.max(0, vramPlan.guaranteedFreeMib / 1024).toFixed(2),
-            })}
+        {isStrata ? (
+          <div className={`vram-plan-box ${vramPlan.vramOverflowWarning ? "vram-warn" : ""}`}>
+            <div className="vram-plan-title">{t("model.vramBudget")}</div>
+            <div className="vram-plan-text">
+              {t("model.vramSummary", {
+                kv: vramPlan.kvFormat,
+                kvMib: vramPlan.kvMib.toLocaleString(),
+                startupSlots: vramPlan.startupExpertSlots.toLocaleString(),
+                slots: vramPlan.expertCacheSlots.toLocaleString(),
+                expGib: vramPlan.expertCacheGib.toFixed(2),
+                reserveMib: vramPlan.vramReserveMib.toLocaleString(),
+                freeGib: Math.max(0, vramPlan.guaranteedFreeMib / 1024).toFixed(2),
+              })}
+            </div>
+            {vramPlan.vramOverflowWarning && (
+              <div className="vram-overflow-msg">{t("model.vramOverflowWarning")}</div>
+            )}
           </div>
-          {vramPlan.vramOverflowWarning && (
-            <div className="vram-overflow-msg">{t("model.vramOverflowWarning")}</div>
-          )}
-        </div>
+        ) : (
+          <div className="vram-plan-box">
+            <div className="vram-plan-title">{t("models.endpoint")}</div>
+            <div className="vram-plan-text">
+              {modelSettings.baseUrl}
+              {modelStatus.modelId ? ` · ${modelStatus.modelId}` : ""}
+            </div>
+          </div>
+        )}
 
         {modelStatus.error && <div className="notice-bar notice-error">{modelStatus.error}</div>}
       </div>
 
-      <HardwareMonitor metrics={strataMetrics} />
+      {isStrata && <HardwareMonitor metrics={strataMetrics} />}
 
       <div className="log-collapsible">
         <button className="pane-toolbar log-toggle-btn" onClick={() => setLogsOpen((v) => !v)}>

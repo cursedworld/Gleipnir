@@ -10,6 +10,7 @@ export interface McpToolSummary {
   server: string;
   name: string;
   description: string;
+  inputSchema?: Record<string, unknown>;
 }
 
 export interface ContextBreakdownInput {
@@ -110,11 +111,18 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const mcpToolItems = input.mcpTools.map((t) => ({
     server: t.server,
     name: t.name,
-    tokens: estimateTokens(`${t.server}:${t.name} ${t.description}`),
+    tokens: estimateTokens(
+      JSON.stringify({
+        name: `mcp__${t.server}__${t.name}`,
+        description: t.description,
+        parameters: t.inputSchema ?? { type: "object", properties: {} },
+      }),
+    ),
   }));
+  const directMcpTokens = mcpToolItems.slice(0, 40).reduce((sum, it) => sum + it.tokens, 0);
   const mcpToolsTokens =
     input.mcpTools.length > 0
-      ? estimateTokens(JSON.stringify([toToolDefinition(CALL_MCP_TOOL_STUB)]))
+      ? estimateTokens(JSON.stringify([toToolDefinition(CALL_MCP_TOOL_STUB)])) + directMcpTokens
       : 0;
 
   const enabledSkills = input.skills

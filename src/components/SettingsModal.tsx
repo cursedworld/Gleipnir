@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { McpConfigFile } from "../core/mcpConfig";
 import { computeVramPlan } from "../core/model";
 import {
   CONTEXT_PRESETS,
@@ -13,6 +12,7 @@ import {
   type UndeclaredToolCallsMode,
 } from "../core/settings";
 import { useAppStore, type SettingsSection } from "../store/appStore";
+import { McpSettingsPane } from "./McpSettingsPane";
 
 const COMPACT_PRESETS = [60, 70, 80, 90];
 
@@ -23,20 +23,13 @@ export const SettingsModal: React.FC = () => {
   const setOpen = useAppStore((s) => s.setSettingsOpen);
   const settings = useAppStore((s) => s.settings);
   const skills = useAppStore((s) => s.skills);
-  const mcpConfig = useAppStore((s) => s.mcpConfig);
-  const mcpStatuses = useAppStore((s) => s.mcpStatuses);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const reloadSkills = useAppStore((s) => s.reloadSkills);
   const toggleSkill = useAppStore((s) => s.toggleSkill);
-  const saveMcpConfigObj = useAppStore((s) => s.saveMcpConfigObj);
-  const importPluginMcps = useAppStore((s) => s.importPluginMcps);
 
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [argsText, setArgsText] = useState(settings.model.scriptArgs.join(" "));
   const [rootsText, setRootsText] = useState(settings.skills.roots.join("\n"));
-  const [mcpJson, setMcpJson] = useState(JSON.stringify(mcpConfig, null, 2));
-  const [mcpError, setMcpError] = useState<string | null>(null);
-  const [mcpNotice, setMcpNotice] = useState<string | null>(null);
   const [skillQuery, setSkillQuery] = useState("");
   const [section, setSection] = useState<SettingsSection>(initialSection);
 
@@ -46,11 +39,8 @@ export const SettingsModal: React.FC = () => {
       setDraft(settings);
       setArgsText(settings.model.scriptArgs.join(" "));
       setRootsText(settings.skills.roots.join("\n"));
-      setMcpJson(JSON.stringify(mcpConfig, null, 2));
-      setMcpError(null);
-      setMcpNotice(null);
     }
-  }, [open, initialSection, settings, mcpConfig]);
+  }, [open, initialSection, settings]);
 
   const filteredSkills = useMemo(() => {
     const q = skillQuery.trim().toLowerCase();
@@ -73,19 +63,6 @@ export const SettingsModal: React.FC = () => {
   });
 
   const handleSave = async () => {
-    let parsedMcp: McpConfigFile | null = null;
-    try {
-      const obj = JSON.parse(mcpJson) as Partial<McpConfigFile>;
-      if (!obj || typeof obj !== "object" || typeof obj.mcpServers !== "object") {
-        setMcpError(t("settings.invalidJson"));
-        return;
-      }
-      parsedMcp = { mcpServers: obj.mcpServers ?? {} };
-    } catch {
-      setMcpError(t("settings.invalidJson"));
-      return;
-    }
-
     const nextSettings: AppSettings = {
       ...draft,
       model: {
@@ -103,17 +80,8 @@ export const SettingsModal: React.FC = () => {
     };
 
     await updateSettings(nextSettings);
-    await saveMcpConfigObj(parsedMcp);
     await reloadSkills();
     setOpen(false);
-  };
-
-  const handleImportMcps = async () => {
-    const count = await importPluginMcps();
-    const updated = useAppStore.getState().mcpConfig;
-    setMcpJson(JSON.stringify(updated, null, 2));
-    setMcpError(null);
-    setMcpNotice(t("settings.importedMsg", { count }));
   };
 
   return (
@@ -685,43 +653,7 @@ export const SettingsModal: React.FC = () => {
             </div>
           )}
 
-          {section === "mcp" && (
-            <div className="form-grid">
-              {mcpStatuses.length > 0 && (
-                <div className="mcp-status-list">
-                  {mcpStatuses.map((st) => (
-                    <div key={st.name} className="info-row">
-                      <span className="mono">{st.name}</span>
-                      <span
-                        className={`tool-status ${
-                          st.status === "ready" ? "ok" : st.status === "error" ? "err" : "run"
-                        }`}
-                        title={st.error ?? undefined}
-                      >
-                        {st.status} ({st.toolCount})
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="btn-row">
-                <button className="btn btn-secondary btn-sm" onClick={() => void handleImportMcps()}>
-                  {t("settings.importPlugins")}
-                </button>
-                {mcpNotice && <span className="status-pill">{mcpNotice}</span>}
-                {mcpError && <span className="notice-error">{mcpError}</span>}
-              </div>
-              <textarea
-                className="text-input mono mcp-textarea"
-                rows={14}
-                value={mcpJson}
-                onChange={(e) => {
-                  setMcpJson(e.target.value);
-                  setMcpError(null);
-                }}
-              />
-            </div>
-          )}
+          {section === "mcp" && <McpSettingsPane />}
 
           {section === "general" && (
             <div className="form-grid">

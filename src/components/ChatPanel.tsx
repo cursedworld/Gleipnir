@@ -246,6 +246,8 @@ export const ChatPanel: React.FC = () => {
   const pendingQuestion = useAppStore((s) => s.pendingQuestion);
 
   const modelStatus = useAppStore((s) => s.modelStatus);
+  const models = useAppStore((s) => s.settings.models);
+  const activeModelId = useAppStore((s) => s.settings.activeModelId);
   const strataMetrics = useAppStore((s) => s.strataMetrics);
   const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
   const showGpuInHeader = useAppStore((s) => s.settings.ui.showGpuInHeader);
@@ -467,6 +469,7 @@ export const ChatPanel: React.FC = () => {
   const ringOffset = ringCircumference * (1 - ctxPctExact / 100);
   const displayedTps = isRunning && liveTps > 0 ? liveTps : lastTps;
   const projectName = basenameOfPath(activeConversation.workspacePath || "Gleipnir");
+  const activeModelProfile = models.find((m) => m.id === activeModelId) ?? models[0];
 
   const panelButtons: Array<{ id: RightTab; icon: string; title: string }> = [
     { id: "files", icon: "▤", title: t("tabs.files") },
@@ -547,9 +550,12 @@ export const ChatPanel: React.FC = () => {
           <button
             className="model-pill"
             onClick={() => openRightTab("model")}
-            title={modelStatus.modelId ?? t(`model.${modelStatus.state}`)}
+            title={modelStatus.modelId ?? activeModelProfile?.name ?? t(`model.${modelStatus.state}`)}
           >
             <span className={`dot dot-${modelStatus.state}`} />
+            {models.length > 1 && activeModelProfile && (
+              <span className="model-pill-name truncate">{activeModelProfile.name}</span>
+            )}
             <span>{t(`model.${modelStatus.state}`)}</span>
           </button>
 

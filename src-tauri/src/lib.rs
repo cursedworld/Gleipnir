@@ -53,6 +53,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                app_handle.state::<mcp::McpManager>().stop_all_sync();
                 app_handle.state::<model::ModelManager>().stop_sync();
             }
         });

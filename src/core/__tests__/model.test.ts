@@ -7,6 +7,7 @@ import {
   prepareEcoLauncher,
   prepareStrataLauncher,
 } from "../model";
+import { getDefaultSettings, syncActiveModelSettings } from "../settings";
 
 function makeMockBridge() {
   const files = new Map<string, string>();
@@ -192,5 +193,45 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     const afterRestart = await mgr.restart();
     expect(starts).toBe(1);
     expect(afterRestart.state).toBe("starting");
+  });
+
+  it("supports multi-model profiles and openai-compatible provider with modelIdOverride", async () => {
+    const defaults = getDefaultSettings("C:\\AppData\\com.denis.gleipnir");
+    const second = {
+      ...defaults.models[0],
+      id: "model_ollama",
+      name: "Ollama Qwen",
+      provider: "openai-compatible" as const,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      scriptPath: "",
+      modelIdOverride: "qwen2.5-coder:32b",
+    };
+    const synced = syncActiveModelSettings({
+      ...defaults,
+      models: [...defaults.models, second],
+      activeModelId: "model_ollama",
+    });
+    expect(synced.model.provider).toBe("openai-compatible");
+    expect(synced.model.baseUrl).toBe("http://127.0.0.1:11434/v1");
+    expect(synced.model.modelIdOverride).toBe("qwen2.5-coder:32b");
+
+    const mockBridge = {
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ data: [{ id: "llama3:8b" }, { id: "qwen2.5-coder:32b" }] }),
+          { status: 200 },
+        ),
+    } as unknown as HostBridge;
+
+    const mgr = new ModelManager(mockBridge, {
+      provider: "openai-compatible",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      scriptPath: "",
+      scriptArgs: [],
+      modelIdOverride: "qwen2.5-coder:32b",
+    });
+    const snap = await mgr.checkNow();
+    expect(snap.state).toBe("ready");
+    expect(snap.modelId).toBe("qwen2.5-coder:32b");
   });
 });

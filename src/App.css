@@ -2396,6 +2396,220 @@ body,
   gap: 6px;
 }
 
+/* Visual MCP Manager & Multi-Model Switcher */
+.mcp-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mcp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-presets-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-subhead {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.mcp-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mcp-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #141419;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.mcp-preset-chip:hover:not(:disabled) {
+  background: #1d1d26;
+  border-color: var(--accent);
+}
+
+.mcp-preset-chip.added {
+  opacity: 0.55;
+  cursor: default;
+  color: var(--ok);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.mcp-form-card,
+.model-form-card {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mcp-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.input-with-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.input-with-btn .text-input {
+  flex: 1;
+}
+
+.mcp-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcp-card {
+  background: #121216;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-card.disabled {
+  opacity: 0.65;
+}
+
+.mcp-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcp-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.mcp-type-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #202029;
+  color: var(--text-muted);
+}
+
+.mcp-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mcp-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.mcp-toggle-label input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.mcp-card-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mcp-card-error {
+  font-size: 11.5px;
+  color: var(--err);
+  background: rgba(248, 113, 113, 0.08);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  border-radius: 7px;
+  padding: 6px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mcp-tools-list {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.mcp-tool-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.mcp-tool-name {
+  font-family: var(--mono);
+  color: #93bdff;
+  flex-shrink: 0;
+}
+
+.mcp-tool-desc {
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.model-switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.model-switcher-select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+.model-pill-name {
+  max-width: 130px;
+  color: var(--text);
+  font-weight: 500;
+}
+
 .skills-settings {
   display: flex;
   flex-direction: column;
