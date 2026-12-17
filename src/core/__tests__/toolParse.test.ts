@@ -19,6 +19,15 @@ describe("toolParse", () => {
     }
   });
 
+  it("requires complete XML and keeps text fields literal", () => {
+    const start = "<tool_call><function=write_file><parameter=Content>false";
+    for (const suffix of ["", "</function></tool_call>", "</parameter></tool_call>", "</parameter></function>"]) {
+      expect(extractFallbackToolCalls(start + suffix).toolCalls).toEqual([]);
+    }
+    const result = extractFallbackToolCalls(start + "</parameter></function></tool_call>");
+    expect(JSON.parse(result.toolCalls[0].argumentsRaw).Content).toBe("false");
+  });
+
   it("extracts JSON tool_call blocks", () => {
     const raw = `<tool_call>\n{"name": "get_weather", "arguments": {"city": "Kyiv"}}\n</tool_call>`;
     const res = extractFallbackToolCalls(raw);

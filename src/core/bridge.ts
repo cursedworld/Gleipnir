@@ -1,6 +1,7 @@
 export interface ReadTextResult {
   content: string;
   total_lines: number;
+  has_bom?: boolean;
 }
 
 export interface DirEntry {
@@ -99,7 +100,7 @@ export interface HostBridge {
   onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn>;
 
   modelStart(scriptPath: string, args: string[]): Promise<number>;
-  modelStop(port?: number): Promise<boolean>;
+  modelStop(): Promise<boolean>;
   modelLogTail(lines?: number): Promise<string>;
 
   fetch(input: string, init?: RequestInit): Promise<Response>;

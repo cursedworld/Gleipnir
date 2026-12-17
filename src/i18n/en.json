@@ -120,6 +120,8 @@
     "saved": "Saved",
     "unsaved": "Unsaved",
     "saveHint": "Ctrl+S to save",
+    "discard": "Discard unsaved changes and reload from disk?",
+    "conflict": "File changed on disk. Copy your edits before reloading.",
     "emptyDir": "Empty folder"
   },
   "artifacts": {

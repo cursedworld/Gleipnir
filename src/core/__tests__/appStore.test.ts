@@ -1,0 +1,200 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAppStore } from "../../store/appStore";
+import { createEmptyConversation, saveConversation } from "../conversations";
+import { ModelManager } from "../model";
+import type { ChatMessage } from "../llm";
+
+const get = useAppStore.getState;
+const bridge = get().bridge;
+const files = new Map<string, string>();
+const ready = { ...get().modelStatus, state: "ready" as const, modelId: "fake" };
+
+function sse(content: string, finish_reason = "stop") {
+  const data = JSON.stringify({ choices: [{ delta: { content }, finish_reason }] });
+  return new Response(`data: ${data}\n\ndata: [DONE]\n\n`);
+}
+
+function call(name: string, args: object) {
+  return `<tool_call>${JSON.stringify({ name, arguments: args })}</tool_call>`;
+}
+
+beforeEach(() => {
+  files.clear();
+  useAppStore.setState(useAppStore.getInitialState(), true);
+  const settings = get().settings;
+  useAppStore.setState({
+    settings: { ...settings, model: { ...settings.model, provider: "openai-compatible" } },
+    modelStatus: ready,
+    activeConversation: createEmptyConversation("C:/ws"),
+  });
+  vi.spyOn(ModelManager.prototype, "checkNow").mockResolvedValue(ready);
+  vi.spyOn(bridge, "getAppDataDir").mockResolvedValue("C:/mock");
+  vi.spyOn(bridge, "fsStat").mockImplementation(async (path) => ({
+    exists: files.has(path) || path === "C:/mock/conversations",
+    is_dir: path === "C:/mock/conversations", is_file: files.has(path),
+    size: 0, modified_ms: 0,
+  }));
+  vi.spyOn(bridge, "fsListDir").mockImplementation(async (dir) =>
+    [...files.keys()].filter((path) => path.startsWith(dir + "/")).map((path) => ({
+      name: path.slice(dir.length + 1), path, is_dir: false, size: 0, modified_ms: 0,
+    })),
+  );
+  vi.spyOn(bridge, "fsReadText").mockImplementation(async (path) => {
+    if (!files.has(path)) throw new Error("missing");
+    return { content: files.get(path)!, total_lines: 1 };
+  });
+  vi.spyOn(bridge, "fsWriteText").mockImplementation(async (path, content) => {
+    files.set(path, content);
+  });
+  vi.spyOn(bridge, "fsRemoveFile").mockImplementation(async (path) => { files.delete(path); });
+  vi.spyOn(bridge, "fetch").mockImplementation(async () => sse("done"));
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("chat lifecycle with offline SSE fixtures", () => {
+  it("rejects a truncated XML write and missing Content, but allows an explicit empty string", async () => {
+    files.set("C:/ws/test.txt", "keep");
+    const partial = "<tool_call><function=write_file><parameter=Path>test.txt</parameter>" +
+      "<parameter=Overwrite>true</parameter><parameter=Content>cut";
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(partial, "length"));
+    await get().sendMessage("partial");
+    expect(files.get("C:/ws/test.txt")).toBe("keep");
+    const args = { Path: "test.txt", Overwrite: true };
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(call("write_file", args)));
+    await get().sendMessage("missing");
+    expect(files.get("C:/ws/test.txt")).toBe("keep");
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(call("write_file", { ...args, Content: "" })));
+    await get().sendMessage("clear");
+    expect(files.get("C:/ws/test.txt")).toBe("");
+  });
+
+  it("consumes approval only on acceptance and exposes execution tools exactly for that run", async () => {
+    useAppStore.setState({ settings: { ...get().settings, requirePlanApproval: true } });
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(call("exit_plan_mode", { plan: "p" })));
+    await get().sendMessage("plan");
+    const plan = get().activeConversation.uiItems.find((i) => i.kind === "plan")!;
+    useAppStore.setState({ modelStatus: { ...ready, state: "stopped", modelId: null } });
+    vi.mocked(ModelManager.prototype.checkNow).mockResolvedValueOnce(get().modelStatus);
+    await get().proceedPlan(plan.id);
+    expect(get().activeConversation.uiItems.find((i) => i.id === plan.id)).toEqual(plan);
+    useAppStore.setState({ modelStatus: ready });
+    await get().proceedPlan(plan.id);
+    expect(get().activeConversation.mode).toBe("execute");
+    const request = JSON.parse(String(vi.mocked(bridge.fetch).mock.lastCall?.[1]?.body));
+    expect(request.tools.some((t: { function: { name: string } }) => t.function.name === "write_file")).toBe(true);
+    await get().sendMessage("another task");
+    expect(get().activeConversation.mode).toBe("plan");
+  });
+
+  it("persists completed actions after a later connection failure", async () => {
+    vi.mocked(bridge.fetch)
+      .mockResolvedValueOnce(sse(call("write_file", { Path: "out", Content: "ok" })))
+      .mockRejectedValueOnce(new Error("offline"));
+    await get().sendMessage("write");
+    const conv = get().activeConversation;
+    const saved = JSON.parse(files.get(`C:/mock/conversations/${conv.id}.json`)!);
+    expect(files.get("C:/ws/out")).toBe("ok");
+    expect(saved.messages.map((m: ChatMessage) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
+    expect(saved.messages[3].tool_call_id).toBe(saved.messages[2].tool_calls[0].id);
+  });
+
+  it("pairs cancelled tools without executing them", async () => {
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(
+      call("list_dir", { Path: "." }) + call("write_file", { Path: "skip", Content: "bad" }),
+    ));
+    const unsubscribe = useAppStore.subscribe((s) => {
+      if (s.activeConversation.uiItems.some((i) => i.kind === "tool" && i.done)) s.stopAgent();
+    });
+    try {
+      await get().sendMessage("cancel");
+    } finally {
+      unsubscribe();
+    }
+    const messages = get().activeConversation.messages;
+    const ids = messages.find((m) => m.tool_calls)?.tool_calls?.map((tc) => tc.id);
+    expect(ids).toHaveLength(2);
+    expect(messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id)).toEqual(ids);
+    expect(files.has("C:/ws/skip")).toBe(false);
+  });
+
+  it("accepts one concurrent send and leaves unaccepted drafts intact", async () => {
+    const accepted = vi.fn();
+    const ignored = vi.fn();
+    await Promise.all([
+      get().sendMessage("one", [], { onAccepted: accepted }),
+      get().sendMessage("two", [], { onAccepted: ignored }),
+    ]);
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(ignored).not.toHaveBeenCalled();
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+    const status = { ...ready, state: "stopped" as const, modelId: null };
+    useAppStore.setState({ modelStatus: status });
+    vi.mocked(ModelManager.prototype.checkNow).mockResolvedValueOnce(status);
+    await get().sendMessage("offline", [], { onAccepted: ignored });
+    expect(ignored).not.toHaveBeenCalled();
+    expect(get().isRunning).toBe(false);
+  });
+
+  it("keeps the lock through saving and releases it after a failed save", async () => {
+    let release!: () => void;
+    const saving = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(bridge.fsWriteText).mockImplementationOnce(async () => {
+      await saving;
+      throw new Error("disk full");
+    });
+    const pending = get().sendMessage("first");
+    await vi.waitFor(() => expect(bridge.fsWriteText).toHaveBeenCalled());
+    expect(get().isRunning).toBe(true);
+    await get().sendMessage("blocked");
+    release();
+    await pending;
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+    expect(get().isRunning).toBe(false);
+    expect(get().activeConversation.uiItems).toContainEqual(
+      expect.objectContaining({ kind: "notice", text: expect.stringContaining("disk full") }),
+    );
+  });
+
+  it("retains each result when fallback tool IDs repeat", async () => {
+    vi.mocked(bridge.fetch)
+      .mockResolvedValueOnce(sse(call("list_dir", { Path: "dir1" })))
+      .mockResolvedValueOnce(sse(call("list_dir", { Path: "dir2" })));
+    await get().sendMessage("list");
+    const cards = get().activeConversation.uiItems.filter((i) => i.kind === "tool");
+    expect(cards[0].output).toContain("dir1");
+    expect(cards[1].output).toContain("dir2");
+    expect(cards[0].callId).not.toBe(cards[1].callId);
+  });
+
+  it("loads matching project memory, skills and counter after deleting the current chat", async () => {
+    const next = { ...createEmptyConversation("C:/other"), lastContextTokens: 42 };
+    await saveConversation(bridge, next);
+    await saveConversation(bridge, get().activeConversation);
+    await get().reloadMemory();
+    useAppStore.setState({ lastContextTokens: 9000, skills: [
+      { name: "old", description: "", path: "old", root: "C:/ws", enabled: true, deprecated: false },
+    ] });
+    await get().deleteChat(get().activeConversation.id);
+    expect(get().activeConversation.id).toBe(next.id);
+    expect(get().memoryBundle?.projectPath).toBe("C:/other/GLEIPNIR.md");
+    expect(get().lastContextTokens).toBe(42);
+    expect(get().skills).toEqual([]);
+  });
+
+  it("skips unsafe splits and persists the new token estimate across reload", async () => {
+    const messages: ChatMessage[] = [{ role: "system", content: "prompt" }];
+    for (let i = 0; i < 8; i++) messages.push({ role: i % 2 ? "assistant" : "user", content: "text ".repeat(100) });
+    const conv = { ...get().activeConversation, messages, lastContextTokens: 15000 };
+    useAppStore.setState({ activeConversation: { ...conv, messages: messages.slice(0, 5) } });
+    await get().compactActiveChat();
+    expect(bridge.fetch).not.toHaveBeenCalled();
+    useAppStore.setState({ activeConversation: conv });
+    await get().compactActiveChat();
+    const count = get().lastContextTokens;
+    expect(count).toBeLessThan(15000);
+    expect(get().activeConversation.messages).toHaveLength(6);
+    await get().selectChat(conv.id);
+    expect(get().lastContextTokens).toBe(count);
+  });
+});

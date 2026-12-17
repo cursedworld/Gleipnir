@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { HostBridge } from "../bridge";
 import {
   computeVramPlan,
-  extractPortFromBaseUrl,
   ModelManager,
   prepareEcoLauncher,
   prepareStrataLauncher,
@@ -181,19 +180,30 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(files.get(sourceProfilePath)).toBe(originalJson);
   });
 
-  it("extracts port and stops/restarts reliably via port-aware modelStop", async () => {
-    expect(extractPortFromBaseUrl("http://127.0.0.1:8088/v1")).toBe(8088);
-    expect(extractPortFromBaseUrl("http://localhost:9099/v1")).toBe(9099);
+  it("leaves an external endpoint running without passing its port to the OS", async () => {
+    const calls: unknown[][] = [];
+    const manager = new ModelManager({
+      modelStop: async (...args: unknown[]) => { calls.push(args); return false; },
+      fetch: async () => Response.json({ data: [{ id: "external" }] }),
+    } as unknown as HostBridge, {
+      baseUrl: "http://remote.invalid:9100/v1", scriptPath: "", scriptArgs: [],
+    });
+    await manager.checkNow();
+    await manager.stop();
+    expect(calls).toEqual([[]]);
+    expect(manager.getSnapshot().state).toBe("ready");
+  });
 
+  it("stops only a tracked process and can restart it", async () => {
     let serverUp = true;
-    const stoppedPorts: Array<number | undefined> = [];
+    let stops = 0;
     let starts = 0;
 
     const mockBridge = {
       getAppDataDir: async () => "C:\\AppData\\com.denis.gleipnir",
       fsStat: async () => ({ exists: false, is_dir: false, is_file: false, size: 0, modified_ms: 0 }),
-      modelStop: async (port?: number) => {
-        stoppedPorts.push(port);
+      modelStop: async () => {
+        stops++;
         serverUp = false;
         return true;
       },
@@ -218,7 +228,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(before.state).toBe("ready");
 
     await mgr.stop();
-    expect(stoppedPorts).toEqual([8088]);
+    expect(stops).toBe(1);
     expect(mgr.getSnapshot().state).toBe("stopped");
 
     const afterRestart = await mgr.restart();

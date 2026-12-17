@@ -143,8 +143,8 @@ export class TauriBridge implements HostBridge {
     return invoke<number>("model_start", { scriptPath, args });
   }
 
-  modelStop(port?: number): Promise<boolean> {
-    return invoke<boolean>("model_stop", { port: port ?? null });
+  modelStop(): Promise<boolean> {
+    return invoke<boolean>("model_stop");
   }
 
   modelLogTail(lines?: number): Promise<string> {

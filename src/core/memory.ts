@@ -29,6 +29,7 @@ export interface MemoryFileInfo {
 }
 
 export interface MemoryBundle {
+  readErrors: string[];
   globalPath: string;
   globalContent: string;
   projectPath: string;
@@ -352,16 +353,12 @@ export function formatMemoryForPrompt(parts: {
   return `## Persistent Memory (Always Active — Never Compacted)\n\n${blocks.join("\n\n")}`;
 }
 
-async function readOptionalText(bridge: HostBridge, filePath: string): Promise<string> {
+export async function readMemoryText(bridge: HostBridge, filePath: string): Promise<string> {
   if (!filePath) return "";
-  try {
-    const stat = await bridge.fsStat(filePath);
-    if (!stat.exists || stat.is_dir) return "";
-    const { content } = await bridge.fsReadText(filePath);
-    return content;
-  } catch {
-    return "";
-  }
+  const stat = await bridge.fsStat(filePath);
+  if (!stat.exists) return "";
+  if (stat.is_dir) throw new Error(`Expected a memory file at ${filePath}`);
+  return (await bridge.fsReadText(filePath)).content;
 }
 
 export async function saveMemoryText(
@@ -381,17 +378,26 @@ export async function loadMemoryBundle(
   const appDataDir = await bridge.getAppDataDir();
   const paths = getMemoryPaths(appDataDir, workspacePath);
 
+  const readErrors: string[] = [];
+  const readOptionalText = async (path: string) => {
+    try {
+      return await readMemoryText(bridge, path);
+    } catch (error) {
+      readErrors.push(`${path} — ${String(error)}`);
+      return "";
+    }
+  };
   const [globalContent, globalLessonsRaw, projectContent, projectLessonsRaw] = await Promise.all([
-    readOptionalText(bridge, paths.globalPath),
-    readOptionalText(bridge, paths.globalLessonsPath),
-    readOptionalText(bridge, paths.projectPath),
-    readOptionalText(bridge, paths.projectLessonsPath),
+    readOptionalText(paths.globalPath),
+    readOptionalText(paths.globalLessonsPath),
+    readOptionalText(paths.projectPath),
+    readOptionalText(paths.projectLessonsPath),
   ]);
 
   let compatPath: string | null = null;
   let compatContent = "";
   for (const candidate of paths.compatCandidates) {
-    const txt = await readOptionalText(bridge, candidate);
+    const txt = await readOptionalText(candidate);
     if (txt.trim()) {
       compatPath = candidate;
       compatContent = txt;
@@ -482,6 +488,7 @@ export async function loadMemoryBundle(
   }
 
   return {
+    readErrors,
     globalPath: paths.globalPath,
     globalContent,
     projectPath: paths.projectPath,

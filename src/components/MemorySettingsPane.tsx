@@ -117,6 +117,15 @@ export const MemorySettingsPane: React.FC = () => {
     }
   };
 
+  if (!memoryBundle || memoryBundle.readErrors.length) {
+    return (
+      <div className="memory-pane">
+        <pre role="alert">{memoryBundle?.readErrors.join("\n")}</pre>
+        <button className="btn" onClick={() => void reloadMemory()}>{t("app.refresh")}</button>
+      </div>
+    );
+  }
+
   const projectLessons = memoryBundle?.projectLessons ?? [];
   const globalLessons = memoryBundle?.globalLessons ?? [];
   const totalLessonsCount = projectLessons.length + globalLessons.length;

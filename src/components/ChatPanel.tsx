@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
+import { findSafeCompactionSplit } from "../core/context";
 import { computeContextBreakdown } from "../core/contextBreakdown";
 import type { ChatAttachment, UiTimelineItem } from "../core/conversations";
 import { basenameOfPath, formatContextPreset } from "../core/settings";
@@ -498,7 +499,7 @@ const ContextControl: React.FC = () => {
       {contextPopoverOpen && (
         <ContextPopover
           breakdown={breakdown}
-          canCompact={!isRunning && messages.length >= 4 && modelReady}
+          canCompact={!isRunning && modelReady && findSafeCompactionSplit(messages, 4) >= 0}
           isRunning={isRunning}
           pendingRestartForContext={pendingRestartForContext}
           modelReady={modelReady}
@@ -589,6 +590,13 @@ const QuestionCard: React.FC<{
   );
 };
 
+interface ChatDraft {
+  input: string;
+  attachments: ChatAttachment[];
+}
+
+const EMPTY_DRAFT: ChatDraft = { input: "", attachments: [] };
+
 export const ChatPanel: React.FC = () => {
   const { t } = useTranslation();
   const bridge = useAppStore((s) => s.bridge);
@@ -615,8 +623,16 @@ export const ChatPanel: React.FC = () => {
   const setExecutionPolicy = useAppStore((s) => s.setExecutionPolicy);
   const restartModel = useAppStore((s) => s.restartModel);
 
-  const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const draftKey = JSON.stringify([activeConversation.id, activeConversation.workspacePath]);
+  const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
+  const { input, attachments } = drafts[draftKey] ?? EMPTY_DRAFT;
+  // Async readers retain the key of the chat where the attachment was selected.
+  const updateDraft = useCallback((update: (draft: ChatDraft) => ChatDraft) => {
+    setDrafts((all) => ({ ...all, [draftKey]: update(all[draftKey] ?? EMPTY_DRAFT) }));
+  }, [draftKey]);
+  const setAttachments = useCallback((change: (items: ChatAttachment[]) => ChatAttachment[]) => {
+    updateDraft((draft) => ({ ...draft, attachments: change(draft.attachments) }));
+  }, [updateDraft]);
   const [isDragging, setIsDragging] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -717,16 +733,18 @@ export const ChatPanel: React.FC = () => {
         setAttachments((prev) => [...prev, ...added]);
       }
     },
-    [bridge],
+    [bridge, setAttachments],
   );
 
   // Native Tauri OS Drag & Drop listener
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     try {
       const webview = getCurrentWebview();
       void webview
         .onDragDropEvent((event) => {
+          if (disposed) return;
           if (event.payload.type === "over" || event.payload.type === "enter") {
             setIsDragging(true);
           } else if (event.payload.type === "leave") {
@@ -739,13 +757,15 @@ export const ChatPanel: React.FC = () => {
           }
         })
         .then((fn) => {
-          unlisten = fn;
+          if (disposed) fn();
+          else unlisten = fn;
         })
         .catch(() => {});
     } catch {
       // Non-Tauri environment
     }
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [attachLocalPaths]);
@@ -808,21 +828,28 @@ export const ChatPanel: React.FC = () => {
 
   const handleSend = useCallback(() => {
     if ((!input.trim() && attachments.length === 0) || isRunning) return;
-    const text = input;
-    const toSend = attachments;
-    setInput("");
-    setAttachments([]);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
     isPinnedRef.current = true;
     setShowScrollBottom(false);
-    void sendMessage(text, toSend);
+    void sendMessage(input, attachments, {
+      onAccepted: () => {
+        updateDraft((draft) => ({
+          input: draft.input === input ? "" : draft.input,
+          attachments: draft.attachments.filter((att) => !attachments.includes(att)),
+        }));
+      },
+    });
     requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     });
-  }, [input, attachments, isRunning, sendMessage]);
+  }, [input, attachments, isRunning, sendMessage, updateDraft]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (input) el.style.height = `${Math.min(180, el.scrollHeight)}px`;
+  }, [draftKey, input]);
 
   const handleContinue = useCallback(() => {
     if (isRunning) return;
@@ -982,10 +1009,8 @@ export const ChatPanel: React.FC = () => {
               value={input}
               placeholder={t("chat.placeholder")}
               onChange={(e) => {
-                setInput(e.target.value);
-                const el = e.target;
-                el.style.height = "auto";
-                el.style.height = `${Math.min(180, el.scrollHeight)}px`;
+                const value = e.target.value;
+                updateDraft((draft) => ({ ...draft, input: value }));
               }}
               onPaste={handlePaste}
               onKeyDown={(e) => {

@@ -9,6 +9,7 @@ use std::time::UNIX_EPOCH;
 pub struct ReadTextResult {
     pub content: String,
     pub total_lines: usize,
+    pub has_bom: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -47,19 +48,20 @@ pub fn read_text_impl(
         ));
     }
 
-    let (decoded, _, _) = encoding_rs::UTF_8.decode(&bytes);
-    let text = decoded.strip_prefix('\u{feff}').unwrap_or(&decoded);
-
-    if text.is_empty() {
+    let decoded = std::str::from_utf8(&bytes)
+        .map_err(|e| format!("Invalid UTF-8 in '{}': {}", path, e))?;
+    let has_bom = decoded.starts_with('\u{feff}');
+    let text = decoded.strip_prefix('\u{feff}').unwrap_or(decoded);
+    if start_line.is_none() && end_line.is_none() {
         return Ok(ReadTextResult {
-            content: String::new(),
-            total_lines: 0,
+            content: text.to_owned(),
+            total_lines: text.lines().count(),
+            has_bom,
         });
     }
 
     let lines: Vec<&str> = text.lines().collect();
     let total_lines = lines.len();
-
     let start = start_line.unwrap_or(1).max(1);
     let end = end_line.unwrap_or(total_lines).min(total_lines);
 
@@ -67,6 +69,7 @@ pub fn read_text_impl(
         return Ok(ReadTextResult {
             content: String::new(),
             total_lines,
+            has_bom,
         });
     }
 
@@ -74,6 +77,7 @@ pub fn read_text_impl(
     Ok(ReadTextResult {
         content,
         total_lines,
+        has_bom,
     })
 }
 
@@ -280,6 +284,21 @@ mod tests {
         let dir = env::temp_dir().join(format!("gleipnir_fs_{}_{}", name, uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn full_read_preserves_utf8_format() {
+        let dir = temp_dir("format");
+        let file = dir.join("format.txt");
+        let path = file.to_str().unwrap();
+        fs::write(&file, "\u{feff}A\r\nB\r\n").unwrap();
+        let result = read_text_impl(path, None, None).unwrap();
+        assert!(result.has_bom);
+        assert_eq!(result.content, "A\r\nB\r\n");
+        assert_eq!(result.total_lines, 2);
+        fs::write(&file, [0xff]).unwrap();
+        assert!(read_text_impl(path, None, None).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -201,6 +201,7 @@ export interface RunAgentOptions {
   commandPolicy?: "ask" | "auto";
   outsideWorkspaceWritePolicy?: "ask" | "auto";
   onEvent?: (ev: AgentEvent) => void;
+  onCheckpoint?: (messages: ChatMessage[]) => void;
   onApprovalRequest?: (req: ApprovalRequest) => Promise<ApprovalDecision>;
   onQuestion?: (questions: QuestionItem[]) => Promise<string>;
 }
@@ -258,6 +259,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     messages = [{ role: "system", content: systemPrompt }, ...messages];
   }
 
+  const usedCallIds = new Set(messages.flatMap((m) => m.tool_calls?.map((tc) => tc.id) ?? []));
   let approvalSeq = 0;
   let subagentSeq = 0;
   let stopAfterTool = false;
@@ -518,12 +520,19 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         anchoredHeuristicAtPrompt = heuristicBeforeCall;
       }
 
+      // Fallback parsers and some servers restart call numbering on every turn.
+      const calls = res.toolCalls.map((call) => {
+        let id = call.id;
+        while (!id || usedCallIds.has(id)) id = crypto.randomUUID();
+        usedCallIds.add(id);
+        return { ...call, id };
+      });
       const assistantMsg: ChatMessage = {
         role: "assistant",
         content: res.content || "",
       };
       if (res.toolCalls.length > 0) {
-        const openaiCalls: OpenAIToolCall[] = res.toolCalls.map((tc) => ({
+        const openaiCalls: OpenAIToolCall[] = calls.map((tc) => ({
           id: tc.id,
           type: "function",
           function: {
@@ -565,8 +574,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       // Execute tool calls sequentially
-      for (const tc of res.toolCalls) {
-        if (opts.signal?.aborted) break;
+      for (const tc of calls) {
+        if (opts.signal?.aborted) {
+          messages.push({ role: "tool", tool_call_id: tc.id, content: "Cancelled before execution." });
+          continue;
+        }
 
         emit({
           type: "tool-start",
@@ -585,11 +597,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           isError = true;
         } else {
           const parsedArgs = parseToolArguments(tc.argumentsRaw);
-          if (!parsedArgs.ok) {
-            output =
-              res.finishReason === "length"
-                ? `Error parsing arguments for '${tc.name}': tool call JSON was truncated at the ${turnMaxTokens}-token output limit. Split the code into smaller parts or shorten reasoning and retry.`
-                : `Error parsing arguments for '${tc.name}': ${parsedArgs.error}. Please retry with valid JSON.`;
+          if (res.finishReason === "length") {
+            output = `Error: '${tc.name}' was truncated at the ${turnMaxTokens}-token output limit. Split the request and retry.`;
+            isError = true;
+          } else if (!parsedArgs.ok) {
+            output = `Error parsing arguments for '${tc.name}': ${parsedArgs.error}. Please retry with valid JSON.`;
             isError = true;
           } else {
             try {
@@ -705,6 +717,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         });
       }
 
+      // Only expose complete tool batches, including explicit cancellation results.
+      opts.onCheckpoint?.([...messages]);
       if (stopAfterTool) {
         endedNaturally = true;
         break;

@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import Editor from "@monaco-editor/react";
 import { useTranslation } from "react-i18next";
+import { FileDrafts, type FileDraft } from "../core/fileDrafts";
 import type { DirEntry } from "../core/bridge";
 import { useAppStore } from "../store/appStore";
 import { setupOfflineMonaco } from "./monacoSetup";
@@ -77,15 +79,22 @@ const TreeNode: React.FC<TreeNodeProps> = ({ entry, depth, selectedPath, onSelec
   );
 };
 
+const fileDrafts = new FileDrafts();
+
 export const FilesTab: React.FC = () => {
+  const workspace = useAppStore((s) => s.activeConversation.workspacePath);
+  return <WorkspaceFiles key={workspace} workspacePath={workspace} />;
+};
+
+const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) => {
   const { t } = useTranslation();
   const bridge = useAppStore((s) => s.bridge);
-  const workspacePath = useAppStore((s) => s.activeConversation.workspacePath);
 
   const [entries, setEntries] = useState<DirEntry[]>([]);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [content, setContent] = useState("");
-  const [savedContent, setSavedContent] = useState("");
+  const [file, setFile] = useState<FileDraft | null>(null);
+  const selectedPath = file?.path;
+  const openRequest = useRef(0);
+  const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const { width: treeWidth, dragging, onMouseDown, reset } = useHorizontalResize({
     storageKey: "gleipnir.filesTreeWidth",
@@ -109,28 +118,47 @@ export const FilesTab: React.FC = () => {
   }, [loadRoot]);
 
   const openFile = async (filePath: string) => {
+    const request = ++openRequest.current;
     try {
-      const res = await bridge.fsReadText(filePath);
-      setSelectedPath(filePath);
-      setContent(res.content);
-      setSavedContent(res.content);
+      const opened = await fileDrafts.open(bridge, filePath);
+      if (openRequest.current !== request) return;
+      setFile(opened);
       setStatusMsg(null);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      if (openRequest.current === request) setStatusMsg(String(err));
     }
   };
 
+  const dirty = !!file && file.content !== file.original;
   const saveFile = useCallback(async () => {
-    if (!selectedPath) return;
+    if (!file || !dirty || saving) return;
+    const request = openRequest.current;
+    setSaving(true);
     try {
-      await bridge.fsWriteText(selectedPath, content, true, false);
-      setSavedContent(content);
-      setStatusMsg(t("files.saved"));
-      setTimeout(() => setStatusMsg(null), 1500);
+      const saved = await fileDrafts.save(bridge, file, t("files.conflict"));
+      setFile((current) => current?.path === saved.path ? saved : current);
+      if (openRequest.current === request) setStatusMsg(t("files.saved"));
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      if (openRequest.current === request) setStatusMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
     }
-  }, [bridge, selectedPath, content, t]);
+  }, [bridge, file, dirty, saving, t]);
+
+  const reloadFile = async () => {
+    if (!file || saving) return;
+    const request = openRequest.current;
+    if (dirty && !(await ask(t("files.discard"), { kind: "warning" }))) return;
+    if (request !== openRequest.current) return;
+    try {
+      const fresh = await fileDrafts.reload(bridge, file);
+      if (request !== openRequest.current) return;
+      setFile(fresh);
+      setStatusMsg(null);
+    } catch (err) {
+      if (request === openRequest.current) setStatusMsg(String(err));
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -142,8 +170,6 @@ export const FilesTab: React.FC = () => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [saveFile, selectedPath]);
-
-  const dirty = selectedPath !== null && content !== savedContent;
 
   return (
     <div className="files-tab" style={{ gridTemplateColumns: `${treeWidth}px minmax(0, 1fr)` }}>
@@ -166,7 +192,7 @@ export const FilesTab: React.FC = () => {
                   key={entry.path}
                   entry={entry}
                   depth={0}
-                  selectedPath={selectedPath}
+                  selectedPath={selectedPath ?? null}
                   onSelectFile={(p) => void openFile(p)}
                 />
               ))
@@ -181,17 +207,24 @@ export const FilesTab: React.FC = () => {
       </div>
 
       <div className="files-editor">
-        {selectedPath ? (
+        {file && selectedPath ? (
           <>
             <div className="pane-toolbar">
               <span className="truncate" title={selectedPath}>
                 {selectedPath.split(/[\\/]/).pop()} {dirty ? "●" : ""}
               </span>
               <div className="toolbar-right">
-                {statusMsg && <span className="status-pill">{statusMsg}</span>}
+                <button
+                  className="icon-btn"
+                  title={t("app.refresh")}
+                  disabled={saving}
+                  onClick={() => void reloadFile()}
+                >
+                  ↻
+                </button>
                 <button
                   className="btn btn-primary btn-xs"
-                  disabled={!dirty}
+                  disabled={!dirty || saving}
                   onClick={() => void saveFile()}
                   title={t("files.saveHint")}
                 >
@@ -199,13 +232,22 @@ export const FilesTab: React.FC = () => {
                 </button>
               </div>
             </div>
+            {statusMsg && (
+              <div role="status" className={statusMsg === t("files.saved") ? "status-pill" : "notice-bar notice-error"}>
+                {statusMsg}
+              </div>
+            )}
             <div className="monaco-wrap">
               <Editor
                 height="100%"
                 theme="vs-dark"
                 language={detectLanguage(selectedPath)}
-                value={content}
-                onChange={(val) => setContent(val ?? "")}
+                key={selectedPath}
+                value={file.content}
+                onChange={(val) => {
+                  setFile(fileDrafts.edit(file, val ?? ""));
+                  setStatusMsg(null);
+                }}
                 options={{
                   minimap: { enabled: false },
                   fontSize: 13,
@@ -217,7 +259,7 @@ export const FilesTab: React.FC = () => {
             </div>
           </>
         ) : (
-          <div className="empty-pane">{t("files.noFileSelected")}</div>
+          <div className="empty-pane">{statusMsg ?? t("files.noFileSelected")}</div>
         )}
       </div>
     </div>

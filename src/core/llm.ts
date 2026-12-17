@@ -423,7 +423,7 @@ export class LlmClient {
     let toolCallSource: LlmMetrics["toolCallSource"] =
       toolCalls.length > 0 ? "structured" : "none";
 
-    if (toolCalls.length === 0 && finalContent.includes("<tool_call>")) {
+    if (acc.finishReason !== "length" && toolCalls.length === 0 && finalContent.includes("<tool_call>")) {
       const fallback = extractFallbackToolCalls(finalContent);
       if (fallback.toolCalls.length > 0) {
         toolCalls = fallback.toolCalls;

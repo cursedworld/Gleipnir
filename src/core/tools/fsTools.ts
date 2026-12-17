@@ -79,14 +79,27 @@ export function applyAtomicEdits(original: string, edits: SingleEdit[]): { ok: t
   }
 
   // Apply from highest offset to lowest so indices stay valid
-  let updated = normOrig;
+  // Map normalized match offsets back to the source without rewriting unrelated lines.
+  const crlfOffsets: number[] = [];
+  if (useCrlf) {
+    for (const match of original.matchAll(/\r\n/g)) {
+      crlfOffsets.push(match.index - crlfOffsets.length);
+    }
+  }
+  let crlfCount = crlfOffsets.length;
+  const sourceOffset = (offset: number) => {
+    while (crlfCount && crlfOffsets[crlfCount - 1] >= offset) crlfCount--;
+    return offset + crlfCount;
+  };
+  let updated = original;
   for (let i = sortedAsc.length - 1; i >= 0; i--) {
     const { start, end, replacement } = sortedAsc[i];
-    updated = updated.slice(0, start) + replacement + updated.slice(end);
+    const sourceEnd = sourceOffset(end);
+    const sourceStart = sourceOffset(start);
+    const text = useCrlf ? replacement.replace(/\n/g, "\r\n") : replacement;
+    updated = updated.slice(0, sourceStart) + text + updated.slice(sourceEnd);
   }
-
-  const finalContent = useCrlf ? updated.replace(/\n/g, "\r\n") : updated;
-  return { ok: true, content: finalContent, count: located.length };
+  return { ok: true, content: updated, count: located.length };
 }
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -145,12 +158,11 @@ export function createFsTools(): AgentTool[] {
           ],
         };
       }
-      const start = typeof args.StartLine === "number" ? args.StartLine : undefined;
+      const start = typeof args.StartLine === "number" ? args.StartLine : 1;
       const end = typeof args.EndLine === "number" ? args.EndLine : undefined;
       const res = await ctx.bridge.fsReadText(fullPath, start, end);
-      const effectiveStart = start ?? 1;
       const lines = res.content ? res.content.split("\n") : [];
-      const numbered = lines.map((l, i) => `${effectiveStart + i}: ${l}`).join("\n");
+      const numbered = lines.map((l, i) => `${start + i}: ${l}`).join("\n");
       return `File: ${fullPath} (total lines: ${res.total_lines})\n${numbered}`;
     },
   };
@@ -174,9 +186,12 @@ export function createFsTools(): AgentTool[] {
       const rawPath = String(args.Path ?? "").trim();
       if (!rawPath) throw new Error("Missing required parameter 'Path'.");
       const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
-      const content = String(args.Content ?? "");
-      const overwrite = Boolean(args.Overwrite ?? false);
-      const append = Boolean(args.Append ?? false);
+      if (typeof args.Content !== "string") throw new Error("Content must be a string.");
+      const content = args.Content;
+      const { Overwrite: overwrite = false, Append: append = false } = args;
+      if (typeof overwrite !== "boolean" || typeof append !== "boolean") {
+        throw new Error("Overwrite and Append must be booleans.");
+      }
 
       if (!isPathInsideWorkspace(ctx.workspacePath, fullPath)) {
         const decision = await ctx.requestApproval({
@@ -237,22 +252,22 @@ export function createFsTools(): AgentTool[] {
         }
       }
 
-      const { content: original } = await ctx.bridge.fsReadText(fullPath);
-      const edits: SingleEdit[] = Array.isArray(args.Edits)
-        ? (args.Edits as SingleEdit[])
-        : [
-            {
-              Target: String(args.Target ?? ""),
-              Replacement: String(args.Replacement ?? ""),
-            },
-          ];
+      const { content: original, has_bom } = await ctx.bridge.fsReadText(fullPath);
+      if (!Array.isArray(args.Edits) &&
+          (typeof args.Target !== "string" || typeof args.Replacement !== "string")) {
+        throw new Error("Both Target and Replacement are required strings.");
+      }
+      if (args.Edits !== undefined && !Array.isArray(args.Edits)) {
+        throw new Error("Edits must be an array.");
+      }
+      const edits = (args.Edits ?? [args]) as SingleEdit[];
 
       const applied = applyAtomicEdits(original, edits);
       if (!applied.ok) {
         return `Error editing ${fullPath}: ${applied.error}`;
       }
 
-      await ctx.bridge.fsWriteText(fullPath, applied.content, true, false);
+      await ctx.bridge.fsWriteText(fullPath, (has_bom ? "\uFEFF" : "") + applied.content, true, false);
       return `Applied ${applied.count} edit(s) to ${fullPath}.`;
     },
   };

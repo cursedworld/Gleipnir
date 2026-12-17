@@ -84,16 +84,17 @@ export class NodeBridge implements HostBridge {
     if (isBinaryBuffer(buf)) {
       throw new Error(`Cannot read '${filePath}': file appears to be binary (contains NUL byte)`);
     }
-    let text = buf.toString("utf8");
-    if (text.startsWith("\uFEFF")) text = text.slice(1);
-    if (text.length === 0) {
-      return { content: "", total_lines: 0 };
-    }
+    const has_bom = buf.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    if (!text) return { content: "", total_lines: 0, has_bom };
     const lines = text.split(/\r?\n/);
     if (lines.length > 0 && lines[lines.length - 1] === "" && text.endsWith("\n")) {
       lines.pop();
     }
     const total_lines = lines.length;
+    if (startLine === undefined && endLine === undefined) {
+      return { content: text, total_lines, has_bom };
+    }
     const start = Math.max(1, startLine ?? 1);
     const end = Math.min(total_lines, endLine ?? total_lines);
     if (start > end || total_lines === 0) {
@@ -161,7 +162,8 @@ export class NodeBridge implements HostBridge {
         size: st.size,
         modified_ms: Math.floor(st.mtimeMs),
       };
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return { exists: false, is_dir: false, is_file: false, size: 0, modified_ms: 0 };
     }
   }

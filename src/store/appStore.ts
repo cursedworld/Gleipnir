@@ -1,8 +1,8 @@
-import { create } from "zustand";
+import { create, type StoreApi } from "zustand";
 import { TauriBridge } from "../bridge/tauriBridge";
 import { runAgent, type AgentEvent, type ApprovalState } from "../core/agent";
 import type { HostBridge, ShellTaskStatus } from "../core/bridge";
-import { compactMessagesIfNeeded, estimateTotalTokens } from "../core/context";
+import { compactMessagesIfNeeded, estimateTotalTokens, findSafeCompactionSplit } from "../core/context";
 import {
   createEmptyConversation,
   deleteConversation,
@@ -83,6 +83,7 @@ const mcpHub = new McpHub(bridge);
 let abortController: AbortController | null = null;
 let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
 let metricsInFlight = false;
+let chatContextReady: Promise<unknown> = Promise.resolve();
 const approvalStatesByChat = new Map<string, ApprovalState>();
 
 function syncModelManagerConfig(m: AppSettings["model"]): void {
@@ -158,6 +159,11 @@ function dataUrlToBase64(dataUrl: string): string {
   return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
 }
 
+interface SendOptions {
+  planItemId?: string;
+  onAccepted?: () => void;
+}
+
 interface AppStoreState {
   initialized: boolean;
   bridge: HostBridge;
@@ -214,7 +220,8 @@ interface AppStoreState {
   renameChat: (id: string, title: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
 
-  sendMessage: (text: string, attachments?: ChatAttachment[]) => Promise<void>;
+  activateChat: (conversation: ConversationData) => Promise<void>;
+  sendMessage: (text: string, attachments?: ChatAttachment[], options?: SendOptions) => Promise<void>;
   proceedPlan: (planItemId: string) => Promise<void>;
   compactActiveChat: () => Promise<void>;
   stopAgent: () => void;
@@ -257,6 +264,45 @@ interface AppStoreState {
 
   refreshTasks: () => Promise<void>;
   killTask: (taskId: string) => Promise<void>;
+}
+
+type AppStore = StoreApi<AppStoreState>;
+
+async function writableMemory(state: AppStoreState): Promise<MemoryBundle> {
+  const chat = state.activeConversation;
+  const bundle = state.memoryBundle ?? await loadMemoryBundle(bridge, chat.workspacePath, chat.pinnedMemory);
+  if (bundle.readErrors.length) throw new Error(bundle.readErrors.join("\n"));
+  return bundle;
+}
+
+async function withRunLock(
+  get: AppStore["getState"],
+  set: AppStore["setState"],
+  run: (controller: AbortController) => Promise<void>,
+) {
+  if (get().isRunning) return;
+  const controller = new AbortController();
+  abortController = controller;
+  set({ isRunning: true });
+  try {
+    await run(controller);
+  } catch (error) {
+    set(({ activeConversation: chat }) => ({
+      activeConversation: {
+        ...chat,
+        uiItems: [...chat.uiItems, {
+          id: makeId("err"), kind: "notice", text: String(error), isError: true,
+        }],
+      },
+    }));
+  } finally {
+    modelManager.setBusy(false);
+    abortController = null;
+    set({
+      isRunning: false, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
+      isCompacting: null, pendingApproval: null, pendingQuestion: null,
+    });
+  }
 }
 
 const initialSettings = getDefaultSettings("C:\\Users\\Example\\AppData\\Roaming\\com.denis.gleipnir");
@@ -429,7 +475,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   openSettings: (section = "model") => set({ settingsOpen: true, settingsSection: section }),
   setSettingsOpen: (open) => set({ settingsOpen: open }),
 
+  activateChat: async (conversation) => {
+    if (get().isRunning) return;
+    set({
+      activeConversation: conversation,
+      lastContextTokens: conversation.lastContextTokens ?? estimateTotalTokens(conversation.messages),
+      streamingText: "",
+      pendingApproval: null,
+      pendingQuestion: null,
+      skills: [],
+      memoryBundle: null,
+    });
+    chatContextReady = Promise.all([get().reloadSkills(), get().reloadMemory()]);
+    await chatContextReady;
+  },
+
   addProject: async (folderPath) => {
+    if (get().isRunning) return;
     const clean = folderPath.trim();
     if (!clean) return;
     const cur = get().settings;
@@ -441,14 +503,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     await saveSettings(bridge, nextSettings);
     const defaultMode = nextSettings.requirePlanApproval ? "plan" : "auto";
-    set({
-      settings: nextSettings,
-      activeConversation: createEmptyConversation(clean, defaultMode),
-      streamingText: "",
-      lastContextTokens: 0,
-    });
-    await get().reloadSkills();
-    await get().reloadMemory();
+    set({ settings: nextSettings });
+    await get().activateChat(createEmptyConversation(clean, defaultMode));
   },
 
   removeProject: async (projectId) => {
@@ -470,11 +526,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     // If current conversation is empty, switch its workspace; otherwise keep current chat until user picks/creates one
     const active = get().activeConversation;
     if (active.uiItems.length === 0) {
-      set({
-        activeConversation: { ...active, workspacePath: clean },
-      });
-      await get().reloadSkills();
-      await get().reloadMemory();
+      await get().activateChat({ ...active, workspacePath: clean });
     }
   },
 
@@ -485,31 +537,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().activeConversation.workspacePath ||
       get().settings.lastWorkspace;
     const defaultMode = get().settings.requirePlanApproval ? "plan" : "auto";
-    const conv = createEmptyConversation(ws, defaultMode);
-    set({
-      activeConversation: conv,
-      streamingText: "",
-      lastContextTokens: 0,
-      pendingApproval: null,
-      pendingQuestion: null,
-    });
-    await get().reloadSkills();
-    await get().reloadMemory();
+    await get().activateChat(createEmptyConversation(ws, defaultMode));
   },
 
   selectChat: async (id) => {
     if (get().isRunning) return;
     const loaded = await loadConversation(bridge, id);
-    if (!loaded) return;
-    set({
-      activeConversation: loaded,
-      streamingText: "",
-      lastContextTokens: loaded.lastContextTokens ?? estimateTotalTokens(loaded.messages),
-      pendingApproval: null,
-      pendingQuestion: null,
-    });
-    void get().reloadSkills();
-    void get().reloadMemory();
+    if (loaded) await get().activateChat(loaded);
   },
 
   renameChat: async (id, title) => {
@@ -537,34 +571,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await deleteConversation(bridge, id);
     const list = await listConversations(bridge);
     const defaultMode = get().settings.requirePlanApproval ? "plan" : "auto";
+    set({ conversations: list });
+    approvalStatesByChat.delete(id);
     if (get().activeConversation.id === id) {
-      if (list.length > 0) {
-        const next = await loadConversation(bridge, list[0].id);
-        set({
-          conversations: list,
-          activeConversation:
-            next ?? createEmptyConversation(get().settings.lastWorkspace, defaultMode),
-        });
-      } else {
-        set({
-          conversations: list,
-          activeConversation: createEmptyConversation(get().settings.lastWorkspace, defaultMode),
-        });
+      const next = list.length ? await loadConversation(bridge, list[0].id) : null;
+      if (get().activeConversation.id === id) {
+        await get().activateChat(next ?? createEmptyConversation(get().settings.lastWorkspace, defaultMode));
       }
-    } else {
-      set({ conversations: list });
     }
   },
 
-  sendMessage: async (rawText, attachments = []) => {
+  sendMessage: (rawText, attachments = [], options = {}) => withRunLock(get, set, async (controller) => {
     const text = rawText.trim();
-    if ((!text && attachments.length === 0) || get().isRunning) return;
+    if (!text && attachments.length === 0) return;
+    const { planItemId } = options;
+    if (planItemId && !get().activeConversation.uiItems.some(
+      (item) => item.kind === "plan" && item.id === planItemId && !item.approved,
+    )) return;
 
     const existingStatus = get().modelStatus;
     const status =
       existingStatus.state === "ready" && existingStatus.modelId
         ? existingStatus
         : await modelManager.checkNow();
+    if (controller.signal.aborted) return;
     if (status.state !== "ready" || !status.modelId) {
       set((state) => ({
         activeConversation: {
@@ -583,6 +613,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
+    await chatContextReady;
+    if (controller.signal.aborted) return;
     const state0 = get();
     const conv0 = state0.activeConversation;
     const artifactsDir = await getConversationArtifactsDir(bridge, conv0.id);
@@ -605,7 +637,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         let dataUrl = att.dataUrl;
         if (dataUrl && !finalPath) {
           finalPath = joinPath(attachmentsDir, safeName);
-          await bridge.fsWriteBinary(finalPath, dataUrlToBase64(dataUrl)).catch(() => {});
+          await bridge.fsWriteBinary(finalPath, dataUrlToBase64(dataUrl));
         } else if (!dataUrl && finalPath) {
           try {
             const b64 = await bridge.fsReadBinaryBase64(finalPath, 10 * 1024 * 1024);
@@ -636,7 +668,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (!inlined) {
           if (!finalPath && att.dataUrl) {
             finalPath = joinPath(attachmentsDir, safeName);
-            await bridge.fsWriteBinary(finalPath, dataUrlToBase64(att.dataUrl)).catch(() => {});
+            await bridge.fsWriteBinary(finalPath, dataUrlToBase64(att.dataUrl));
           }
           textBlocks.push(
             `[Attached file: ${att.name} (${att.size} B) | path: ${finalPath || "(unsaved)"}]`,
@@ -679,21 +711,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     const nextMessages: ChatMessage[] = [...conv0.messages, userLlmMessage];
-    const effectiveMode =
-      conv0.mode === "plan" ? "plan" : state0.settings.requirePlanApproval ? "plan" : "auto";
+    if (controller.signal.aborted) return;
+    const effectiveMode = planItemId ? "execute" : state0.settings.requirePlanApproval ? "plan" : "auto";
+    const previousItems = conv0.uiItems.map((item) =>
+      item.kind === "plan" && item.id === planItemId ? { ...item, approved: true } : item,
+    );
     const convUpdated: ConversationData = {
       ...conv0,
       mode: effectiveMode,
       title: nextTitle,
       updatedAt: Date.now(),
       messages: nextMessages,
-      uiItems: [...conv0.uiItems, userItem],
+      uiItems: [...previousItems, userItem],
     };
 
-    abortController = new AbortController();
     set({
       activeConversation: convUpdated,
-      isRunning: true,
       streamingText: "",
       liveTps: 0,
       liveGeneratedTokens: 0,
@@ -701,6 +734,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       lastContextTokens: estimateTotalTokens(nextMessages),
     });
 
+    options.onAccepted?.();
     const settings = get().settings;
     const skills = get().skills;
     const skillsPrompt = formatSkillsForPrompt(skills, 6000);
@@ -742,6 +776,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     let visionNoticeEmitted = false;
+    let reportedError = false;
 
     const handleEvent = (ev: AgentEvent) => {
       switch (ev.type) {
@@ -806,7 +841,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             activeConversation: {
               ...s.activeConversation,
               uiItems: s.activeConversation.uiItems.map((item) =>
-                item.kind === "tool" && item.callId === ev.callId
+                item.kind === "tool" && !item.done && item.callId === ev.callId
                   ? {
                       ...item,
                       output: ev.output,
@@ -1002,6 +1037,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
           break;
         case "error":
+          reportedError = true;
           set((s) => ({
             activeConversation: {
               ...s.activeConversation,
@@ -1059,7 +1095,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ? (get().strataMetrics?.engine.images ?? false)
             : undefined,
         visionTokensPerImage: settings.model.visionMaxTokens || 512,
-        signal: abortController.signal,
+        signal: controller.signal,
+        onCheckpoint: (messages) => {
+          set((s) => ({ activeConversation: { ...s.activeConversation, messages } }));
+        },
         approvalState,
         executionPolicy: settings.executionPolicy,
         commandPolicy: settings.approvals.commandPolicy,
@@ -1075,116 +1114,74 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }),
       });
 
-      const finalConv: ConversationData = {
-        ...get().activeConversation,
-        messages: result.messages,
-        lastContextTokens: get().lastContextTokens,
-        updatedAt: Date.now(),
-      };
-      set({
-        activeConversation: finalConv,
-        isRunning: false,
-        streamingText: "",
-        liveTps: 0,
-        liveGeneratedTokens: 0,
-        isCompacting: null,
-        pendingApproval: null,
-        pendingQuestion: null,
-      });
-      await saveConversation(bridge, finalConv);
-      const list = await listConversations(bridge);
-      set({ conversations: list });
-    } catch {
-      const curConv: ConversationData = {
-        ...get().activeConversation,
-        lastContextTokens: get().lastContextTokens,
-        updatedAt: Date.now(),
-      };
-      set({
-        isRunning: false,
-        streamingText: "",
-        liveTps: 0,
-        liveGeneratedTokens: 0,
-        isCompacting: null,
-        pendingApproval: null,
-        pendingQuestion: null,
-      });
-      await saveConversation(bridge, curConv);
-      const list = await listConversations(bridge);
-      set({ conversations: list });
-    } finally {
-      modelManager.setBusy(false);
-      abortController = null;
-    }
-  },
-
-  proceedPlan: async (planItemId) => {
-    set((state) => ({
-      activeConversation: {
-        ...state.activeConversation,
-        mode: "execute",
-        uiItems: state.activeConversation.uiItems.map((item) =>
-          item.kind === "plan" && item.id === planItemId ? { ...item, approved: true } : item,
-        ),
-      },
-    }));
-    await get().sendMessage("Proceed: execute the approved plan.");
-  },
-
-  compactActiveChat: async () => {
-    if (get().isRunning) return;
-    const status = await modelManager.checkNow();
-    if (status.state !== "ready" || !status.modelId) return;
-    const conv = get().activeConversation;
-    if (conv.messages.length < 4) return;
-
-    const beforeEst = estimateTotalTokens(conv.messages);
-    set({
-      isRunning: true,
-      isCompacting: { beforeTokens: beforeEst, reason: "manual" },
-    });
-    try {
-      const res = await compactMessagesIfNeeded(conv.messages, {
-        maxContext: get().settings.model.maxContext,
-        baseUrl: get().settings.model.baseUrl,
-        model: status.modelId,
-        llm,
-        keepTail: 4,
-        force: true,
-      });
-      if (res.compacted) {
-        const savedPct =
-          res.beforeTokens > 0
-            ? Math.max(0, Math.round(((res.beforeTokens - res.estimatedTokens) / res.beforeTokens) * 100))
-            : 0;
-        const updated: ConversationData = {
-          ...conv,
-          messages: res.messages,
-          updatedAt: Date.now(),
-          lastCompactedAt: Date.now(),
-          uiItems: [
-            ...conv.uiItems,
-            {
-              id: makeId("cmp"),
-              kind: "notice",
-              text: i18n.t("chat.manualCompactedDetail", {
-                before: res.beforeTokens.toLocaleString(),
-                after: res.estimatedTokens.toLocaleString(),
-                savedPct,
-              }),
-            },
-          ],
-        };
-        set({
-          activeConversation: updated,
-          lastContextTokens: res.estimatedTokens,
-        });
-        await saveConversation(bridge, updated);
+      set((s) => ({ activeConversation: { ...s.activeConversation, messages: result.messages } }));
+    } catch (error) {
+      // runAgent emits the error notice. Keep the last complete checkpoint for retry.
+      if (!reportedError) {
+        handleEvent({ type: "error", message: String(error) });
       }
-    } finally {
-      set({ isRunning: false, isCompacting: null });
     }
-  },
+    const finalConv = {
+      ...get().activeConversation,
+      lastContextTokens: get().lastContextTokens,
+      updatedAt: Date.now(),
+    };
+    set({ activeConversation: finalConv });
+    await saveConversation(bridge, finalConv);
+    set({ conversations: await listConversations(bridge) });
+  }),
+
+  proceedPlan: (planItemId) =>
+    get().sendMessage("Proceed: execute the approved plan.", [], { planItemId }),
+
+  compactActiveChat: () => withRunLock(get, set, async (controller) => {
+    const conv = get().activeConversation;
+    if (findSafeCompactionSplit(conv.messages, 4) < 0) return;
+    const status = await modelManager.checkNow();
+    if (status.state !== "ready" || !status.modelId || controller.signal.aborted) return;
+    const beforeEst = estimateTotalTokens(conv.messages);
+    modelManager.setBusy(true);
+    set({ isCompacting: { beforeTokens: beforeEst, reason: "manual" } });
+    const res = await compactMessagesIfNeeded(conv.messages, {
+      maxContext: get().settings.model.maxContext,
+      baseUrl: get().settings.model.baseUrl,
+      model: status.modelId,
+      llm,
+      signal: controller.signal,
+      keepTail: 4,
+      force: true,
+    });
+    if (res.compacted) {
+      const savedPct =
+        res.beforeTokens > 0
+          ? Math.max(0, Math.round(((res.beforeTokens - res.estimatedTokens) / res.beforeTokens) * 100))
+          : 0;
+      const updated: ConversationData = {
+        ...conv,
+        messages: res.messages,
+        lastContextTokens: res.estimatedTokens,
+        updatedAt: Date.now(),
+        lastCompactedAt: Date.now(),
+        uiItems: [
+          ...conv.uiItems,
+          {
+            id: makeId("cmp"),
+            kind: "notice",
+            text: i18n.t("chat.manualCompactedDetail", {
+              before: res.beforeTokens.toLocaleString(),
+              after: res.estimatedTokens.toLocaleString(),
+              savedPct,
+            }),
+          },
+        ],
+      };
+      set({
+        activeConversation: updated,
+        lastContextTokens: res.estimatedTokens,
+      });
+      await saveConversation(bridge, updated);
+    }
+  }),
 
   stopAgent: () => {
     if (abortController) {
@@ -1406,7 +1403,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       settings.skills.disabled,
       settings.skills.enabledOverrides,
     );
-    set({ skills });
+    if (get().activeConversation.workspacePath === ws) set({ skills });
   },
 
   toggleSkill: async (skill, enabled) => {
@@ -1440,18 +1437,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   reloadMemory: async () => {
     const conv = get().activeConversation;
     const bundle = await loadMemoryBundle(bridge, conv.workspacePath, conv.pinnedMemory ?? "");
-    set({ memoryBundle: bundle });
+    const current = get().activeConversation;
+    if (current.id === conv.id && current.workspacePath === conv.workspacePath &&
+        current.pinnedMemory === conv.pinnedMemory) set({ memoryBundle: bundle });
   },
 
   saveProjectMemory: async (content) => {
-    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    const bundle = await writableMemory(get());
     if (!bundle.projectPath) return;
     await saveMemoryText(bridge, bundle.projectPath, content);
     await get().reloadMemory();
   },
 
   saveGlobalMemory: async (content) => {
-    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    const bundle = await writableMemory(get());
     await saveMemoryText(bridge, bundle.globalPath, content);
     await get().reloadMemory();
   },
@@ -1473,7 +1472,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   addManualLesson: async (scope, topic, text) => {
     const clean = text.trim();
     if (!clean) return;
-    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    const bundle = await writableMemory(get());
     const existing = scope === "project" ? bundle.projectLessons : bundle.globalLessons;
     const targetPath = scope === "project" ? bundle.projectLessonsPath : bundle.globalLessonsPath;
     if (!targetPath) return;
@@ -1484,7 +1483,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   deleteLesson: async (scope, rawLine) => {
-    const bundle = get().memoryBundle ?? (await loadMemoryBundle(bridge, get().activeConversation.workspacePath, get().activeConversation.pinnedMemory ?? ""));
+    const bundle = await writableMemory(get());
     const existing = scope === "project" ? bundle.projectLessons : bundle.globalLessons;
     const targetPath = scope === "project" ? bundle.projectLessonsPath : bundle.globalLessonsPath;
     if (!targetPath) return;

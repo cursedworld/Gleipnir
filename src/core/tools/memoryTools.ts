@@ -1,5 +1,6 @@
 import {
   getMemoryPaths,
+  readMemoryText,
   parseLessonsMarkdown,
   removeMatchingLines,
   saveMemoryText,
@@ -28,22 +29,6 @@ const VALID_SCOPES: MemoryScope[] = [
 function parseScope(raw: unknown): MemoryScope | null {
   const s = String(raw ?? "").trim().toLowerCase() as MemoryScope;
   return VALID_SCOPES.includes(s) ? s : null;
-}
-
-async function readTextSafe(
-  readFn: (p: string) => Promise<{ content: string }>,
-  statFn: (p: string) => Promise<{ exists: boolean; is_dir: boolean }>,
-  filePath: string,
-): Promise<string> {
-  if (!filePath) return "";
-  try {
-    const st = await statFn(filePath);
-    if (!st.exists || st.is_dir) return "";
-    const { content } = await readFn(filePath);
-    return content;
-  } catch {
-    return "";
-  }
 }
 
 export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
@@ -108,11 +93,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       if (scope === "project" || scope === "global") {
         const targetPath = scope === "project" ? paths.projectPath : paths.globalPath;
         if (!targetPath) return `Error: No workspace path available for scope '${scope}'.`;
-        const existing = await readTextSafe(
-          (p) => ctx.bridge.fsReadText(p),
-          (p) => ctx.bridge.fsStat(p),
-          targetPath,
-        );
+        const existing = await readMemoryText(ctx.bridge, targetPath);
         const res = upsertMarkdownBullet(existing, entry, replaceMatch);
         if (res.action !== "duplicate") {
           await saveMemoryText(ctx.bridge, targetPath, res.content);
@@ -127,11 +108,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
         lessonScope === "project" ? paths.projectLessonsPath : paths.globalLessonsPath;
       if (!targetPath) return `Error: No workspace path available for scope '${scope}'.`;
 
-      const existingRaw = await readTextSafe(
-        (p) => ctx.bridge.fsReadText(p),
-        (p) => ctx.bridge.fsStat(p),
-        targetPath,
-      );
+      const existingRaw = await readMemoryText(ctx.bridge, targetPath);
       const existingEntries = parseLessonsMarkdown(existingRaw, lessonScope);
       const res = upsertLessonEntries(existingEntries, entry, lessonScope, topic, replaceMatch);
       if (res.action !== "duplicate") {
@@ -197,11 +174,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
               : paths.globalLessonsPath;
       if (!targetPath) return `Error: No path available for scope '${scope}'.`;
 
-      const existing = await readTextSafe(
-        (p) => ctx.bridge.fsReadText(p),
-        (p) => ctx.bridge.fsStat(p),
-        targetPath,
-      );
+      const existing = await readMemoryText(ctx.bridge, targetPath);
       if (!existing.trim()) {
         return `No entries found in ${scope}.`;
       }

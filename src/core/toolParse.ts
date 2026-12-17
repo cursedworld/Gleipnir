@@ -105,16 +105,21 @@ function parseSingleToolCallBlock(block: string, index: number): ParsedToolCall 
   if (!inner) return null;
 
   // Form 1: XML <function=NAME><parameter=K>V</parameter>...</function>
-  const fnMatch = inner.match(/<function=([^>\s]+)>([\s\S]*?)(?:<\/function>|$)/);
+  const fnMatch = inner.match(/^<function=([^>\s]+)>([\s\S]*?)<\/function>$/);
   if (fnMatch) {
     const name = fnMatch[1].trim();
     const body = fnMatch[2];
     const params: Record<string, unknown> = {};
     const paramRe = /<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/g;
+    if (body.replace(paramRe, "").trim()) return null;
     let m: RegExpExecArray | null;
     while ((m = paramRe.exec(body)) !== null) {
       const key = m[1].trim();
-      params[key] = parseXmlValue(m[2]);
+      if (m[2].includes("<parameter=")) return null;
+      // Text fields may contain literal JSON, booleans or numbers.
+      params[key] = /^(content|target|replacement)$/i.test(key)
+        ? m[2].replace(/^\r?\n/, "").replace(/\r?\n$/, "")
+        : parseXmlValue(m[2]);
     }
     return {
       id: `call_fallback_${index + 1}`,
@@ -151,7 +156,7 @@ export function extractFallbackToolCalls(content: string): FallbackParseResult {
   }
 
   const toolCalls: ParsedToolCall[] = [];
-  const blockRe = /<tool_call>([\s\S]*?)(?:<\/tool_call>|$)/g;
+  const blockRe = /<tool_call>((?:(?!<tool_call>)[\s\S])*?)<\/tool_call>/g;
   const stripped = content.replace(blockRe, (full, inner: string) => {
     const parsed = parseSingleToolCallBlock(inner, toolCalls.length);
     if (parsed) {

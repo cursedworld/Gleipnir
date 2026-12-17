@@ -83,6 +83,23 @@ function createInMemoryBridge(initialFiles: Record<string, string> = {}): {
 }
 
 describe("persistent 3-tier memory & safe self-learning", () => {
+  it("never rewrites a memory file after a read failure", async () => {
+    const path = "E:/ws/GLEIPNIR.md";
+    const { bridge, files } = createInMemoryBridge({ [path]: "old rules" });
+    vi.spyOn(bridge, "fsReadText").mockRejectedValue(new Error("read failed"));
+    const write = vi.spyOn(bridge, "fsWriteText");
+    const [save] = createMemoryTools({
+      getChatPinned: () => "", setChatPinned: vi.fn(), autoLearnEnabled: true, onMemoryChanged: vi.fn(),
+    });
+    await expect(save.execute(
+      { Scope: "project", Entry: "new rule" },
+      { bridge, workspacePath: "E:/ws" } as ToolContext,
+    )).rejects.toThrow("read failed");
+    expect(write).not.toHaveBeenCalled();
+    expect(files.get(path.toLowerCase())).toBe("old rules");
+    expect((await loadMemoryBundle(bridge, "E:/ws")).readErrors.join()).toContain("read failed");
+  });
+
   it("loads global, project GLEIPNIR.md, CLAUDE.md compat, chat pinned, and lessons with accurate budgets", async () => {
     const { bridge } = createInMemoryBridge({
       "C:\\AppData\\Gleipnir\\memory\\MEMORY.md": "- Always reply in Russian",

@@ -375,22 +375,6 @@ export async function prepareEcoLauncher(
   return res ? { scriptPath: res.scriptPath, args: res.args } : null;
 }
 
-export function extractPortFromBaseUrl(baseUrl: string): number | undefined {
-  try {
-    const parsed = new URL(baseUrl);
-    if (parsed.port) {
-      const p = Number(parsed.port);
-      if (Number.isInteger(p) && p > 0 && p <= 65535) return p;
-    }
-    if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
-      return parsed.protocol === "https:" ? 443 : 8088;
-    }
-  } catch {
-    // ignore invalid URL
-  }
-  return undefined;
-}
-
 export class ModelManager {
   private readonly bridge: HostBridge;
   private config: ModelConfig;
@@ -644,16 +628,16 @@ export class ModelManager {
     this.startingSince = null;
     this.consecutiveFailures = 0;
     this.busy = false;
-    const port = extractPortFromBaseUrl(this.config.baseUrl);
     try {
-      await this.bridge.modelStop(port);
-
+      const owned = await this.bridge.modelStop();
+      // External servers remain available and are never stopped by port.
+      if (!owned) {
+        await this.runCheckNow({ forceImmediate: true });
+        return;
+      }
       let stillAlive = await this.isEndpointReachable();
       for (let attempt = 0; attempt < 24 && stillAlive; attempt++) {
         await new Promise((r) => setTimeout(r, 250));
-        if (attempt === 7) {
-          await this.bridge.modelStop(port);
-        }
         stillAlive = await this.isEndpointReachable();
       }
 
@@ -661,7 +645,7 @@ export class ModelManager {
         this.emit({
           state: "error",
           modelId: null,
-          error: `Model server is still responding on port ${port ?? "unknown"}`,
+          error: `Model server is still responding at ${this.config.baseUrl}`,
           launchedMaxContext: null,
           launchedEcoMode: null,
         });
