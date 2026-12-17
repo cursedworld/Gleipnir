@@ -41,7 +41,8 @@
 .guard-value { margin: 4px 0; }
 .guard-stats meter { width: 100%; display: block; }
 .guard-min { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
-.guard-min select { background: var(--bg-card); color: var(--text); padding: 4px; border: 1px solid var(--border-strong); border-radius: 5px; }
+.guard-min select { min-width: 0; max-width: 100%; background: var(--bg-card); color: var(--text); padding: 4px; border: 1px solid var(--border-strong); border-radius: 5px; }
+.resource-guard > .guard-min { margin-bottom: 8px; }
 .guard-warning:not(:empty) { color: var(--warn); padding: 6px 0; }
 .changes-panel > .guard-warning { padding-inline: 12px; }
 .resource-guard .muted { line-height: 1.45; font-size: 11px; }

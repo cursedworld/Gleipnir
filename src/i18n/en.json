@@ -129,7 +129,12 @@
     "stopped": "Model stopped due to low memory.",
     "ecoActive": "Model running in Eco mode",
     "blocked": "Start blocked. Available / required — {{reason}}",
-    "eco": "Eco will reserve at least 2 GiB of VRAM at startup."
+    "reserve": "VRAM reserve",
+    "auto": "Auto",
+    "sync": "Link to reserve",
+    "linked": "Reserve · {{size}}",
+    "fixed": "Fixed threshold",
+    "eco": "Eco will start with a VRAM reserve of {{size}}."
   },
   "changes": {
     "title": "Project checkpoints",

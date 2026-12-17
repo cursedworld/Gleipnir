@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { launchBudget, criticalMemory, type Resources } from "../resourceGuard";
+import { launchBudget, criticalMemory, vramThreshold, vramReserve, type Resources } from "../resourceGuard";
 import { useAppStore } from "../../store/appStore";
-import { DEFAULT_MODEL_CONFIG, ModelManager } from "../model";
+import { computeVramPlan, DEFAULT_MODEL_CONFIG, ModelManager } from "../model";
 import type { HostBridge } from "../bridge";
 
 const normal: Resources = { ramTotal: 32768, ramFree: 16000, vramTotal: 12282, vramFree: 11000 };
@@ -23,6 +23,16 @@ describe("offline resource guard", () => {
     expect(criticalMemory({ ...normal, ramFree: 1023 }, false)).toBe(true);
   });
 
+  it.each([500, 768, 896, 1024])("links the guard and Strata plan at %i MiB", (reserve) => {
+    const linked = { minVramMiB: null, customVramReserveMib: reserve };
+    expect(vramThreshold(linked)).toBe(reserve);
+    expect(computeVramPlan(65536, linked).vramReserveMib).toBe(reserve);
+    expect(launchBudget({ ...normal, vramFree: reserve - 1 }, linked, true).blocked).toContain("VRAM");
+    expect(launchBudget({ ...normal, vramFree: reserve }, linked, true).blocked).toBe("");
+    expect(vramReserve({ ...linked, minVramMiB: 0 }, true)).toBe(reserve);
+    expect(vramThreshold({ ...linked, minVramMiB: 8192 })).toBe(8192);
+  });
+
   it("blocks launches before any profile write or process start", async () => {
     const modelStart = vi.fn();
     const fsWriteText = vi.fn();
@@ -37,7 +47,8 @@ describe("offline resource guard", () => {
     expect(fsWriteText).not.toHaveBeenCalled();
   });
 
-  it("uses the reduced profile and coalesces concurrent launch requests", async () => {
+  it.each([[null, "2048"], [500, "500"], [768, "768"], [1024, "1024"]] as const)(
+    "uses Eco while respecting reserve %s and coalescing launches", async (customVramReserveMib, expected) => {
     const writes = new Map<string, string>();
     const modelStart = vi.fn(async () => 123);
     const bridge = {
@@ -49,12 +60,12 @@ describe("offline resource guard", () => {
       fsWriteText: async (path: string, content: string) => { writes.set(path, content); },
       getAppDataDir: async () => "C:\\mock",
     } as unknown as HostBridge;
-    const manager = new ModelManager(bridge, { ...DEFAULT_MODEL_CONFIG, ecoMode: false });
+    const manager = new ModelManager(bridge, { ...DEFAULT_MODEL_CONFIG, ecoMode: false, customVramReserveMib });
     const [status] = await Promise.all([manager.start(), manager.start()]);
     expect(status.launchedEcoMode).toBe(true);
     expect(modelStart).toHaveBeenCalledOnce();
     const args = JSON.parse(writes.get("C:\\mock\\profiles\\qwen4-active.json")!).args;
-    expect(args[args.indexOf("--vram-reserve-mib") + 1]).toBe("2048");
+    expect(args[args.indexOf("--vram-reserve-mib") + 1]).toBe(expected);
     expect(args[args.indexOf("--conversation-cache-mib") + 1]).toBe("128");
   });
 

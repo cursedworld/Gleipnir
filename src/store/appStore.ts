@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { checkpoints } from "../core/checkpoints";
-import { criticalMemory, type Resources } from "../core/resourceGuard";
+import { criticalMemory, vramThreshold, type Resources } from "../core/resourceGuard";
 import { create, type StoreApi } from "zustand";
 import { TauriBridge } from "../bridge/tauriBridge";
 import { runAgent, type AgentEvent, type ApprovalState } from "../core/agent";
@@ -357,7 +357,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const { modelStatus, settings } = get();
       const owned = modelStatus.launchedMaxContext !== null &&
         (modelStatus.state === "ready" || modelStatus.state === "starting");
-      const gpu = settings.model.provider === "strata" && settings.model.minVramMiB > 0;
+      const gpu = settings.model.provider === "strata" && vramThreshold(settings.model) > 0;
       criticalSamples = owned && criticalMemory(resources, gpu) ? criticalSamples + 1 : 0;
       if (criticalSamples >= 2) {
         criticalSamples = 0;

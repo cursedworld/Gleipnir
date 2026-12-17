@@ -8,12 +8,28 @@ export interface Resources {
 
 export interface MemoryLimits {
   minRamMiB?: number;
-  minVramMiB?: number;
+  // null follows the active Strata reserve. Zero disables only the GPU check.
+  minVramMiB?: number | null;
+  customVramReserveMib?: number | null;
+  ecoMode?: boolean;
+}
+
+export const VRAM_PRESETS = [500, 768, 1024, 2048, 4096, 6144, 8192];
+
+export function vramReserve(limits: MemoryLimits, reduced = false): number {
+  const custom = limits.customVramReserveMib;
+  if (custom != null && Number.isFinite(custom)) return Math.max(500, Math.floor(custom));
+  if (reduced && limits.minVramMiB !== null) return 2048;
+  return (limits.ecoMode ?? true) ? 1792 : 1024;
+}
+
+export function vramThreshold(limits: MemoryLimits): number {
+  return limits.minVramMiB === null ? vramReserve(limits) : Math.max(0, limits.minVramMiB ?? 8192);
 }
 
 export function launchBudget(memory: Resources, limits: MemoryLimits, strata: boolean) {
   const ram = Math.max(2048, limits.minRamMiB ?? 8192);
-  const gpu = strata ? Math.max(0, limits.minVramMiB ?? 8192) : 0;
+  const gpu = strata ? vramThreshold(limits) : 0;
   const missing = [];
   if (memory.ramFree < ram) missing.push(`RAM ${memory.ramFree} / ${ram} MiB`);
   if (gpu > 0 && (memory.vramFree === null || memory.vramFree < gpu)) {

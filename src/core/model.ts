@@ -1,4 +1,4 @@
-import { launchBudget, type MemoryLimits } from "./resourceGuard";
+import { launchBudget, vramReserve, type MemoryLimits } from "./resourceGuard";
 import type { HostBridge } from "./bridge";
 import type {
   KvCacheFormat,
@@ -114,12 +114,7 @@ export function computeVramPlan(
   const kvMib = Math.ceil(
     (maxContext * (kvBpt + INDEXER_BYTES_PER_TOKEN) + GDN_STATE_BYTES) / (1024 * 1024),
   );
-  const osHeadroomMib =
-    opts?.customVramReserveMib != null && Number.isFinite(opts.customVramReserveMib)
-      ? Math.max(512, Math.floor(opts.customVramReserveMib))
-      : ecoMode
-        ? 1_792
-        : 1_024;
+  const osHeadroomMib = vramReserve(opts ?? {});
 
   // Elastic --kv-grow trades expert slots for KV cells inside the same VRAM cap,
   // so Strata's --vram-reserve-mib must equal the exact desired free headroom.
@@ -589,9 +584,7 @@ export class ModelManager {
           maxContext: desiredContext,
           ecoMode: desiredEco,
           kvFormat: this.config.kvFormat,
-          customVramReserveMib: reduce
-            ? Math.max(2048, config.customVramReserveMib ?? 0)
-            : config.customVramReserveMib,
+          customVramReserveMib: vramReserve(config, reduce),
           temperature: this.config.temperature,
           topP: this.config.topP,
           topK: this.config.topK,

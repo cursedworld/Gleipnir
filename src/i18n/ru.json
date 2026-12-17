@@ -129,7 +129,12 @@
     "stopped": "Модель остановлена из-за нехватки памяти.",
     "ecoActive": "Модель запущена в режиме Eco",
     "blocked": "Запуск заблокирован. Свободно / требуется — {{reason}}",
-    "eco": "При запуске включится Eco с резервом VRAM от 2 ГиБ."
+    "reserve": "Резерв VRAM",
+    "auto": "Авто",
+    "sync": "Связать с резервом",
+    "linked": "Резерв · {{size}}",
+    "fixed": "Фиксированный порог",
+    "eco": "При запуске включится Eco. Резерв VRAM — {{size}}."
   },
   "changes": {
     "title": "Снимки проекта",
@@ -284,7 +289,7 @@
     "ecoMode": "Режим Eco (резерв 2.5 ГБ VRAM, ниже приоритет CPU)",
     "maxContext": "Контекстное окно (токенов)",
     "kvFormat": "Формат KV-кэша",
-    "customVramReserve": "Свой резерв VRAM (МБ, пусто = авто)",
+    "customVramReserve": "Резерв VRAM (МиБ, пусто = авто)",
     "autoCompactEnabled": "Автокомпакт контекста",
     "autoCompactPercent": "Порог автокомпакта: {{pct}}% (≈ {{tokens}} токенов)",
     "temperature": "Temperature",

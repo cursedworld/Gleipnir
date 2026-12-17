@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../store/appStore";
 import { createEmptyConversation, saveConversation } from "../conversations";
+import { loadSettings } from "../settings";
+import { vramThreshold } from "../resourceGuard";
 import { McpHub } from "../mcp";
 import { ModelManager } from "../model";
 import type { ChatMessage } from "../llm";
@@ -54,6 +56,19 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("chat lifecycle with offline SSE fixtures", () => {
+  it("keeps the linked guard in sync through model edits, profile persistence and reload", async () => {
+    const change = (patch: Partial<ReturnType<typeof get>["settings"]["model"]>) =>
+      get().updateSettings({ ...get().settings, model: { ...get().settings.model, ...patch } });
+    await change({ minVramMiB: null, customVramReserveMib: 500 });
+    expect((await loadSettings(bridge)).models[0].customVramReserveMib).toBe(500);
+    await change({ customVramReserveMib: 768 });
+    expect(vramThreshold((await loadSettings(bridge)).model)).toBe(768);
+    await change({ minVramMiB: 0 });
+    const saved = await loadSettings(bridge);
+    expect(vramThreshold(saved.model)).toBe(0);
+    expect(saved.model.customVramReserveMib).toBe(768);
+  });
+
   it("initializes once and opens the last valid interrupted session without auto-start", async () => {
     const chat = { ...get().activeConversation, recovery: { pendingTool: "run_command" } };
     await saveConversation(bridge, chat);

@@ -69,8 +69,10 @@ function parseCliArgs(argv: string[]): CliArgs {
 }
 
 async function ensureModelReady(bridge: NodeBridge, allowStart: boolean): Promise<string> {
-  const { minRamMiB, minVramMiB } = (await loadSettings(bridge)).model;
-  const manager = new ModelManager(bridge, { ...DEFAULT_MODEL_CONFIG, minRamMiB, minVramMiB });
+  const { minRamMiB, minVramMiB, customVramReserveMib, ecoMode } = (await loadSettings(bridge)).model;
+  const manager = new ModelManager(bridge, {
+    ...DEFAULT_MODEL_CONFIG, minRamMiB, minVramMiB, customVramReserveMib, ecoMode,
+  });
   let status = await manager.checkNow();
   if (status.state !== "ready") {
     if (!allowStart) {
@@ -78,7 +80,7 @@ async function ensureModelReady(bridge: NodeBridge, allowStart: boolean): Promis
         `Model server is not running at ${DEFAULT_MODEL_CONFIG.baseUrl}. Start it from Gleipnir or pass --start-model.`,
       );
     }
-    console.error("Model not running, starting Strata (Eco mode)...");
+    console.error("Model not running, starting Strata...");
     const started = await manager.start();
     if (started.state === "error") throw new Error(started.error ?? "Model start error");
     const deadline = Date.now() + 300_000;

@@ -217,7 +217,7 @@ export interface AppSettings {
     scriptArgs: string[];
     autoStart: boolean;
     minRamMiB: number;
-    minVramMiB: number;
+    minVramMiB: number | null;
     ecoMode: boolean;
     maxContext: number;
     kvFormat: KvCacheFormat;

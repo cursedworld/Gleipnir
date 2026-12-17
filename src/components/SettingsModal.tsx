@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { VRAM_PRESETS, vramReserve } from "../core/resourceGuard";
 import { computeVramPlan } from "../core/model";
 import {
   CONTEXT_PRESETS,
@@ -70,6 +71,7 @@ export const SettingsModal: React.FC = () => {
       ...draft,
       model: {
         ...draft.model,
+        customVramReserveMib: draft.model.customVramReserveMib === null ? null : vramReserve(draft.model),
         autoCompactPercent: Math.max(40, Math.min(95, draft.model.autoCompactPercent)),
         scriptArgs: argsText.trim() ? argsText.trim().split(/\s+/) : [],
       },
@@ -233,9 +235,10 @@ export const SettingsModal: React.FC = () => {
                   <span>{t("settings.customVramReserve")}</span>
                   <input
                     type="number"
-                    min="512"
+                    list="vram-presets"
+                    min="500"
                     max="8192"
-                    step="128"
+                    step="1"
                     placeholder="auto"
                     className="text-input"
                     value={draft.model.customVramReserveMib ?? ""}
@@ -250,6 +253,9 @@ export const SettingsModal: React.FC = () => {
                       });
                     }}
                   />
+                  <datalist id="vram-presets">
+                    {VRAM_PRESETS.map((n) => <option key={n} value={n} />)}
+                  </datalist>
                 </label>
               </div>
 

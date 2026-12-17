@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { criticalMemory, launchBudget } from "../core/resourceGuard";
+import { criticalMemory, launchBudget, VRAM_PRESETS, vramReserve, vramThreshold } from "../core/resourceGuard";
 import { useAppStore } from "../store/appStore";
 
 export function ResourceGuard() {
@@ -13,13 +13,17 @@ export function ResourceGuard() {
   const active = status.state === "ready" || status.state === "starting";
   const strata = model.provider === "strata";
   const budget = resources && launchBudget(resources, model, strata);
-  const critical = resources && criticalMemory(resources, strata && model.minVramMiB > 0);
+  const reserve = vramReserve(model);
+  const threshold = vramThreshold(model);
+  const critical = resources && criticalMemory(resources, strata && threshold > 0);
   useEffect(() => { void refresh(); }, [refresh]);
-  const change = async (field: "minRamMiB" | "minVramMiB", value: number) => {
+  const change = async (patch: Partial<typeof model>) => {
     const { settings, updateSettings } = useAppStore.getState();
-    await updateSettings({ ...settings, model: { ...settings.model, [field]: value } });
+    await updateSettings({ ...settings, model: { ...settings.model, ...patch } });
     void refresh();
   };
+  const label = (n: number) => n % 1024 ? `${n} MiB` : `${n / 1024} GiB`;
+  const presets = [...new Set([...VRAM_PRESETS, reserve])].sort((a, b) => a - b);
 
   return (
     <section className="resource-guard">
@@ -32,20 +36,43 @@ export function ResourceGuard() {
           const free = resources?.[`${name}Free`];
           const total = resources?.[`${name}Total`];
           const gpu = name === "vram";
-          const field = gpu ? "minVramMiB" : "minRamMiB";
+
           return (
             <div key={name}>
               <div className="muted">{name.toUpperCase()} · {t("guard.free")}</div>
               <div className="guard-value mono">
                 {free != null && total ? `${(free/1024).toFixed(1)} / ${(total/1024).toFixed(1)} GiB` : "—"}
               </div>
-              <meter min={0} max={total || 1} value={free ?? 0} low={model[field]} optimum={total || 1} />
-              {(!gpu || strata) && (
+              <meter min={0} max={total || 1} value={free ?? 0} low={gpu ? threshold : model.minRamMiB} optimum={total || 1} />
+              {!gpu ? (
                 <label className="guard-min">
                   {t("guard.min")}
-                  <select value={model[field]} onChange={(e) => void change(field, Number(e.target.value))}>
-                    {(gpu ? [0, 2, 4, 6, 8, 10, 12, 16, 24] : [2, 4, 6, 8, 12, 16, 24, 32]).map((n) =>
-                      <option key={n} value={n * 1024}>{n ? `${n} GiB` : t("guard.off")}</option>)}
+                  <select value={model.minRamMiB} onChange={(e) => void change({ minRamMiB: Number(e.target.value) })}>
+                    {[2, 4, 6, 8, 12, 16, 24, 32].map((n) =>
+                      <option key={n} value={n * 1024}>{n} GiB</option>)}
+                  </select>
+                </label>
+              ) : strata && (
+                <label className="guard-min">
+                  {t("guard.min")}
+                  <select value={model.minVramMiB ?? "linked"}
+                    onChange={(e) => {
+                      const choice = e.target.value;
+                      if (choice === "linked") void change({ minVramMiB: null });
+                      else if (choice.startsWith("link:")) {
+                        void change({ minVramMiB: null, customVramReserveMib: Number(choice.slice(5)) });
+                      } else void change({ minVramMiB: Number(choice) });
+                    }}>
+                    <option value="0">{t("guard.off")}</option>
+                    <optgroup label={t("guard.sync")}>
+                      <option value="linked">{t("guard.linked", { size: label(reserve) })}</option>
+                      {presets.filter((n) => n < 2048 && n !== model.customVramReserveMib).map((n) =>
+                        <option key={n} value={`link:${n}`}>{label(n)}</option>)}
+                    </optgroup>
+                    <optgroup label={t("guard.fixed")}>
+                      {[2, 4, 6, 8, 10, 12, 16, 24].map((n) =>
+                        <option key={n} value={n * 1024}>{n} GiB</option>)}
+                    </optgroup>
                   </select>
                 </label>
               )}
@@ -53,12 +80,22 @@ export function ResourceGuard() {
           );
         })}
       </div>
+      {strata && (
+        <label className="guard-min">
+          {t("guard.reserve")}
+          <select value={model.customVramReserveMib ?? "auto"}
+            onChange={(e) => void change({ customVramReserveMib: e.target.value === "auto" ? null : Number(e.target.value) })}>
+            <option value="auto">{t("guard.auto")}</option>
+            {presets.map((n) => <option key={n} value={n}>{label(n)}</option>)}
+          </select>
+        </label>
+      )}
       <div className="muted">{t("guard.explain")}</div>
       <div role="status" className="guard-warning">
         {alert || (active
           ? critical ? t("guard.critical") : status.launchedEcoMode ? t("guard.ecoActive") : ""
           : budget?.blocked ? t("guard.blocked", { reason: budget.blocked })
-          : budget?.reduce ? t("guard.eco") : "")}
+          : budget?.reduce ? t("guard.eco", { size: label(vramReserve(model, true)) }) : "")}
       </div>
     </section>
   );
