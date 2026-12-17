@@ -31,6 +31,7 @@ export type AgentEvent =
       name: string;
       output: string;
       images?: string[];
+      imagePaths?: string[];
       isError: boolean;
     }
   | { type: "approval-request"; request: ApprovalRequest }
@@ -52,6 +53,7 @@ export type AgentEvent =
       reason: "auto" | "manual";
     }
   | { type: "usage"; usage: LlmUsage; metrics: LlmMetrics; estimatedContextTokens: number }
+  | { type: "memory-updated" }
   | { type: "subagent-start"; id: string; role: string; typeName: string; prompt: string }
   | { type: "subagent-event"; id: string; event: AgentEvent }
   | { type: "subagent-end"; id: string; role: string; output: string }

@@ -356,7 +356,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       skills,
       conversations,
       activeConversation: activeConv,
-      lastContextTokens: estimateTotalTokens(activeConv.messages),
+      lastContextTokens: activeConv.lastContextTokens ?? estimateTotalTokens(activeConv.messages),
     });
 
     await bridge.onShellOutput((ev) => {
@@ -474,7 +474,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       activeConversation: loaded,
       streamingText: "",
-      lastContextTokens: estimateTotalTokens(loaded.messages),
+      lastContextTokens: loaded.lastContextTokens ?? estimateTotalTokens(loaded.messages),
       pendingApproval: null,
       pendingQuestion: null,
     });
@@ -759,6 +759,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                       ...item,
                       output: ev.output,
                       ...(ev.images ? { images: ev.images } : {}),
+                      ...(ev.imagePaths ? { imagePaths: ev.imagePaths } : {}),
                       isError: ev.isError,
                       done: true,
                     }
@@ -991,6 +992,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           settings.model.provider === "strata"
             ? (get().strataMetrics?.engine.images ?? false)
             : undefined,
+        visionTokensPerImage: settings.model.visionMaxTokens || 512,
         signal: abortController.signal,
         approvalState,
         executionPolicy: settings.executionPolicy,
@@ -1010,6 +1012,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const finalConv: ConversationData = {
         ...get().activeConversation,
         messages: result.messages,
+        lastContextTokens: get().lastContextTokens,
         updatedAt: Date.now(),
       };
       set({
@@ -1028,6 +1031,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } catch {
       const curConv: ConversationData = {
         ...get().activeConversation,
+        lastContextTokens: get().lastContextTokens,
         updatedAt: Date.now(),
       };
       set({

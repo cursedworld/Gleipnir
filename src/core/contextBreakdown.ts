@@ -13,6 +13,13 @@ export interface McpToolSummary {
   inputSchema?: Record<string, unknown>;
 }
 
+export interface MemoryFileSummary {
+  id: string;
+  label: string;
+  path: string;
+  tokens: number;
+}
+
 export interface ContextBreakdownInput {
   messages: ChatMessage[];
   workspacePath: string;
@@ -26,6 +33,9 @@ export interface ContextBreakdownInput {
   autoCompactEnabled: boolean;
   autoCompactPercent: number;
   liveGeneratedTokens?: number;
+  liveTotalContextTokens?: number;
+  memoryTokens?: number;
+  memoryFiles?: MemoryFileSummary[];
 }
 
 export interface ContextBreakdown {
@@ -35,6 +45,7 @@ export interface ContextBreakdown {
   systemToolsTokens: number;
   systemPromptTokens: number;
   skillsTokens: number;
+  memoryTokens: number;
   mcpInstructionsTokens: number;
   usedTokens: number;
   usedPct: number;
@@ -46,6 +57,7 @@ export interface ContextBreakdown {
   untilAutoCompactTokens: number;
   enabledSkills: Array<{ name: string; tokens: number }>;
   mcpToolItems: Array<{ server: string; name: string; tokens: number }>;
+  memoryFiles: MemoryFileSummary[];
 }
 
 const CALL_MCP_TOOL_STUB: AgentTool = {
@@ -75,10 +87,10 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const maxContext = Math.max(1024, input.maxContext);
   const liveGen = Math.max(0, input.liveGeneratedTokens ?? 0);
 
-  let messagesTokens = liveGen;
+  let estimatedMessagesTokens = liveGen;
   for (const m of input.messages) {
     if (m.role === "system") continue;
-    messagesTokens += estimateMessageTokens(m);
+    estimatedMessagesTokens += estimateMessageTokens(m);
   }
 
   const basePrompt = buildSystemPrompt({
@@ -132,13 +144,25 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
       tokens: estimateTokens(`- ${s.name} (${s.path}): ${s.description}`),
     }));
 
-  const usedTokens =
-    messagesTokens +
+  const memoryTokens = Math.max(0, input.memoryTokens ?? 0);
+  const memoryFiles = input.memoryFiles ?? [];
+  const staticOverheadTokens =
     mcpToolsTokens +
     systemToolsTokens +
     systemPromptTokens +
     skillsTokens +
+    memoryTokens +
     mcpInstructionsTokens;
+
+  let usedTokens: number;
+  let messagesTokens: number;
+  if (typeof input.liveTotalContextTokens === "number" && input.liveTotalContextTokens > 0) {
+    usedTokens = Math.max(staticOverheadTokens, input.liveTotalContextTokens);
+    messagesTokens = Math.max(0, usedTokens - staticOverheadTokens);
+  } else {
+    messagesTokens = estimatedMessagesTokens;
+    usedTokens = messagesTokens + staticOverheadTokens;
+  }
 
   const pct = Math.max(40, Math.min(95, input.autoCompactPercent));
   const autoCompactThreshold = input.autoCompactEnabled
@@ -158,6 +182,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     systemToolsTokens,
     systemPromptTokens,
     skillsTokens,
+    memoryTokens,
     mcpInstructionsTokens,
     usedTokens,
     usedPct,
@@ -169,5 +194,6 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     untilAutoCompactTokens,
     enabledSkills,
     mcpToolItems,
+    memoryFiles,
   };
 }

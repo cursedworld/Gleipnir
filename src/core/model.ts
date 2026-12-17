@@ -405,7 +405,7 @@ export class ModelManager {
   private listeners = new Set<(s: ModelStatusSnapshot) => void>();
   private startingSince: number | null = null;
   private transitioning = false;
-  private checking = false;
+  private checkPromise: Promise<ModelStatusSnapshot> | null = null;
   private busy = false;
   private consecutiveFailures = 0;
   private static readonly READY_DROP_FAILURES = 4;
@@ -464,10 +464,19 @@ export class ModelManager {
   }
 
   async checkNow(opts?: { forceImmediate?: boolean }): Promise<ModelStatusSnapshot> {
-    if (this.transitioning || this.checking) {
+    if (this.transitioning) {
       return this.getSnapshot();
     }
-    this.checking = true;
+    if (this.checkPromise) {
+      return this.checkPromise;
+    }
+    this.checkPromise = this.runCheckNow(opts).finally(() => {
+      this.checkPromise = null;
+    });
+    return this.checkPromise;
+  }
+
+  private async runCheckNow(opts?: { forceImmediate?: boolean }): Promise<ModelStatusSnapshot> {
     const url = `${this.config.baseUrl.replace(/\/+$/, "")}/models`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
@@ -503,7 +512,6 @@ export class ModelManager {
       }
     } finally {
       clearTimeout(timeout);
-      this.checking = false;
     }
 
     if (this.startingSince !== null) {

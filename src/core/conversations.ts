@@ -1,4 +1,5 @@
 import type { HostBridge } from "./bridge";
+import { pruneOldImagesInMessages } from "./context";
 import type { AssistantTurnMetrics } from "./events";
 import type { ChatMessage } from "./llm";
 import type { AgentMode } from "./systemPrompt";
@@ -38,6 +39,7 @@ export type UiTimelineItem =
       argumentsRaw: string;
       output?: string;
       images?: string[];
+      imagePaths?: string[];
       isError?: boolean;
       done: boolean;
     }
@@ -63,6 +65,8 @@ export interface ConversationData {
   createdAt: number;
   updatedAt: number;
   lastCompactedAt?: number;
+  lastContextTokens?: number;
+  pinnedMemory?: string;
   messages: ChatMessage[];
   uiItems: UiTimelineItem[];
   steps: StepItem[];
@@ -109,10 +113,84 @@ export async function getConversationArtifactsDir(
   return joinPath(appData, "brain", conversationId);
 }
 
+const INDEX_FILENAME = "index.json";
+
+export function slimConversationForDisk(conv: ConversationData): ConversationData {
+  const slimMessages = pruneOldImagesInMessages(conv.messages, 2);
+  const slimUiItems: UiTimelineItem[] = conv.uiItems.map((item) => {
+    if (item.kind === "tool" && item.imagePaths && item.imagePaths.length > 0 && item.images) {
+      const { images: _omit, ...rest } = item;
+      return rest;
+    }
+    if (item.kind === "user" && item.attachments && item.attachments.length > 0) {
+      const slimAtts = item.attachments.map((att) => {
+        if (att.isImage && att.path && att.dataUrl) {
+          const { dataUrl: _omit, ...rest } = att;
+          return rest;
+        }
+        return att;
+      });
+      return { ...item, attachments: slimAtts };
+    }
+    return item;
+  });
+  return {
+    ...conv,
+    messages: slimMessages,
+    uiItems: slimUiItems,
+  };
+}
+
+function summaryFromConv(conv: ConversationData): ConversationSummary {
+  return {
+    id: conv.id,
+    title: conv.title || conv.id,
+    updatedAt: conv.updatedAt || conv.createdAt || 0,
+    workspacePath: conv.workspacePath || "",
+  };
+}
+
+async function readIndexFile(bridge: HostBridge, dir: string): Promise<ConversationSummary[] | null> {
+  const indexPath = joinPath(dir, INDEX_FILENAME);
+  try {
+    const stat = await bridge.fsStat(indexPath);
+    if (!stat.exists || stat.is_dir) return null;
+    const { content } = await bridge.fsReadText(indexPath);
+    const parsed = JSON.parse(content);
+    if (!Array.isArray(parsed)) return null;
+    return parsed as ConversationSummary[];
+  } catch {
+    return null;
+  }
+}
+
+async function writeIndexFile(
+  bridge: HostBridge,
+  dir: string,
+  summaries: ConversationSummary[],
+): Promise<void> {
+  const sorted = [...summaries].sort((a, b) => b.updatedAt - a.updatedAt);
+  const indexPath = joinPath(dir, INDEX_FILENAME);
+  try {
+    await bridge.fsWriteText(indexPath, JSON.stringify(sorted), true, false);
+  } catch {
+    // best-effort index write
+  }
+}
+
 export async function saveConversation(bridge: HostBridge, conv: ConversationData): Promise<void> {
   const appData = await bridge.getAppDataDir();
-  const file = joinPath(appData, "conversations", `${conv.id}.json`);
-  await bridge.fsWriteText(file, JSON.stringify(conv, null, 2), true, false);
+  const dir = joinPath(appData, "conversations");
+  const file = joinPath(dir, `${conv.id}.json`);
+  const slim = slimConversationForDisk(conv);
+  await bridge.fsWriteText(file, JSON.stringify(slim), true, false);
+
+  const existing = await readIndexFile(bridge, dir);
+  if (existing) {
+    const next = existing.filter((s) => s.id !== conv.id);
+    next.push(summaryFromConv(conv));
+    await writeIndexFile(bridge, dir, next);
+  }
 }
 
 export async function loadConversation(
@@ -136,23 +214,30 @@ export async function listConversations(bridge: HostBridge): Promise<Conversatio
     const stat = await bridge.fsStat(dir);
     if (!stat.exists) return [];
     const entries = await bridge.fsListDir(dir);
+    const chatFiles = entries.filter(
+      (ent) => !ent.is_dir && ent.name.endsWith(".json") && ent.name !== INDEX_FILENAME,
+    );
+
+    const cached = await readIndexFile(bridge, dir);
+    if (cached && cached.length === chatFiles.length) {
+      const fileIds = new Set(chatFiles.map((f) => f.name.slice(0, -5)));
+      if (cached.every((s) => fileIds.has(s.id))) {
+        return [...cached].sort((a, b) => b.updatedAt - a.updatedAt);
+      }
+    }
+
     const out: ConversationSummary[] = [];
-    for (const ent of entries) {
-      if (ent.is_dir || !ent.name.endsWith(".json")) continue;
+    for (const ent of chatFiles) {
       try {
         const { content } = await bridge.fsReadText(ent.path);
         const parsed = JSON.parse(content) as ConversationData;
-        out.push({
-          id: parsed.id,
-          title: parsed.title || parsed.id,
-          updatedAt: parsed.updatedAt || parsed.createdAt || 0,
-          workspacePath: parsed.workspacePath || "",
-        });
+        out.push(summaryFromConv(parsed));
       } catch {
         // skip corrupted file
       }
     }
     out.sort((a, b) => b.updatedAt - a.updatedAt);
+    await writeIndexFile(bridge, dir, out);
     return out;
   } catch {
     return [];
@@ -161,10 +246,19 @@ export async function listConversations(bridge: HostBridge): Promise<Conversatio
 
 export async function deleteConversation(bridge: HostBridge, id: string): Promise<void> {
   const appData = await bridge.getAppDataDir();
-  const file = joinPath(appData, "conversations", `${id}.json`);
+  const dir = joinPath(appData, "conversations");
+  const file = joinPath(dir, `${id}.json`);
   try {
     await bridge.fsRemoveFile(file);
   } catch {
     // ignore missing file
+  }
+  const existing = await readIndexFile(bridge, dir);
+  if (existing) {
+    await writeIndexFile(
+      bridge,
+      dir,
+      existing.filter((s) => s.id !== id),
+    );
   }
 }

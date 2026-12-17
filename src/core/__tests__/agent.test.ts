@@ -233,7 +233,7 @@ describe("plan mode tool filter", () => {
   });
 
   it("respects configurable autoCompactPercent, autoCompactEnabled, force, and multimodal token sizing", async () => {
-    // 100KB base64 image should NOT count as ~30,000 text tokens — only ~256 tokens + text
+    // 100KB base64 image should NOT count as ~30,000 text tokens — only ~512 default vision tokens + text
     const imgMsg: ChatMessage = {
       role: "user",
       content: [
@@ -242,8 +242,9 @@ describe("plan mode tool filter", () => {
       ],
     };
     const imgTokens = estimateMessageTokens(imgMsg);
-    expect(imgTokens).toBeLessThan(400);
-    expect(imgTokens).toBeGreaterThan(250);
+    expect(imgTokens).toBeLessThan(650);
+    expect(imgTokens).toBeGreaterThan(500);
+    expect(estimateMessageTokens(imgMsg, 256)).toBeLessThan(400);
 
     // Custom threshold % test
     const chunk = "z".repeat(700); // ~200 tokens each

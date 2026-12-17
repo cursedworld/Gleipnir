@@ -3,7 +3,9 @@ import {
   compactMessagesIfNeeded,
   computeMaxOutputTokens,
   computeToolResultMaxChars,
+  DEFAULT_VISION_TOKENS_PER_IMAGE,
   estimateTotalTokens,
+  pruneOldImagesInMessages,
 } from "./context";
 import type { AgentEvent } from "./events";
 import {
@@ -187,6 +189,7 @@ export interface RunAgentOptions {
   reasoningEffort?: ThinkingEffort;
   reasoningBudgetTokens?: number;
   modelSupportsVision?: boolean;
+  visionTokensPerImage?: number;
   signal?: AbortSignal;
   approvalState?: ApprovalState;
   executionPolicy?: ExecutionPolicy;
@@ -393,6 +396,24 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   try {
     let endedNaturally = false;
     const toolResultCap = computeToolResultMaxChars(maxContext);
+    const visionTokensPerImage =
+      typeof opts.visionTokensPerImage === "number" && opts.visionTokensPerImage > 0
+        ? opts.visionTokensPerImage
+        : DEFAULT_VISION_TOKENS_PER_IMAGE;
+
+    let anchoredServerPromptTokens: number | null = null;
+    let anchoredHeuristicAtPrompt = 0;
+    let monotonicFloorTokens = 0;
+
+    const getCalibratedContextTokens = (msgs: ChatMessage[]): number => {
+      const heur = estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens;
+      const raw =
+        anchoredServerPromptTokens !== null
+          ? anchoredServerPromptTokens + Math.max(0, heur - anchoredHeuristicAtPrompt)
+          : heur;
+      monotonicFloorTokens = Math.max(monotonicFloorTokens, raw);
+      return monotonicFloorTokens;
+    };
 
     for (let step = 0; step < maxSteps; step++) {
       if (opts.signal?.aborted) {
@@ -400,9 +421,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
       stepsUsed = step + 1;
 
+      const preStepTokens = getCalibratedContextTokens(messages);
       emit({
         type: "context-update",
-        estimatedContextTokens: estimateTotalTokens(messages) + toolSchemaTokens,
+        estimatedContextTokens: preStepTokens,
       });
 
       const compacted = await compactMessagesIfNeeded(messages, {
@@ -413,27 +435,35 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         signal: opts.signal,
         autoCompactEnabled: opts.autoCompactEnabled,
         autoCompactPercent: opts.autoCompactPercent,
+        currentTokensOverride: preStepTokens,
+        toolSchemaTokens,
+        visionTokensPerImage,
         onBeforeCompact: (beforeTokens) =>
           emit({
             type: "compacting-start",
-            beforeTokens: beforeTokens + toolSchemaTokens,
+            beforeTokens,
             maxContext,
             reason: "auto",
           }),
       });
       messages = compacted.messages;
       if (compacted.compacted) {
-        const afterTok = compacted.estimatedTokens + toolSchemaTokens;
+        const afterTok = compacted.estimatedTokens;
+        anchoredServerPromptTokens = null;
+        anchoredHeuristicAtPrompt = 0;
+        monotonicFloorTokens = afterTok;
         emit({
           type: "compacted",
-          beforeTokens: compacted.beforeTokens + toolSchemaTokens,
+          beforeTokens: compacted.beforeTokens,
           afterTokens: afterTok,
           estimatedTokens: afterTok,
           reason: "auto",
         });
       }
 
-      const baseContextTokens = estimateTotalTokens(messages) + toolSchemaTokens;
+      const heuristicBeforeCall =
+        estimateTotalTokens(messages, visionTokensPerImage) + toolSchemaTokens;
+      const baseContextTokens = getCalibratedContextTokens(messages);
       const turnMaxTokens = computeMaxOutputTokens(
         maxContext,
         baseContextTokens,
@@ -456,13 +486,28 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         signal: opts.signal,
         onTextDelta: (delta) => emit({ type: "text-delta", delta }),
         onReasoningDelta: (delta) => emit({ type: "reasoning-delta", delta }),
-        onStreamStats: (stats) =>
+        onStreamStats: (stats) => {
+          const retained = typeof stats.retainedTokens === "number" ? stats.retainedTokens : 0;
+          const liveCtx = Math.max(monotonicFloorTokens, baseContextTokens + retained);
+          monotonicFloorTokens = liveCtx;
           emit({
             type: "stream-stats",
             ...stats,
-            liveContextTokens: baseContextTokens + stats.generatedTokens,
-          }),
+            liveContextTokens: liveCtx,
+          });
+        },
       });
+
+      if (!res.usage.estimated && res.usage.promptTokens > 0) {
+        if (
+          anchoredServerPromptTokens !== null &&
+          res.usage.promptTokens + 1024 < monotonicFloorTokens
+        ) {
+          monotonicFloorTokens = res.usage.promptTokens;
+        }
+        anchoredServerPromptTokens = res.usage.promptTokens;
+        anchoredHeuristicAtPrompt = heuristicBeforeCall;
+      }
 
       const assistantMsg: ChatMessage = {
         role: "assistant",
@@ -494,15 +539,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         });
       }
 
-      const exactOrEstimatedCtx = res.usage.estimated
-        ? estimateTotalTokens(messages) + toolSchemaTokens
-        : res.usage.totalTokens;
+      const afterAssistantTokens = getCalibratedContextTokens(messages);
 
       emit({
         type: "usage",
         usage: res.usage,
         metrics: res.metrics,
-        estimatedContextTokens: exactOrEstimatedCtx,
+        estimatedContextTokens: afterAssistantTokens,
       });
 
       finalText = res.content;
@@ -621,6 +664,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           name: tc.name,
           output,
           ...(uiImageUrls ? { images: uiImageUrls } : {}),
+          ...(savedPaths.length > 0 ? { imagePaths: savedPaths } : {}),
           isError,
         });
 
@@ -630,9 +674,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           content: toolMsgContent,
         });
 
+        if (toolImages.length > 0) {
+          messages = pruneOldImagesInMessages(messages, 2);
+        }
+
         emit({
           type: "context-update",
-          estimatedContextTokens: estimateTotalTokens(messages) + toolSchemaTokens,
+          estimatedContextTokens: getCalibratedContextTokens(messages),
         });
       }
 

@@ -87,11 +87,76 @@ const StepsBar: React.FC<{ steps: StepItem[] }> = React.memo(({ steps }) => {
   );
 });
 
+const lazyImageCache = new Map<string, string>();
+
+const LazyImage: React.FC<{
+  dataUrl?: string;
+  filePath?: string;
+  mimeType?: string;
+  alt: string;
+  className?: string;
+  title?: string;
+  onClick?: () => void;
+}> = ({ dataUrl, filePath, mimeType, alt, className, title, onClick }) => {
+  const bridge = useAppStore((s) => s.bridge);
+  const [src, setSrc] = useState<string | null>(() => {
+    if (dataUrl) return dataUrl;
+    if (filePath && lazyImageCache.has(filePath)) return lazyImageCache.get(filePath)!;
+    return null;
+  });
+
+  useEffect(() => {
+    if (dataUrl) {
+      setSrc(dataUrl);
+      return;
+    }
+    if (!filePath) return;
+    const cached = lazyImageCache.get(filePath);
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
+    let cancelled = false;
+    const mime = mimeType || guessMimeType(filePath);
+    void bridge
+      .fsReadBinaryBase64(filePath, 10 * 1024 * 1024)
+      .then((b64) => {
+        if (cancelled) return;
+        const resolved = `data:${mime === "application/octet-stream" ? "image/png" : mime};base64,${b64}`;
+        lazyImageCache.set(filePath, resolved);
+        setSrc(resolved);
+      })
+      .catch(() => {
+        // file may have been moved or removed
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, dataUrl, filePath, mimeType]);
+
+  if (!src) {
+    return filePath ? (
+      <span className="att-chip" title={filePath}>
+        🖼 {basenameOfPath(filePath)}
+      </span>
+    ) : null;
+  }
+
+  return (
+    <img src={src} alt={alt} className={className} title={title} onClick={onClick} />
+  );
+};
+
 const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = React.memo(
   ({ item }) => {
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
     const [zoomedIdx, setZoomedIdx] = useState<number | null>(null);
+
+    const imgEntries: Array<{ dataUrl?: string; filePath?: string }> =
+      item.images && item.images.length > 0
+        ? item.images.map((dataUrl, i) => ({ dataUrl, filePath: item.imagePaths?.[i] }))
+        : (item.imagePaths ?? []).map((filePath) => ({ filePath }));
 
     return (
       <div className={`tool-card ${item.isError ? "tool-error" : ""}`}>
@@ -107,12 +172,13 @@ const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = 
           </span>
           <span className="caret">{expanded ? "▾" : "▸"}</span>
         </button>
-        {item.images && item.images.length > 0 && (
+        {imgEntries.length > 0 && (
           <div className="tool-result-images">
-            {item.images.map((src, idx) => (
-              <img
+            {imgEntries.map((entry, idx) => (
+              <LazyImage
                 key={idx}
-                src={src}
+                dataUrl={entry.dataUrl}
+                filePath={entry.filePath}
                 alt={`${item.name} #${idx + 1}`}
                 className={`tool-result-img ${zoomedIdx === idx ? "zoomed" : ""}`}
                 onClick={() => setZoomedIdx((cur) => (cur === idx ? null : idx))}
@@ -196,10 +262,12 @@ const TimelineItemRow: React.FC<{
           {item.attachments && item.attachments.length > 0 && (
             <div className="msg-attachments">
               {item.attachments.map((att) =>
-                att.isImage && att.dataUrl ? (
-                  <img
+                att.isImage && (att.dataUrl || att.path) ? (
+                  <LazyImage
                     key={att.id}
-                    src={att.dataUrl}
+                    dataUrl={att.dataUrl}
+                    filePath={att.path}
+                    mimeType={att.mimeType}
                     alt={att.name}
                     className="msg-att-thumb"
                     title={att.path || att.name}
@@ -341,7 +409,7 @@ const ContextControl: React.FC = () => {
   const autoCompactEnabled = useAppStore((s) => s.settings.model.autoCompactEnabled);
   const autoCompactPercent = useAppStore((s) => s.settings.model.autoCompactPercent);
   const isRunning = useAppStore((s) => s.isRunning);
-  const liveGeneratedTokens = useAppStore((s) => s.liveGeneratedTokens);
+  const lastContextTokens = useAppStore((s) => s.lastContextTokens);
   const pendingRestartForContext = useAppStore((s) => s.pendingRestartForContext);
   const modelReady = useAppStore((s) => s.modelStatus.state === "ready");
   const language = useAppStore((s) => s.settings.language);
@@ -366,7 +434,7 @@ const ContextControl: React.FC = () => {
         maxContext,
         autoCompactEnabled,
         autoCompactPercent,
-        liveGeneratedTokens: isRunning ? liveGeneratedTokens : 0,
+        liveTotalContextTokens: lastContextTokens > 0 ? lastContextTokens : undefined,
       }),
     [
       messages,
@@ -379,8 +447,7 @@ const ContextControl: React.FC = () => {
       maxContext,
       autoCompactEnabled,
       autoCompactPercent,
-      isRunning,
-      liveGeneratedTokens,
+      lastContextTokens,
     ],
   );
 

@@ -61,6 +61,7 @@ export interface LlmResponse {
 export interface StreamStats {
   liveTps: number;
   generatedTokens: number;
+  retainedTokens: number;
   ttftMs: number | null;
 }
 
@@ -154,6 +155,7 @@ export interface SseAccumulator {
   finishReason: string | null;
   firstTokenAtMs: number | null;
   streamedChars: number;
+  streamedRetainedChars: number;
   done: boolean;
 }
 
@@ -166,6 +168,7 @@ export function createSseAccumulator(): SseAccumulator {
     finishReason: null,
     firstTokenAtMs: null,
     streamedChars: 0,
+    streamedRetainedChars: 0,
     done: false,
   };
 }
@@ -241,6 +244,7 @@ export function processSseDataLine(
     if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
     acc.content += delta.content;
     acc.streamedChars += delta.content.length;
+    acc.streamedRetainedChars += delta.content.length;
     callbacks?.onTextDelta?.(delta.content);
   }
 
@@ -261,10 +265,12 @@ export function processSseDataLine(
       if (tc.function?.name) {
         existing.name += tc.function.name;
         acc.streamedChars += tc.function.name.length;
+        acc.streamedRetainedChars += tc.function.name.length;
       }
       if (tc.function?.arguments) {
         existing.argumentsRaw += tc.function.arguments;
         acc.streamedChars += tc.function.arguments.length;
+        acc.streamedRetainedChars += tc.function.arguments.length;
       }
     }
   }
@@ -344,11 +350,14 @@ export class LlmClient {
       if (!force && lastStatsEmitMs > 0 && nowMs - lastStatsEmitMs < 100) return;
       lastStatsEmitMs = nowMs;
       const generatedTokens = Math.max(1, Math.ceil(acc.streamedChars / 3.5));
+      const retainedTokens =
+        acc.streamedRetainedChars > 0 ? Math.ceil(acc.streamedRetainedChars / 3.5) : 0;
       const elapsedMs = Math.max(1, nowMs - acc.firstTokenAtMs);
       const liveTps = Number(((generatedTokens * 1000) / elapsedMs).toFixed(1));
       opts.onStreamStats({
         liveTps,
         generatedTokens,
+        retainedTokens,
         ttftMs: Math.max(0, acc.firstTokenAtMs - startedAt),
       });
     };
@@ -430,7 +439,7 @@ export class LlmClient {
         (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0),
       0,
     );
-    const imageTokens = opts.messages.reduce((sum, m) => sum + countImageParts(m.content) * 256, 0);
+    const imageTokens = opts.messages.reduce((sum, m) => sum + countImageParts(m.content) * 512, 0);
     const completionChars =
       acc.content.length +
       acc.reasoningContent.length +

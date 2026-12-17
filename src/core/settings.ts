@@ -10,6 +10,8 @@ export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
 
+export const CURRENT_SETTINGS_VERSION = 2;
+
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
 
@@ -251,6 +253,9 @@ export interface AppSettings {
     disabled: Record<string, boolean>;
     enabledOverrides: Record<string, boolean>;
   };
+  memory: {
+    autoLearnEnabled: boolean;
+  };
   approvals: {
     commandPolicy: ApprovalPolicy;
     outsideWorkspaceWritePolicy: ApprovalPolicy;
@@ -261,6 +266,7 @@ export interface AppSettings {
   language: UiLanguage;
   webSearchEnabled: boolean;
   lastWorkspace: string;
+  settingsVersion?: number;
 }
 
 export function basenameOfPath(p: string): string {
@@ -431,6 +437,9 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
       disabled: {},
       enabledOverrides: {},
     },
+    memory: {
+      autoLearnEnabled: true,
+    },
     approvals: {
       commandPolicy: "ask",
       outsideWorkspaceWritePolicy: "ask",
@@ -441,6 +450,7 @@ export function getDefaultSettings(appDataDir: string): AppSettings {
     language: "ru",
     webSearchEnabled: true,
     lastWorkspace: "D:\\sample-project",
+    settingsVersion: CURRENT_SETTINGS_VERSION,
   };
 }
 
@@ -482,9 +492,13 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
           ? "auto"
           : "review");
 
+    const prevVersion = typeof parsed.settingsVersion === "number" ? parsed.settingsVersion : 1;
+
     const mergedModel: AppSettings["model"] = {
       ...defaults.model,
       ...(parsed.model ?? {}),
+      // Migrate legacy v0.1–v0.5.2 configs that persisted the old default autoStart: true
+      autoStart: prevVersion < 2 ? false : (parsed.model?.autoStart ?? defaults.model.autoStart),
       provider: parsed.model?.provider ?? "strata",
       thinkingEffort: normalizeThinkingEffort(
         parsed.model?.thinkingEffort,
@@ -520,9 +534,10 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         ? parsed.activeModelId
         : rawModels[0].id;
 
-    return syncActiveModelSettings({
+    const migrated = syncActiveModelSettings({
       ...defaults,
       ...parsed,
+      settingsVersion: CURRENT_SETTINGS_VERSION,
       lastWorkspace: lastWs,
       projects,
       executionPolicy: inferredPolicy,
@@ -541,8 +556,17 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         disabled: parsed.skills?.disabled ?? {},
         enabledOverrides: parsed.skills?.enabledOverrides ?? {},
       },
+      memory: {
+        autoLearnEnabled: parsed.memory?.autoLearnEnabled ?? defaults.memory.autoLearnEnabled,
+      },
       approvals: mergedApprovals,
     });
+
+    if (prevVersion < CURRENT_SETTINGS_VERSION) {
+      await saveSettings(bridge, migrated).catch(() => {});
+    }
+
+    return migrated;
   } catch {
     return defaults;
   }
