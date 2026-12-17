@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { isSafeAutoCommand, normalizeToolArgs, runAgent, truncateToolResult } from "../agent";
 import type { HostBridge } from "../bridge";
-import { compactMessagesIfNeeded, estimateMessageTokens, findSafeCompactionSplit } from "../context";
+import {
+  compactMessagesIfNeeded,
+  computeMaxOutputTokens,
+  estimateMessageTokens,
+  findSafeCompactionSplit,
+} from "../context";
 import type { ChatMessage, LlmCallOptions, LlmClient, LlmResponse } from "../llm";
 import { buildSystemPrompt } from "../systemPrompt";
 import { applyAtomicEdits } from "../tools/fsTools";
@@ -519,5 +524,131 @@ describe("agent loop approval deny", () => {
     });
     expect(autoPrompts).toBe(1);
     expect(autoCalls).toEqual(["python -m unittest -v"]);
+  });
+
+  it("scales max_tokens dynamically, reports maxSteps hit, detects truncated JSON, and handles multimodal tool images", async () => {
+    // 1. Dynamic output token scaling
+    expect(computeMaxOutputTokens(262_144, 1_000, "xhigh")).toBe(32_768);
+    expect(computeMaxOutputTokens(262_144, 261_500, "xhigh")).toBe(2048);
+
+    // 2. hitMaxSteps reported in result and done event
+    const { bridge: stepBridge } = createMemoryBridge();
+    const { llm: loopLlm } = createScriptedLlm([
+      {
+        toolCalls: [{ id: "s1", name: "list_dir", argumentsRaw: JSON.stringify({ Path: "." }) }],
+      },
+      {
+        toolCalls: [{ id: "s2", name: "list_dir", argumentsRaw: JSON.stringify({ Path: "." }) }],
+      },
+    ]);
+    let doneHitMaxSteps = false;
+    const stepRes = await runAgent({
+      bridge: stepBridge,
+      llm: loopLlm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c6",
+      conversationId: "c6",
+      mode: "auto",
+      maxSteps: 2,
+      messages: [{ role: "user", content: "keep listing" }],
+      onEvent: (ev) => {
+        if (ev.type === "done" && ev.hitMaxSteps) doneHitMaxSteps = true;
+      },
+    });
+    expect(stepRes.hitMaxSteps).toBe(true);
+    expect(doneHitMaxSteps).toBe(true);
+
+    // 3. Truncated tool call JSON on finishReason === "length"
+    const { bridge: truncBridge } = createMemoryBridge();
+    const { llm: truncLlm } = createScriptedLlm([
+      {
+        toolCalls: [{ id: "tr1", name: "write_file", argumentsRaw: '{"Path":"a.py","Content":"unclosed' }],
+        finishReason: "length",
+      },
+      { content: "I will split it." },
+    ]);
+    const truncRes = await runAgent({
+      bridge: truncBridge,
+      llm: truncLlm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c7",
+      conversationId: "c7",
+      mode: "auto",
+      messages: [{ role: "user", content: "write huge file" }],
+    });
+    const truncToolMsg = truncRes.messages.find((m) => m.role === "tool" && m.tool_call_id === "tr1");
+    expect(String(truncToolMsg?.content ?? "").toLowerCase()).toContain("truncated");
+
+    // 4. Multimodal tool image handling: vision=false vs vision=true
+    const imgTool = {
+      name: "mock_screenshot",
+      description: "Returns a screenshot",
+      readOnly: true,
+      planAllowed: true,
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({
+        text: "rendered",
+        images: [{ mimeType: "image/png", dataUrl: "data:image/png;base64,AAAA" }],
+      }),
+    };
+
+    // vision = false
+    const { bridge: blindBridge } = createMemoryBridge();
+    const { llm: blindLlm } = createScriptedLlm([
+      { toolCalls: [{ id: "img1", name: "mock_screenshot", argumentsRaw: "{}" }] },
+      { content: "Cannot see image." },
+    ]);
+    let emittedBlindImages: string[] | undefined;
+    const blindRes = await runAgent({
+      bridge: blindBridge,
+      llm: blindLlm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c8",
+      conversationId: "c8",
+      mode: "auto",
+      extraTools: [imgTool],
+      modelSupportsVision: false,
+      messages: [{ role: "user", content: "take screenshot" }],
+      onEvent: (ev) => {
+        if (ev.type === "tool-result" && ev.callId === "img1") {
+          emittedBlindImages = ev.images;
+        }
+      },
+    });
+    const blindToolMsg = blindRes.messages.find((m) => m.role === "tool" && m.tool_call_id === "img1");
+    expect(typeof blindToolMsg?.content).toBe("string");
+    expect(String(blindToolMsg?.content)).toContain("Vision unavailable");
+    expect(String(blindToolMsg?.content)).not.toContain("base64");
+    expect(emittedBlindImages).toEqual(["data:image/png;base64,AAAA"]);
+
+    // vision = true
+    const { bridge: visionBridge } = createMemoryBridge();
+    const { llm: visionLlm } = createScriptedLlm([
+      { toolCalls: [{ id: "img2", name: "mock_screenshot", argumentsRaw: "{}" }] },
+      { content: "Looks good." },
+    ]);
+    const visionRes = await runAgent({
+      bridge: visionBridge,
+      llm: visionLlm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c9",
+      conversationId: "c9",
+      mode: "auto",
+      extraTools: [imgTool],
+      modelSupportsVision: true,
+      messages: [{ role: "user", content: "take screenshot" }],
+    });
+    const visionToolMsg = visionRes.messages.find((m) => m.role === "tool" && m.tool_call_id === "img2");
+    expect(Array.isArray(visionToolMsg?.content)).toBe(true);
+    const parts = Array.isArray(visionToolMsg?.content) ? visionToolMsg.content : [];
+    expect(parts.some((p) => p.type === "image_url")).toBe(true);
   });
 });

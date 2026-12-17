@@ -215,4 +215,75 @@ describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
     expect(res.config.mcpServers.unityMCP.type).toBe("http");
     expect(res.config.mcpServers.unityMCP.url).toBe("http://127.0.0.1:8080/mcp");
   });
+
+  it("extracts MCP image content blocks cleanly without stringifying base64 into text", async () => {
+    const fakeBridge = {
+      onMcpMessage: async () => () => {},
+      onMcpExit: async () => () => {},
+      mcpKill: async () => {},
+      fetch: async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number; method?: string };
+        if (body.method === "initialize") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (body.method === "notifications/initialized") {
+          return new Response("", { status: 202 });
+        }
+        if (body.method === "tools/list") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                tools: [{ name: "look", description: "Capture viewport", inputSchema: { type: "object", properties: {} } }],
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (body.method === "tools/call") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                content: [
+                  { type: "text", text: "ok" },
+                  { type: "image", data: "AAAA", mimeType: "image/png" },
+                ],
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    } as unknown as HostBridge;
+
+    const hub = new McpHub(fakeBridge);
+    await hub.startOne("blender_img", {
+      type: "http",
+      url: "http://127.0.0.1:8080/mcp",
+      enabled: true,
+    });
+
+    const rich = await hub.callToolRich("blender_img", "look", {});
+    expect(rich.text).toBe("ok");
+    expect(rich.images).toEqual([{ mimeType: "image/png", dataUrl: "data:image/png;base64,AAAA" }]);
+
+    const directTools = createMcpDirectTools(hub);
+    expect(directTools).toHaveLength(1);
+    const directOut = await directTools[0].execute({}, {} as never);
+    expect(typeof directOut).toBe("object");
+    if (typeof directOut === "object") {
+      expect(directOut.text).toBe("ok");
+      expect(directOut.text).not.toContain("AAAA");
+      expect(directOut.images).toHaveLength(1);
+    }
+
+    await hub.stopAll();
+  });
 });
