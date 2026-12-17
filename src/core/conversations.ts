@@ -37,6 +37,7 @@ export type UiTimelineItem =
       name: string;
       argumentsRaw: string;
       output?: string;
+      images?: string[];
       isError?: boolean;
       done: boolean;
     }

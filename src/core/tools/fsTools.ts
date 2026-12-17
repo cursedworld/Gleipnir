@@ -89,10 +89,25 @@ export function applyAtomicEdits(original: string, edits: SingleEdit[]): { ok: t
   return { ok: true, content: finalContent, count: located.length };
 }
 
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  bmp: "image/bmp",
+};
+
+function detectImageMime(filePath: string): string | null {
+  const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
+  return IMAGE_MIME_BY_EXT[ext] ?? null;
+}
+
 export function createFsTools(): AgentTool[] {
   const readFileTool: AgentTool = {
     name: "read_file",
-    description: "Read a UTF-8 text file, optionally specifying 1-based StartLine and EndLine.",
+    description:
+      "Read a UTF-8 text file (with optional 1-based StartLine/EndLine) or an image file (PNG/JPG/WEBP/GIF/BMP).",
     readOnly: true,
     planAllowed: true,
     parameters: {
@@ -108,6 +123,28 @@ export function createFsTools(): AgentTool[] {
       const rawPath = String(args.Path ?? "").trim();
       if (!rawPath) throw new Error("Missing required parameter 'Path'.");
       const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
+      const imageMime = detectImageMime(fullPath);
+      if (imageMime && typeof ctx.bridge.fsReadBinaryBase64 === "function") {
+        const stat = await ctx.bridge.fsStat(fullPath);
+        if (!stat.exists || stat.is_dir) {
+          throw new Error(`Image file not found: ${fullPath}`);
+        }
+        const maxBytes = 10 * 1024 * 1024;
+        if (stat.size > maxBytes) {
+          throw new Error(`Image file too large (${stat.size} bytes; max 10 MB): ${fullPath}`);
+        }
+        const b64 = await ctx.bridge.fsReadBinaryBase64(fullPath, maxBytes);
+        return {
+          text: `Image file: ${fullPath} (${stat.size} bytes)`,
+          images: [
+            {
+              mimeType: imageMime,
+              dataUrl: `data:${imageMime};base64,${b64}`,
+              savedPath: fullPath,
+            },
+          ],
+        };
+      }
       const start = typeof args.StartLine === "number" ? args.StartLine : undefined;
       const end = typeof args.EndLine === "number" ? args.EndLine : undefined;
       const res = await ctx.bridge.fsReadText(fullPath, start, end);

@@ -25,7 +25,14 @@ export type AgentEvent =
       metrics?: AssistantTurnMetrics;
     }
   | { type: "tool-start"; callId: string; name: string; argumentsRaw: string }
-  | { type: "tool-result"; callId: string; name: string; output: string; isError: boolean }
+  | {
+      type: "tool-result";
+      callId: string;
+      name: string;
+      output: string;
+      images?: string[];
+      isError: boolean;
+    }
   | { type: "approval-request"; request: ApprovalRequest }
   | { type: "steps"; steps: StepItem[] }
   | { type: "artifact"; artifact: ArtifactInfo }

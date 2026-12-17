@@ -6,18 +6,26 @@ import {
   estimateTotalTokens,
 } from "./context";
 import type { AgentEvent } from "./events";
-import { estimateTokens, type ChatMessage, type LlmClient, type OpenAIToolCall } from "./llm";
+import {
+  estimateTokens,
+  type ChatContentPart,
+  type ChatMessage,
+  type LlmClient,
+  type OpenAIToolCall,
+} from "./llm";
 import type { ExecutionPolicy, ThinkingEffort } from "./settings";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { parseToolArguments } from "./toolParse";
 import { buildToolList } from "./tools/registry";
 import {
+  normalizeToolOutput,
   toToolDefinition,
   type AgentTool,
   type ApprovalDecision,
   type ApprovalRequest,
   type QuestionItem,
   type ToolContext,
+  type ToolImageAttachment,
 } from "./tools/types";
 
 export type { AgentEvent } from "./events";
@@ -178,6 +186,7 @@ export interface RunAgentOptions {
   minP?: number;
   reasoningEffort?: ThinkingEffort;
   reasoningBudgetTokens?: number;
+  modelSupportsVision?: boolean;
   signal?: AbortSignal;
   approvalState?: ApprovalState;
   executionPolicy?: ExecutionPolicy;
@@ -286,6 +295,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             maxSteps: Math.min(20, maxSteps),
             maxContext,
             temperature: opts.temperature,
+            modelSupportsVision: opts.modelSupportsVision,
             signal: opts.signal,
             approvalState,
             executionPolicy: opts.executionPolicy,
@@ -514,6 +524,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         });
 
         let output: string;
+        let toolImages: ToolImageAttachment[] = [];
         let isError = false;
 
         const tool = toolMap.get(tc.name);
@@ -532,7 +543,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             try {
               const normalizedArgs = normalizeToolArgs(parsedArgs.value, tool.parameters);
               const rawResult = await tool.execute(normalizedArgs, toolCtx);
-              output = truncateToolResult(rawResult, toolResultCap);
+              const norm = normalizeToolOutput(rawResult);
+              output = truncateToolResult(norm.text, toolResultCap);
+              toolImages = norm.images;
             } catch (err) {
               output = `Error executing '${tc.name}': ${err instanceof Error ? err.message : String(err)}`;
               isError = true;
@@ -540,18 +553,81 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           }
         }
 
+        const savedPaths: string[] = [];
+        if (toolImages.length > 0) {
+          const safeCallId = tc.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "tool";
+          const sep = opts.artifactsDir.includes("\\") ? "\\" : "/";
+          const baseDir = opts.artifactsDir.replace(/[\\/]+$/, "");
+          for (let i = 0; i < toolImages.length; i++) {
+            const img = toolImages[i];
+            if (img.savedPath) {
+              savedPaths.push(img.savedPath);
+              continue;
+            }
+            if (typeof opts.bridge.fsWriteBinary === "function") {
+              const comma = img.dataUrl.indexOf(",");
+              const b64 = comma >= 0 ? img.dataUrl.slice(comma + 1) : img.dataUrl;
+              const ext =
+                img.mimeType.includes("jpeg") || img.mimeType.includes("jpg")
+                  ? "jpg"
+                  : img.mimeType.includes("webp")
+                    ? "webp"
+                    : img.mimeType.includes("gif")
+                      ? "gif"
+                      : "png";
+              const outPath = `${baseDir}${sep}tool_images${sep}${safeCallId}_${i + 1}.${ext}`;
+              try {
+                await opts.bridge.fsWriteBinary(outPath, b64);
+                img.savedPath = outPath;
+                savedPaths.push(outPath);
+              } catch {
+                // best-effort disk save
+              }
+            }
+          }
+        }
+
+        const uiImageUrls = toolImages.length > 0 ? toolImages.map((im) => im.dataUrl) : undefined;
+        let toolMsgContent: string | ChatContentPart[];
+
+        if (toolImages.length > 0) {
+          if (opts.modelSupportsVision === false) {
+            const savedInfo = savedPaths.length > 0 ? ` Saved to: ${savedPaths.join(", ")}.` : "";
+            const blindNotice = `[Vision unavailable: Tool '${tc.name}' returned ${toolImages.length} image(s).${savedInfo} The active local model has NO vision encoder loaded, so you cannot see image pixels. Do NOT guess or pretend you saw the image; tell the user honestly if visual review is required, and verify via exact programmatic geometry/coordinate checks instead.]`;
+            output = output ? `${output}\n${blindNotice}` : blindNotice;
+            toolMsgContent = output;
+          } else {
+            const textLead = output || `Tool '${tc.name}' returned ${toolImages.length} image(s).`;
+            toolMsgContent = [
+              { type: "text", text: textLead },
+              ...toolImages.map(
+                (im): ChatContentPart => ({
+                  type: "image_url",
+                  image_url: { url: im.dataUrl },
+                }),
+              ),
+            ];
+            if (!output) {
+              output = textLead;
+            }
+          }
+        } else {
+          toolMsgContent = output;
+        }
+
         emit({
           type: "tool-result",
           callId: tc.id,
           name: tc.name,
           output,
+          ...(uiImageUrls ? { images: uiImageUrls } : {}),
           isError,
         });
 
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
-          content: output,
+          content: toolMsgContent,
         });
 
         emit({

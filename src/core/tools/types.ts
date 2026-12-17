@@ -51,13 +51,39 @@ export interface ToolContext {
   runAggregate?: (instruction: string, resultsText: string) => Promise<string>;
 }
 
+export interface ToolImageAttachment {
+  mimeType: string;
+  dataUrl: string;
+  savedPath?: string;
+}
+
+export interface ToolExecutionResult {
+  text: string;
+  images?: ToolImageAttachment[];
+}
+
+export type ToolOutput = string | ToolExecutionResult;
+
+export function normalizeToolOutput(raw: ToolOutput): {
+  text: string;
+  images: ToolImageAttachment[];
+} {
+  if (typeof raw === "string") {
+    return { text: raw, images: [] };
+  }
+  return {
+    text: typeof raw.text === "string" ? raw.text : "",
+    images: Array.isArray(raw.images) ? raw.images : [],
+  };
+}
+
 export interface AgentTool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
   readOnly: boolean;
   planAllowed: boolean;
-  execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<string>;
+  execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolOutput>;
 }
 
 export function toToolDefinition(tool: AgentTool): ToolDefinition {

@@ -1,6 +1,6 @@
 import type { HostBridge, UnlistenFn } from "./bridge";
 import type { McpConfigFile, McpServerConfigEntry } from "./mcpConfig";
-import type { AgentTool } from "./tools/types";
+import type { AgentTool, ToolExecutionResult, ToolImageAttachment } from "./tools/types";
 
 export interface McpToolInfo {
   name: string;
@@ -472,11 +472,11 @@ export class McpHub {
     this.notify();
   }
 
-  async callTool(
+  async callToolRich(
     serverName: string,
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<string> {
+  ): Promise<ToolExecutionResult> {
     const rt = this.servers.get(serverName);
     if (!rt) {
       throw new Error(`Unknown MCP server '${serverName}'`);
@@ -494,21 +494,81 @@ export class McpHub {
       },
       CALL_TIMEOUT_MS,
     )) as {
-      content?: Array<{ type?: string; text?: string; [k: string]: unknown }>;
+      content?: Array<{
+        type?: string;
+        text?: string;
+        data?: string;
+        mimeType?: string;
+        resource?: { blob?: string; mimeType?: string; text?: string; uri?: string };
+        [k: string]: unknown;
+      }>;
       isError?: boolean;
     };
 
     const items = Array.isArray(res?.content) ? res.content : [];
-    const flattened = items
-      .map((item) =>
-        item.type === "text" && typeof item.text === "string" ? item.text : JSON.stringify(item),
-      )
-      .join("\n");
+    const textParts: string[] = [];
+    const images: ToolImageAttachment[] = [];
+
+    for (const item of items) {
+      if (item.type === "text" && typeof item.text === "string") {
+        textParts.push(item.text);
+      } else if (item.type === "image" && typeof item.data === "string" && item.data.length > 0) {
+        const mimeType =
+          typeof item.mimeType === "string" && item.mimeType.trim()
+            ? item.mimeType.trim()
+            : "image/png";
+        const dataUrl = item.data.startsWith("data:")
+          ? item.data
+          : `data:${mimeType};base64,${item.data}`;
+        images.push({ mimeType, dataUrl });
+      } else if (
+        item.type === "resource" &&
+        item.resource &&
+        typeof item.resource.blob === "string" &&
+        item.resource.blob.length > 0 &&
+        typeof item.resource.mimeType === "string" &&
+        item.resource.mimeType.startsWith("image/")
+      ) {
+        const mimeType = item.resource.mimeType.trim();
+        const dataUrl = item.resource.blob.startsWith("data:")
+          ? item.resource.blob
+          : `data:${mimeType};base64,${item.resource.blob}`;
+        images.push({ mimeType, dataUrl });
+      } else {
+        textParts.push(JSON.stringify(item));
+      }
+    }
+
+    const joined = textParts.join("\n").trim();
 
     if (res?.isError) {
-      return `MCP tool error: ${flattened || "Unknown tool error"}`;
+      return {
+        text: `MCP tool error: ${joined || "Unknown tool error"}`,
+        ...(images.length > 0 ? { images } : {}),
+      };
     }
-    return flattened || JSON.stringify(res ?? {});
+
+    if (!joined && images.length === 0) {
+      return { text: JSON.stringify(res ?? {}) };
+    }
+
+    return {
+      text: joined,
+      ...(images.length > 0 ? { images } : {}),
+    };
+  }
+
+  async callTool(
+    serverName: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const rich = await this.callToolRich(serverName, toolName, args);
+    if (rich.text) return rich.text;
+    if (rich.images && rich.images.length > 0) {
+      return `[${rich.images.length} image(s) returned]`;
+    }
+    return "";
   }
 
   async stopAll(): Promise<void> {
@@ -569,7 +629,8 @@ export function createMcpDirectTools(hub: McpHub, maxDirectTools = 40): AgentToo
       planAllowed: false,
       parameters: sanitizeMcpSchema(item.inputSchema),
       async execute(args) {
-        return hub.callTool(server, remoteTool, args);
+        const rich = await hub.callToolRich(server, remoteTool, args);
+        return rich.images && rich.images.length > 0 ? rich : rich.text;
       },
     });
   }
@@ -604,7 +665,8 @@ export function createCallMcpTool(hub: McpHub): AgentTool {
       if (!serverName || !toolName) {
         return "Error: ServerName and ToolName are required.";
       }
-      return hub.callTool(serverName, toolName, toolArgs);
+      const rich = await hub.callToolRich(serverName, toolName, toolArgs);
+      return rich.images && rich.images.length > 0 ? rich : rich.text;
     },
   };
 }

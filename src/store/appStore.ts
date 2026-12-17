@@ -742,7 +742,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ...s.activeConversation,
               uiItems: s.activeConversation.uiItems.map((item) =>
                 item.kind === "tool" && item.callId === ev.callId
-                  ? { ...item, output: ev.output, isError: ev.isError, done: true }
+                  ? {
+                      ...item,
+                      output: ev.output,
+                      ...(ev.images ? { images: ev.images } : {}),
+                      isError: ev.isError,
+                      done: true,
+                    }
                   : item,
               ),
             },
@@ -964,6 +970,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         minP: settings.model.minP,
         reasoningEffort: settings.model.thinkingEffort,
         reasoningBudgetTokens: settings.model.reasoningBudgetTokens,
+        modelSupportsVision:
+          settings.model.provider === "strata"
+            ? (get().strataMetrics?.engine.images ?? false)
+            : undefined,
         signal: abortController.signal,
         approvalState,
         executionPolicy: settings.executionPolicy,

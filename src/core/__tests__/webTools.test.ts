@@ -62,7 +62,7 @@ describe("webTools", () => {
       { query: "tauri" },
       makeCtx(async () => new Response("<html><div class='g-recaptcha'></div></html>", { status: 200 })),
     );
-    expect(out.toLowerCase()).toContain("blocked");
+    expect(String(out).toLowerCase()).toContain("blocked");
   });
 
   it("strips script/style/nav and truncates read_url output to 12000 chars", async () => {
