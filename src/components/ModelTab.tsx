@@ -10,7 +10,7 @@ import {
   type LocalModelProvider,
 } from "../core/settings";
 import { useAppStore } from "../store/appStore";
-import { BasaltSetupPanel } from "./BasaltSetup";
+import { BasaltSetupPanel, useDraftStatus } from "./BasaltSetup";
 import { ResourceGuard } from "./ResourceGuard";
 import { HardwareMonitor } from "./HardwareMonitor";
 
@@ -19,6 +19,8 @@ export const ModelTab: React.FC = () => {
   const modelStatus = useAppStore((s) => s.modelStatus);
   const monitorMetrics = useAppStore((s) => s.monitorMetrics);
   const modelSettings = useAppStore((s) => s.settings.model);
+  const draftStatus = useDraftStatus(modelSettings.provider === "basalt" ? modelSettings.basaltModelPath : undefined);
+  const draftTokens = modelStatus.basaltPlan?.spec ?? modelSettings.specTokens ?? 8;
   const models = useAppStore((s) => s.settings.models);
   const activeModelId = useAppStore((s) => s.settings.activeModelId);
   const isRunning = useAppStore((s) => s.isRunning);
@@ -476,7 +478,8 @@ export const ModelTab: React.FC = () => {
             <div className="vram-plan-text">
               {modelSettings.provider === "basalt" && <div>
                 Basalt-Ada · {modelStatus.basaltPlan?.kv ?? modelSettings.kvFormat}
-                {" · "}DFlash2 ×{modelStatus.basaltPlan?.spec ?? modelSettings.specTokens}
+                {" · "}DFlash2 ×{draftTokens}
+                {draftStatus === "draft" && draftTokens >= 2 && " · Draft Vocabulary 24k"}
                 {modelStatus.basaltPlan && <div>
                   KV · {modelStatus.basaltPlan["kv-resident"] ?? t("basalt.elastic")} ·
                   {" "}{t("guard.reserve")} {modelStatus.basaltPlan["vram-reserve-mib"]} MiB

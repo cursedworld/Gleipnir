@@ -150,6 +150,10 @@ export class TauriBridge implements HostBridge {
     return invoke("basalt_setup", { ...options, progress });
   }
 
+  basaltDraftStatus(pack: string): Promise<import("../core/bridge").DraftStatus> {
+    return invoke("basalt_draft_status", { pack });
+  }
+
   basaltCancel(): Promise<void> {
     return invoke("basalt_cancel");
   }

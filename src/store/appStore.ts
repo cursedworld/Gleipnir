@@ -270,7 +270,7 @@ interface AppStoreState {
   setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
   setAutoCompact: (enabled: boolean, percent?: number) => Promise<void>;
   setExecutionPolicy: (policy: ExecutionPolicy) => Promise<void>;
-  setup: { running: boolean; message: string; error?: boolean; exe?: string };
+  setup: { running: boolean; action?: BasaltSetup["action"]; message: string; error?: boolean; exe?: string };
   setupBasalt: (options: BasaltSetup) => Promise<void>;
   switchEngine: (id: string) => Promise<void>;
   switchActiveModel: (modelId: string) => Promise<void>;
@@ -1548,10 +1548,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setupBasalt: async (options) => {
     if (!bridge.basaltSetup || get().setup.running || get().isRunning ||
         ["starting", "ready"].includes(get().modelStatus.state)) return;
-    set({ setup: { running: true, message: "Basalt-Ada" } });
+    set({ setup: { running: true, action: options.action, message: "Basalt-Ada" } });
     try {
       const { exe, pack } = await bridge.basaltSetup(options, message =>
-        set({ setup: { message, running: true } }));
+        set({ setup: { message, action: options.action, running: true } }));
       if (pack) {
         const settings = get().settings;
         const existing = settings.models.find(m => m.provider === "basalt" &&

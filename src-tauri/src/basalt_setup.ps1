@@ -61,7 +61,7 @@ function Install-Tree($Archive, $Folder) {
 try {
     if ($root -notmatch '^[A-Za-z]:\\.*\\Basalt-Ada$' -and $root -notmatch '^[A-Za-z]:\\Basalt-Ada$') { throw 'Choose a local folder' }
     [void][IO.Directory]::CreateDirectory($packs)
-    if ($action -notin @('install','pack','convert')) { throw 'Invalid operation' }
+    if ($action -notin @('install','pack','convert','draft','restore')) { throw 'Invalid operation' }
     if ($action -eq 'install' -or ![IO.File]::Exists("$engine\.venv\Scripts\python.exe") -or ![IO.File]::Exists("$engine\bin\basalt.exe")) {
         Assert-Room 1GB
         $zip = Join-Path $root "$release.zip"
@@ -82,8 +82,21 @@ try {
     if (![IO.File]::Exists("$engine\.venv\Scripts\python.exe") -or ![IO.File]::Exists("$engine\bin\basalt.exe")) {
         throw "Incomplete installation: $engine"
     }
+    if ($action -in @('draft','restore')) {
+        $env:GLEIPNIR_DRAFT_CODE | & "$engine\.venv\Scripts\python.exe" -I -S -u -X utf8 - $action $pack "$engine\data\draft-vocab\qwen4-mtp.txt"
+        if ($LASTEXITCODE) { exit 1 }
+        Write-Output "PACK=$pack"
+    }
     if ($action -eq 'pack') {
-        Get-VerifiedFile 'https://huggingface.co/D1MOOON/Qwen4-35B-A3B-UD-Q5_K_XL-Basalt-Ada/resolve/3688c99cf27667d79d52110a5a22b6fac3cf34de/Qwen4-35B-A3B-UD-Q5_K_XL.basalt' $pack '315083f975957af830f0becf9472ccef42d29a8c20c5e88c1ea9a1d9aaafed77' 45166188244
+        if ([IO.File]::Exists("$pack.draft.pending")) { throw "Restore the unfinished Q5 first" }
+        if ([IO.File]::Exists($pack) -and ([IO.FileInfo]$pack).Length -eq 45686282066) {
+            Write-Output "SHA-256 Q5 + Draft Vocabulary"
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pack).Hash -ne '29109e08cf2621809a5e62d0001a3c4e30e0a3c5ec982123a5999c11a74fe76e') {
+                throw "Q5 Draft Vocabulary SHA-256 mismatch"
+            }
+        } else {
+            Get-VerifiedFile 'https://huggingface.co/D1MOOON/Qwen4-35B-A3B-UD-Q5_K_XL-Basalt-Ada/resolve/3688c99cf27667d79d52110a5a22b6fac3cf34de/Qwen4-35B-A3B-UD-Q5_K_XL.basalt' $pack '315083f975957af830f0becf9472ccef42d29a8c20c5e88c1ea9a1d9aaafed77' 45166188244
+        }
         Write-Output "PACK=$pack"
     }
     if ($action -eq 'convert') {

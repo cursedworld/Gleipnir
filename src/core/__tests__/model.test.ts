@@ -451,7 +451,7 @@ describe("Basalt-Ada Qwen4", () => {
     expect(manager.getSnapshot().modelId).toBe("ada");
   });
 
-  it("discovers a complete installation once and keeps the Q5 Strata fallback without starting either", async () => {
+  it.each(["original", "draft"] as const)("discovers %s Q5 once and keeps Strata without starting either", async status => {
     const { bridge, files } = makeMockBridge();
     const dir = await bridge.getAppDataDir();
     const prev = getDefaultSettings(dir);
@@ -465,10 +465,18 @@ describe("Basalt-Ada Qwen4", () => {
     for (const file of [base + "\\bin\\basalt.exe", base + "\\.gleipnir-installed", base + "\\.venv\\Scripts\\python.exe"]) files.set(file, "");
     const stat = bridge.fsStat;
     bridge.fsStat = async p => p === pack ? { ...await stat(p), size: 45166188244, is_file: true, exists: true } : stat(p);
+    if (status === "draft") bridge.basaltDraftStatus = async path => path === pack ? "draft" : "other";
     const settings = await loadSettings(bridge);
     expect(settings.models.map(m => m.id)).toEqual(["q5", "basalt_qwen4_q5"]);
     expect(settings.model).toMatchObject({ provider: "basalt", maxContext: 131072, autoStart: false, basaltModelPath: pack });
     expect((await loadSettings(bridge)).models).toHaveLength(2);
+  });
+
+  it("blocks an interrupted draft upgrade before spawning Basalt", async () => {
+    const { bridge, config, calls } = fixture();
+    bridge.basaltDraftStatus = async () => "pending";
+    expect((await new ModelManager(bridge, config).start()).error).toContain("Restore Q5");
+    expect(calls).toEqual([]);
   });
 
   it("passes a validated v2 config as one argument, using RAM for long KV only with headroom", async () => {

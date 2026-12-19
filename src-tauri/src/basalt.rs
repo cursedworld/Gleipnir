@@ -1,5 +1,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::process::Stdio;
 use std::sync::Mutex;
 use tauri::{State, ipc::Channel};
@@ -10,7 +12,12 @@ use tokio::{
 };
 
 #[derive(Default)]
-pub struct Setup(Mutex<Option<oneshot::Sender<()>>>);
+pub struct Setup(Mutex<Option<Job>>);
+
+struct Job {
+    cancel: oneshot::Sender<()>,
+    protected: bool,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -18,6 +25,8 @@ pub enum Action {
     Install,
     Pack,
     Convert,
+    Draft,
+    Restore,
 }
 
 #[derive(Serialize, Default)]
@@ -34,10 +43,41 @@ fn script() -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+// Cheap UI probe. The updater independently verifies the full original before writing.
+#[tauri::command]
+pub fn basalt_draft_status(pack: String) -> &'static str {
+    if std::path::Path::new(&format!("{pack}.draft.pending")).is_file() {
+        return "pending";
+    }
+    let Ok(mut f) = std::fs::File::open(pack) else {
+        return "other";
+    };
+    let Ok(info) = f.metadata() else {
+        return "other";
+    };
+    if !info.is_file() || !matches!(info.len(), 45166188244 | 45686282066) {
+        return "other";
+    }
+    let mut header = vec![0; 65536];
+    if f.read_exact(&mut header).is_err() {
+        return "other";
+    }
+    match (info.len(), hex::encode(Sha256::digest(header)).as_str()) {
+        (45166188244, "ebbb8d72630a2f94e213cc613c8acf223964f6d37daeabae0a9b2fb057ed258a") => {
+            "original"
+        }
+        (45686282066, "9cae1b191ea71ddd697d8381ae2ffeb8779f414221b857011b7db4e53c9e4519") => {
+            "draft"
+        }
+        _ => "other",
+    }
+}
+
 #[tauri::command]
 pub fn basalt_cancel(state: State<'_, Setup>) {
-    if let Some(tx) = state.0.lock().unwrap().take() {
-        let _ = tx.send(());
+    let mut active = state.0.lock().unwrap();
+    if let Some(job) = active.take_if(|job| !job.protected) {
+        let _ = job.cancel.send(());
     }
 }
 
@@ -56,7 +96,10 @@ pub async fn basalt_setup(
         if active.is_some() {
             return Err("Setup already running".into());
         }
-        *active = Some(tx);
+        *active = Some(Job {
+            cancel: tx,
+            protected: matches!(action, Action::Draft | Action::Restore),
+        });
     }
     let result = tokio::select! {
         result = run(action, root, gguf, donor, progress) => result,
@@ -65,7 +108,7 @@ pub async fn basalt_setup(
     drop(rx);
     // A cancellation already took the sender. Never clear a newer task.
     let mut active = state.0.lock().unwrap();
-    if active.as_ref().is_some_and(|tx| tx.is_closed()) {
+    if active.as_ref().is_some_and(|job| job.cancel.is_closed()) {
         active.take();
     }
     result
@@ -82,10 +125,15 @@ async fn run(
         Action::Install => "install",
         Action::Pack => "pack",
         Action::Convert => "convert",
+        Action::Draft => "draft",
+        Action::Restore => "restore",
     };
     let mut cmd = Command::new("powershell.exe");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
+    if matches!(action, Action::Draft | Action::Restore) {
+        cmd.env("GLEIPNIR_DRAFT_CODE", include_str!("basalt_draft.py"));
+    }
     let mut child = cmd
         .kill_on_drop(true)
         .args([
@@ -145,5 +193,7 @@ mod tests {
     #[test]
     fn embedded_setup_fits_windows_command_line() {
         assert!(super::script().len() < 32000);
+        let draft = include_str!("basalt_draft.py");
+        assert!(draft.is_ascii() && draft.len() < 32000);
     }
 }

@@ -35,6 +35,7 @@ pub fn run() {
             get_app_data_dir,
             basalt::basalt_setup,
             basalt::basalt_cancel,
+            basalt::basalt_draft_status,
             project_index::project_index,
             checkpoints::checkpoint,
             resources::system_resources,

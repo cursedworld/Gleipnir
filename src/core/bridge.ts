@@ -59,9 +59,10 @@ export interface McpExitEvent {
 
 export type UnlistenFn = () => void;
 
+export type DraftStatus = "original" | "draft" | "pending" | "other";
 export interface BasaltSetup {
   root: string;
-  action: "install" | "pack" | "convert";
+  action: "install" | "pack" | "convert" | "draft" | "restore";
   gguf?: string;
   donor?: string;
 }
@@ -73,6 +74,7 @@ export interface BasaltInstallation {
 export interface HostBridge {
   basaltSetup?(options: BasaltSetup, progress: (line: string) => void): Promise<BasaltInstallation>;
   basaltCancel?(): Promise<void>;
+  basaltDraftStatus?(pack: string): Promise<DraftStatus>;
   getAppDataDir(): Promise<string>;
   getHomeDir?(): Promise<string>;
 

@@ -566,8 +566,11 @@ async function discoverBasalt(bridge: HostBridge, settings: AppSettings): Promis
   const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
   if (settings.models.some(m => m.provider === "basalt") ||
       !await exists(joinPath(dir, ".gleipnir-installed")) || !await exists(exe) ||
-      !await exists(joinPath(dir, ".venv", "Scripts", "python.exe")) ||
-      (await bridge.fsStat(pack).catch(() => null))?.size !== 45166188244) return settings;
+      !await exists(joinPath(dir, ".venv", "Scripts", "python.exe"))) return settings;
+  if (bridge.basaltDraftStatus) {
+    const status = await bridge.basaltDraftStatus(pack).catch(() => "other");
+    if (status !== "original" && status !== "draft") return settings;
+  } else if ((await bridge.fsStat(pack).catch(() => null))?.size !== 45166188244) return settings;
 
   const model = { ...basaltProfile(exe, pack, settings.model), id: "basalt_qwen4_q5" };
   const models = settings.models.slice();

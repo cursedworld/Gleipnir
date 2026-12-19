@@ -659,6 +659,9 @@ export class ModelManager {
         for (const file of [launchScript, plan.models[0].model]) {
           if (!(await this.bridge.fsStat(file)).is_file) throw new Error(`File not found: ${file}`);
         }
+        if (await this.bridge.basaltDraftStatus?.(plan.models[0].model) === "pending") {
+          throw new Error("Basalt-Ada: unfinished Draft Vocabulary update. Restore Q5 in Model → Basalt-Ada.");
+        }
         await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
         if (this.startingSince === null || this.transitioning) return this.getSnapshot();
         this.emit({ ...this.snapshot, basaltPlan: plan.models[0] });
