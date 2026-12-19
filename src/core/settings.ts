@@ -267,6 +267,7 @@ export interface AppSettings {
   projects: ProjectEntry[];
   language: UiLanguage;
   webSearchEnabled: boolean;
+  smartContext: boolean;
   lastWorkspace: string;
   settingsVersion?: number;
 }
@@ -471,6 +472,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     projects: [{ id: "proj_gleipnir", name: "Gleipnir", path: "D:\\sample-project" }],
     language: "ru",
     webSearchEnabled: true,
+    smartContext: true,
     lastWorkspace: "D:\\sample-project",
     settingsVersion: CURRENT_SETTINGS_VERSION,
   };

@@ -853,6 +853,15 @@ export const SettingsModal: React.FC = () => {
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  checked={draft.smartContext}
+                  onChange={(e) => setDraft({ ...draft, smartContext: e.target.checked })}
+                />
+                <span>{t("settings.smartContext")}</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
                   checked={draft.webSearchEnabled}
                   onChange={(e) => setDraft({ ...draft, webSearchEnabled: e.target.checked })}
                 />

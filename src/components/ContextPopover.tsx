@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ContextBreakdown } from "../core/contextBreakdown";
+import { useAppStore } from "../store/appStore";
 import { CONTEXT_PRESETS, formatContextPreset } from "../core/settings";
 
 const AUTO_COMPACT_OPTIONS = [50, 60, 70, 75, 80, 85, 90, 95] as const;
@@ -69,6 +70,7 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
   onClose,
 }) => {
   const { t } = useTranslation();
+  const selection = useAppStore((s) => s.activeConversation.selection);
   const rootRef = useRef<HTMLDivElement>(null);
   const [openMcp, setOpenMcp] = useState(false);
   const [openMemory, setOpenMemory] = useState(false);
@@ -129,6 +131,9 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
         </div>
       </div>
 
+      {selection && (selection.files > 0 || selection.saved > 0) && (
+        <div className="notice-bar">{t("context.selection", selection)}</div>
+      )}
       <div className="ctx-pop-summary">
         <span className="ctx-pop-used">{Math.round(breakdown.usedPct)}% {t("context.used")}</span>
         <span className="ctx-pop-totals mono">

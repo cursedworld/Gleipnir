@@ -5,6 +5,7 @@ import {
   compactMessagesIfNeeded,
   computeMaxOutputTokens,
   estimateMessageTokens,
+  selectContext,
   findSafeCompactionSplit,
 } from "../context";
 import type { ChatMessage, LlmCallOptions, LlmClient, LlmResponse } from "../llm";
@@ -307,6 +308,52 @@ describe("plan mode tool filter", () => {
   });
 });
 
+describe("smart context", () => {
+  const long = "file content ".repeat(1000);
+  const history: ChatMessage[] = [{ role: "system", content: "pinned rule" }, { role: "user", content: "fix renderer" }];
+  for (const [i, output] of [long, "old ".repeat(2200), long, "latest"].entries()) {
+    history.push({ role: "assistant", content: "", tool_calls: [
+      { id: String(i), type: "function", function: { name: "read_file", arguments: "{}" } },
+    ] }, { role: "tool", tool_call_id: String(i), content: output });
+  }
+
+  it("preserves tool pairs, the task and recent results without mutating the transcript", () => {
+    const projected = selectContext(history, 32768, 500, 512, "ui.ts — Renderer:12");
+    expect(projected.saved).toBeGreaterThan(4000);
+    expect(projected.files).toBe(1);
+    expect(projected.messages[0].content).toContain("Renderer:12");
+    expect(projected.messages[1]).toEqual(history[1]);
+    expect(projected.messages[3].content).toContain("Identical");
+    expect(projected.messages[5].content).toContain("shortened");
+    expect(projected.messages.slice(-4)).toEqual(history.slice(-4));
+    expect(projected.messages.map(m => m.tool_call_id)).toEqual(history.map(m => m.tool_call_id));
+    expect(history[0].content).toBe("pinned rule");
+    expect(history[3].content).toBe(long);
+    expect(selectContext(history, 4096, 500, 512, "ui.ts").files).toBe(0);
+  });
+
+  it.each([true, false])("uses request-only hints with smart context set to %s", async (smartContext) => {
+    const { llm, seenCalls } = createScriptedLlm([{ content: "done" }]);
+    const result = await runAgent({
+      bridge: createMemoryBridge().bridge, llm, baseUrl: "http://test", model: "fake", workspacePath: "C:/ws",
+      artifactsDir: "C:/mock", conversationId: "test", mode: "auto", messages: history,
+      smartContext, projectContext: "src/Renderer.ts",
+    });
+    expect(String(seenCalls[0].messages[0].content).includes("src/Renderer.ts")).toBe(smartContext);
+    expect(seenCalls[0].messages[3].content === long).toBe(!smartContext);
+    expect(result.messages[0].content).not.toContain("src/Renderer.ts");
+    expect(result.messages[3].content).toBe(long);
+  });
+
+  it("preserves the original task over a long tool tail and rejects empty summaries", async () => {
+    const { llm } = createScriptedLlm([{ content: "summary" }, { content: "" }]);
+    const opts = { llm, maxContext: 8192, baseUrl: "http://test", model: "fake", keepTail: 4, force: true };
+    const result = await compactMessagesIfNeeded(history, opts);
+    expect(result.messages[2]).toEqual(history[1]);
+    await expect(compactMessagesIfNeeded(history, opts)).rejects.toThrow("Incomplete");
+  });
+});
+
 describe("repetition guard", () => {
   function fixture(turns: Array<Array<{ name: string; argumentsRaw: string }>>) {
     const { bridge, files, shellCalls } = createMemoryBridge();
@@ -602,7 +649,7 @@ describe("agent loop approval deny", () => {
   it("scales max_tokens dynamically, reports maxSteps hit, detects truncated JSON, and handles multimodal tool images", async () => {
     // 1. Dynamic output token scaling
     expect(computeMaxOutputTokens(262_144, 1_000, "xhigh")).toBe(32_768);
-    expect(computeMaxOutputTokens(262_144, 261_500, "xhigh")).toBe(2048);
+    expect(computeMaxOutputTokens(262_144, 261_500, "xhigh")).toBe(132);
 
     // 2. hitMaxSteps reported in result and done event
     const { bridge: stepBridge } = createMemoryBridge();

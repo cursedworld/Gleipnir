@@ -6,6 +6,7 @@ import {
   DEFAULT_VISION_TOKENS_PER_IMAGE,
   estimateTotalTokens,
   pruneOldImagesInMessages,
+  selectContext,
 } from "./context";
 import type { AgentEvent } from "./events";
 import {
@@ -180,6 +181,8 @@ export interface RunAgentOptions {
   messages: ChatMessage[];
   systemPromptOverride?: string;
   skillsSection?: string;
+  smartContext?: boolean;
+  projectContext?: string;
   mcpSection?: string;
   memorySection?: string;
   autoLearnEnabled?: boolean;
@@ -316,6 +319,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             toolFilter: childFilter,
             isSubagent: true,
             maxSteps: Math.min(20, maxSteps),
+            smartContext: opts.smartContext,
             maxContext,
             temperature: opts.temperature,
             modelSupportsVision: opts.modelSupportsVision,
@@ -423,15 +427,19 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         ? opts.visionTokensPerImage
         : DEFAULT_VISION_TOKENS_PER_IMAGE;
 
+    const select = (msgs: ChatMessage[]) => opts.smartContext === false
+      ? { messages: msgs, saved: 0, files: 0, used: estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens }
+      : selectContext(msgs, maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "");
+
     let anchoredServerPromptTokens: number | null = null;
     let anchoredHeuristicAtPrompt = 0;
     let monotonicFloorTokens = 0;
 
     const getCalibratedContextTokens = (msgs: ChatMessage[]): number => {
-      const heur = estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens;
+      const heur = select(msgs).used;
       const raw =
         anchoredServerPromptTokens !== null
-          ? anchoredServerPromptTokens + Math.max(0, heur - anchoredHeuristicAtPrompt)
+          ? anchoredServerPromptTokens + heur - anchoredHeuristicAtPrompt
           : heur;
       monotonicFloorTokens = Math.max(monotonicFloorTokens, raw);
       return monotonicFloorTokens;
@@ -443,6 +451,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
       stepsUsed = step + 1;
 
+      // Retire the previous streaming peak when the projected request shrinks.
+      const projected = select(messages);
+      if (projected.saved > 0 && projected.used < monotonicFloorTokens) {
+        monotonicFloorTokens = 0;
+      }
       const preStepTokens = getCalibratedContextTokens(messages);
       emit({
         type: "context-update",
@@ -470,7 +483,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       });
       messages = compacted.messages;
       if (compacted.compacted) {
-        const afterTok = compacted.estimatedTokens;
+        const afterTok = select(messages).used;
         anchoredServerPromptTokens = null;
         anchoredHeuristicAtPrompt = 0;
         monotonicFloorTokens = afterTok;
@@ -484,9 +497,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         await opts.onCheckpoint?.([...messages]);
       }
 
-      const heuristicBeforeCall =
-        estimateTotalTokens(messages, visionTokensPerImage) + toolSchemaTokens;
+      const request = compacted.compacted ? select(messages) : projected;
+      const heuristicBeforeCall = request.used;
+      emit({ type: "context-selection", saved: request.saved, files: request.files });
       const baseContextTokens = getCalibratedContextTokens(messages);
+      if (maxContext >= 8192 && baseContextTokens >= maxContext - 512) {
+        throw new Error("Context is full. Compact the conversation or start a new chat.");
+      }
       const turnMaxTokens = computeMaxOutputTokens(
         maxContext,
         baseContextTokens,
@@ -496,7 +513,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const res = await opts.llm.chatCompletion({
         baseUrl: opts.baseUrl,
         model: opts.model,
-        messages,
+        messages: request.messages,
         tools: toolDefs.length > 0 ? toolDefs : undefined,
         toolChoice: toolDefs.length > 0 ? "auto" : undefined,
         temperature: opts.temperature ?? 0.6,

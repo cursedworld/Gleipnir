@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { createIndexTool } from "../core/projectIndex";
+import { createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
 import { checkpoints } from "../core/checkpoints";
 import { criticalMemory, vramThreshold, type Resources } from "../core/resourceGuard";
 import { create, type StoreApi } from "zustand";
@@ -854,7 +854,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         },
       }),
     ];
-    if (history) extraTools.push(createIndexTool());
+    let projectContext = "";
+    if (history) {
+      extraTools.push(createIndexTool());
+      if (settings.smartContext && text) {
+        try {
+          const report = await projectIndex(convUpdated.workspacePath, text);
+          projectContext = formatIndex({ ...report, hits: report.hits.slice(0, 8) },
+            Math.min(3800, Math.floor(settings.model.maxContext * 0.12)));
+        } catch {
+          // An unavailable workspace must not prevent chatting or manual search.
+        }
+      }
+    }
     if (settings.webSearchEnabled) {
       extraTools.push(...createWebTools());
     }
@@ -884,6 +896,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             liveGeneratedTokens: ev.generatedTokens,
             lastContextTokens: ev.liveContextTokens,
           });
+          break;
+        case "context-selection":
+          set(({ activeConversation }) => ({
+            activeConversation: { ...activeConversation, selection: { files: ev.files, saved: ev.saved } },
+          }));
           break;
         case "context-update":
           set({ lastContextTokens: ev.estimatedContextTokens });
@@ -1176,6 +1193,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         mode: convUpdated.mode,
         messages: nextMessages,
         skillsSection: skillsPrompt.text,
+        smartContext: settings.smartContext,
+        projectContext,
         mcpSection: mcpSection || undefined,
         memorySection: initialMemory.promptSection || undefined,
         autoLearnEnabled: settings.memory.autoLearnEnabled,

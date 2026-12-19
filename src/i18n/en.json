@@ -80,6 +80,7 @@
     "scrollToBottom": "Bottom"
   },
   "context": {
+    "selection": "Last request · {{files}} indexed files · ≈{{saved}} tokens saved",
     "title": "Context",
     "used": "used",
     "autoCompactAt": "Auto-compact at",
@@ -341,6 +342,7 @@
     "policyAsk": "Ask confirmation",
     "policyAuto": "Allow automatically",
     "language": "UI language",
+    "smartContext": "Smart context · match project files and shorten old tool results",
     "webSearch": "Web search & URL reading"
   },
   "memory": {
