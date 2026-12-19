@@ -149,6 +149,8 @@ describe("skills loader and search", () => {
     expect(formatted.omittedCount).toBeGreaterThan(0);
     expect(formatted.text).toContain("more skills — use `skill_search`");
     many.push({ ...many[0], name: "threejs-geometry" });
+    expect(formatSkillsForPrompt(many, 20000, "Three.js").text)
+      .toBe(formatSkillsForPrompt(many, 20000).text);
     const matched = formatSkillsForPrompt(many, 500, "Создай сцену Three.js");
     expect(matched.text.startsWith("- threejs-geometry ")).toBe(true);
     expect(matched.estimatedTokens).toBeLessThanOrEqual(520);

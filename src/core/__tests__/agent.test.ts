@@ -5,6 +5,7 @@ import {
   compactMessagesIfNeeded,
   computeMaxOutputTokens,
   estimateMessageTokens,
+  createContextSelector,
   selectContext,
   findSafeCompactionSplit,
 } from "../context";
@@ -316,6 +317,31 @@ describe("smart context", () => {
       { id: String(i), type: "function", function: { name: "read_file", arguments: "{}" } },
     ] }, { role: "tool", tool_call_id: String(i), content: output });
   }
+
+  it("keeps the exact request prefix when a large result ages past the two recent calls", () => {
+    const select = createContextSelector(32768, 500, 512, "ui.ts");
+    const messages = history.slice();
+    const first = select(messages);
+    messages.push({ role: "assistant", content: "", tool_calls: [
+      { id: "next", type: "function", function: { name: "list_dir", arguments: "{}" } },
+    ] }, { role: "tool", tool_call_id: "next", content: "short result" });
+    const next = select(messages);
+    expect(next.messages.slice(0, -2)).toEqual(first.messages);
+    expect(next.used).toBe(first.used + estimateMessageTokens(messages[messages.length - 2]) + estimateMessageTokens(messages[messages.length - 1]));
+    expect(next.messages[7].content).toBe(long);
+    expect(selectContext(messages, 32768, 500, 512, "ui.ts").messages[7].content).not.toBe(long);
+    messages[0] = { role: "system", content: "changed policy" };
+    expect(select(messages).messages[0].content).toContain("changed policy");
+    expect(select(messages.slice(0, 2)).messages).toHaveLength(2);
+  });
+
+  it("reclaims space before the context fills up despite an append-only history", () => {
+    const select = createContextSelector(16384, 500, 512, "");
+    const messages = history.slice();
+    select(messages);
+    messages.push({ role: "user", content: "new".repeat(10500) });
+    expect(select(messages)).toEqual(selectContext(messages, 16384, 500, 512, ""));
+  });
 
   it("preserves tool pairs, the task and recent results without mutating the transcript", () => {
     const projected = selectContext(history, 32768, 500, 512, "ui.ts — Renderer:12");

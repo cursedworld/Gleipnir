@@ -6,7 +6,7 @@ import {
   DEFAULT_VISION_TOKENS_PER_IMAGE,
   estimateTotalTokens,
   pruneOldImagesInMessages,
-  selectContext,
+  createContextSelector,
 } from "./context";
 import type { AgentEvent } from "./events";
 import {
@@ -427,9 +427,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         ? opts.visionTokensPerImage
         : DEFAULT_VISION_TOKENS_PER_IMAGE;
 
-    const select = (msgs: ChatMessage[]) => opts.smartContext === false
-      ? { messages: msgs, saved: 0, files: 0, used: estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens }
-      : selectContext(msgs, maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "");
+    const select = opts.smartContext === false
+      ? (msgs: ChatMessage[]) => ({
+          messages: msgs, saved: 0, files: 0,
+          used: estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens,
+        })
+      : createContextSelector(maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "");
 
     let anchoredServerPromptTokens: number | null = null;
     let anchoredHeuristicAtPrompt = 0;

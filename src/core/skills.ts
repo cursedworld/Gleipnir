@@ -199,6 +199,11 @@ export function formatSkillsForPrompt(
     includedCount++;
   }
 
+  // Keep the system prefix stable across tasks whenever the whole catalog fits.
+  if (includedCount === enabled.length && ordered.some((s, i) => enabled[i] !== s)) {
+    const bySkill = new Map(ordered.map((s, i) => [s, lines[i]]));
+    lines.splice(0, lines.length, ...enabled.map(s => bySkill.get(s)!));
+  }
   const omittedCount = enabled.length - includedCount;
   if (omittedCount > 0) {
     lines.push(`(${omittedCount} more skills — use \`skill_search\` to discover them)`);

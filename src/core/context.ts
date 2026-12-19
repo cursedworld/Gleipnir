@@ -212,6 +212,34 @@ export function selectContext(
   return { messages: selected, saved, files, used };
 }
 
+// Per run. Changing an old tool result, even by one character, invalidates
+// all later KV entries. Project the history once, then append unchanged
+// messages until a batch needs trimming. A replacement (memory refresh,
+// image pruning, compaction) invalidates the snapshot immediately.
+export function createContextSelector(
+  maxContext: number, overhead: number, vision: number, project: string,
+) {
+  let source: ChatMessage[] = [];
+  let request: ReturnType<typeof selectContext> | undefined;
+  let nextTrim = 0;
+  return (messages: ChatMessage[]) => {
+    if (request && source.length <= messages.length && source.every((m, i) => messages[i] === m)) {
+      const tail = messages.slice(source.length);
+      if (!tail.length) return request;
+      const used = request.used + estimateTotalTokens(tail, vision);
+      if (used < nextTrim && used < maxContext * 0.78) {
+        source.push(...tail);
+        request = { ...request, messages: request.messages.concat(tail), used };
+        return request;
+      }
+    }
+    source = messages.slice();
+    request = selectContext(source, maxContext, overhead, vision, project);
+    nextTrim = Math.max(maxContext * 0.72, request.used + maxContext * 0.04);
+    return request;
+  };
+}
+
 export interface CompactionOptions {
   maxContext: number;
   baseUrl: string;
