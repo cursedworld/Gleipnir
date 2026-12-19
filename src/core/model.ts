@@ -1,4 +1,4 @@
-import { basaltConfig } from "./basalt";
+import { basaltConfig, type BasaltPlan } from "./basalt";
 import { launchBudget, vramReserve, type MemoryLimits } from "./resourceGuard";
 import type { HostBridge } from "./bridge";
 import type {
@@ -17,6 +17,7 @@ export interface ModelStatusSnapshot {
   error: string | null;
   launchedMaxContext: number | null;
   launchedEcoMode: boolean | null;
+  basaltPlan?: BasaltPlan;
 }
 
 export interface StrataLaunchSettings {
@@ -50,6 +51,7 @@ export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits
   modelIdOverride?: string;
   baseUrl: string;
   basaltModelPath?: string;
+  fastRouting?: boolean;
   scriptPath: string;
   scriptArgs: string[];
 }
@@ -448,6 +450,7 @@ export class ModelManager {
 
   private emit(next: ModelStatusSnapshot): void {
     const changed =
+      next.basaltPlan !== this.snapshot.basaltPlan ||
       next.state !== this.snapshot.state ||
       next.modelId !== this.snapshot.modelId ||
       next.error !== this.snapshot.error ||
@@ -512,6 +515,7 @@ export class ModelManager {
             error: null,
             launchedMaxContext: this.snapshot.launchedMaxContext,
             launchedEcoMode: this.snapshot.launchedEcoMode,
+            basaltPlan: this.snapshot.basaltPlan,
           });
           return this.getSnapshot();
         }
@@ -546,6 +550,7 @@ export class ModelManager {
           error: null,
           launchedMaxContext: this.snapshot.launchedMaxContext,
           launchedEcoMode: this.snapshot.launchedEcoMode,
+          basaltPlan: this.snapshot.basaltPlan,
         });
       }
     } else if (this.snapshot.state === "ready" && !opts?.forceImmediate) {
@@ -647,11 +652,16 @@ export class ModelManager {
       } else if (provider === "basalt") {
         const profiles = joinWin(await this.bridge.getAppDataDir(), "profiles");
         const path = joinWin(profiles, "basalt-active.json");
-        const plan = basaltConfig(config, resources, joinWin(profiles, "basalt-qwen4.prof"), reduce);
+        const packKey = new TextEncoder().encode(config.basaltModelPath?.toLowerCase());
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", packKey));
+        const id = Array.from(hash.slice(0, 8), b => b.toString(16).padStart(2, "0")).join("");
+        const plan = basaltConfig(config, resources, joinWin(profiles, `basalt-${id}.prof`), reduce);
         for (const file of [launchScript, plan.models[0].model]) {
           if (!(await this.bridge.fsStat(file)).is_file) throw new Error(`File not found: ${file}`);
         }
         await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
+        if (this.startingSince === null || this.transitioning) return this.getSnapshot();
+        this.emit({ ...this.snapshot, basaltPlan: plan.models[0] });
         launchArgs = ["serve", "--config", path];
       } else if (!launchScript.trim()) {
         throw new Error(

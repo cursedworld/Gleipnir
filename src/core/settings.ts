@@ -35,6 +35,7 @@ export interface LocalModelProfile {
   baseUrl: string;
   scriptPath: string;
   basaltModelPath?: string;
+  fastRouting?: boolean;
   scriptArgs: string[];
   modelIdOverride?: string;
   ecoMode: boolean;
@@ -235,6 +236,7 @@ export interface AppSettings {
     baseUrl: string;
     scriptPath: string;
     basaltModelPath?: string;
+    fastRouting?: boolean;
     scriptArgs: string[];
     autoStart: boolean;
     minRamMiB: number;
@@ -329,6 +331,7 @@ export function profileFromModelSettings(
     provider: m.provider ?? "strata",
     baseUrl: m.baseUrl,
     basaltModelPath: m.basaltModelPath,
+    fastRouting: m.fastRouting,
     scriptPath: m.scriptPath,
     scriptArgs: [...m.scriptArgs],
     modelIdOverride: m.modelIdOverride,
@@ -368,6 +371,7 @@ export function applyProfileToModelSettings(
     modelIdOverride: profile.modelIdOverride,
     baseUrl: profile.baseUrl,
     basaltModelPath: profile.basaltModelPath,
+    fastRouting: profile.fastRouting,
     scriptPath: profile.scriptPath,
     scriptArgs: [...profile.scriptArgs],
     ecoMode: profile.ecoMode,
@@ -640,6 +644,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
             ...profileFromModelSettings(p.id || "model_default", p.name || "Local Model", mergedModel),
             ...p,
             provider: p.provider ?? "strata",
+            fastRouting: p.fastRouting === true,
             thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, mergedModel.thinkingEffort),
           }))
         : [profileFromModelSettings("model_default", "Qwen4-35B-A3B (Strata)", mergedModel)];

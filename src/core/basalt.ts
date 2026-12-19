@@ -26,13 +26,23 @@ export function basaltConfig(
   if (!memory || memory.ramFree < ramReserve + 2048) {
     throw new Error(`Memory guard — Basalt-Ada: RAM < ${ramReserve + 2048} MiB`);
   }
-  // Stream long KV on small cards only when the entire host backing plus
-  // staging room fits. Otherwise leave elastic allocation to the engine.
-  const hostMiB = Math.ceil(context * (kv === "k8v4" ? 8160 : 10560) / 1048576);
-  const stream = !reduce && !config.ecoMode && kv !== "fp16" && context > 32768 &&
-    memory.vramTotal != null && memory.vramTotal <= 16384 &&
-    memory.ramFree >= ramReserve + 8192 + hostMiB;
-  const spec = config.specTokens ?? 8;
+  // Reserve room for the dense trunk, switching buffers and the most
+  // frequently used experts before spending VRAM on a long KV cache.
+  const eco = reduce || config.ecoMode;
+  const reserve = vramReserve(config, reduce);
+  const available = Math.max(0, (memory.vramFree ?? 0) - reserve);
+  const bytesPerToken = kv === "k8v4" ? 8160 : kv === "int8" ? 10560 : 20480;
+  const hostMiB = Math.ceil(context * bytesPerToken / 1048576);
+  const spare = memory.ramFree - ramReserve;
+  const hotTokens = available < 8192 ? 20480 : available < 12288 ? 32768 : 65536;
+  const stream = !eco && kv !== "fp16" && context > hotTokens && available > 0 &&
+    memory.vramTotal != null && memory.vramTotal <= 16384 && spare >= 8192 + hostMiB;
+  // Basalt's native policy chooses a window per verify pass within this ceiling.
+  // Leave room for expert routing on low-headroom cards, preserving Off.
+  const requested = config.specTokens ?? 8;
+  const ceiling = eco ? 4 : available > 0 && available < 7168 ? 6 : 8;
+  const spec = requested === 0 ? 0 : Math.min(ceiling, Math.max(2, Math.floor(requested)));
+  const cache = !eco && spare - (stream ? hostMiB : 0) >= 12288 ? 256 : 0;
   return {
     version: 2,
     server: { host: "127.0.0.1", port: Number(endpoint.port), ...(config.lazyLoad && { lazy: true }) },
@@ -40,14 +50,17 @@ export function basaltConfig(
       model,
       kv,
       "max-context": context,
-      ...(stream && { "kv-resident": 32768 }),
+      ...(stream && { "kv-resident": hotTokens }),
+      ...(cache && { "conversation-cache-mib": cache }),
+      "adapt-every": 1,
+      ...(config.fastRouting && { "route-tail-skip": true }),
       "ram-reserve-mib": ramReserve,
-      "vram-reserve-mib": vramReserve(config, reduce),
+      "vram-reserve-mib": reserve,
       "expert-cache": "auto",
       "expert-profile-save": expertProfile,
       "ple-io": "direct",
       drafter: "dflash2",
-      spec: spec === 0 ? 0 : Math.max(2, Math.min(8, Math.floor(spec))),
+      spec,
       "suffix-draft": spec === 0 ? 0 : 3,
       ...(config.fitMaxTokens && { "fit-max-tokens": true }),
       ...(config.idleUnloadS && { "idle-unload": Math.floor(config.idleUnloadS) }),
@@ -55,3 +68,5 @@ export function basaltConfig(
     }],
   };
 }
+
+export type BasaltPlan = ReturnType<typeof basaltConfig>["models"][number];

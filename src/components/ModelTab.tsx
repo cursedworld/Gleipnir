@@ -475,7 +475,13 @@ export const ModelTab: React.FC = () => {
             <div className="vram-plan-title">{t("models.endpoint")}</div>
             <div className="vram-plan-text">
               {modelSettings.provider === "basalt" && <div>
-                Basalt-Ada · {modelSettings.kvFormat} · DFlash2 ×{modelSettings.specTokens}
+                Basalt-Ada · {modelStatus.basaltPlan?.kv ?? modelSettings.kvFormat}
+                {" · "}DFlash2 ×{modelStatus.basaltPlan?.spec ?? modelSettings.specTokens}
+                {modelStatus.basaltPlan && <div>
+                  KV · {modelStatus.basaltPlan["kv-resident"] ?? t("basalt.elastic")} ·
+                  {" "}{t("guard.reserve")} {modelStatus.basaltPlan["vram-reserve-mib"]} MiB
+                  {modelStatus.basaltPlan["route-tail-skip"] && " · Turbo"}
+                </div>}
               </div>}
               {modelSettings.baseUrl}
               {modelStatus.modelId ? ` · ${modelStatus.modelId}` : ""}

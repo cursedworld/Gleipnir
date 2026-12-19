@@ -1,5 +1,7 @@
 export interface Resources {
   // All values are in MiB. Null means no usable GPU counter.
+  gpuName?: string | null;
+  computeCapability?: string | null;
   ramFree: number;
   ramTotal: number;
   vramFree: number | null;
@@ -34,6 +36,9 @@ export function launchBudget(memory: Resources, limits: MemoryLimits, managed: b
     : Math.max(2048, limits.minRamMiB ?? 8192);
   const gpu = managed ? vramThreshold(limits) : 0;
   const missing = [];
+  if (limits.provider === "basalt" && memory.computeCapability && memory.computeCapability !== "8.9") {
+    missing.push(`Basalt-Ada requires SM 8.9 (GPU 0: ${memory.computeCapability})`);
+  }
   if (memory.ramFree < ram) missing.push(`RAM ${memory.ramFree} / ${ram} MiB`);
   if (gpu > 0 && (memory.vramFree === null || memory.vramFree < gpu)) {
     missing.push(`VRAM ${memory.vramFree ?? "?"} / ${gpu} MiB`);

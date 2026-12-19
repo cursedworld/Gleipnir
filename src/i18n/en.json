@@ -291,6 +291,8 @@
     "errorUrlRequired": "Server URL is required"
   },
   "basalt": {
+    "elastic": "Auto",
+    "fastRouting": "Turbo · skip low-ranked experts outside the GPU. May reduce accuracy.",
     "setup": "Basalt-Ada setup and import",
     "need": "RTX 40 · CUDA 13 with cuBLAS · SSD. Q5 includes the runtime, DFlash2 and Vision. Setup adds a profile without starting the model.",
     "folder": "Choose Basalt-Ada folder",

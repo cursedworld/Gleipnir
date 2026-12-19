@@ -106,6 +106,7 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
     modelIdOverride: m.modelIdOverride,
     baseUrl: m.baseUrl,
     basaltModelPath: m.basaltModelPath,
+    fastRouting: m.fastRouting,
     scriptPath: m.scriptPath,
     scriptArgs: m.scriptArgs,
     ecoMode: m.ecoMode,
@@ -138,6 +139,7 @@ function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model
   return (
     a.provider !== b.provider ||
     a.basaltModelPath !== b.basaltModelPath ||
+    a.fastRouting !== b.fastRouting ||
     a.scriptPath !== b.scriptPath ||
     (a.provider === "basalt" && a.minRamMiB !== b.minRamMiB) ||
     a.maxContext !== b.maxContext ||

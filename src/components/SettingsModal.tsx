@@ -406,6 +406,11 @@ export const SettingsModal: React.FC = () => {
                 </label>}
               </div>
 
+              {basalt && <label className="checkbox-row">
+                <input type="checkbox" checked={!!draft.model.fastRouting}
+                  onChange={e => setDraft({ ...draft, model: { ...draft.model, fastRouting: e.target.checked } })} />
+                <span>{t("basalt.fastRouting")}</span>
+              </label>}
               {draft.model.provider === "strata" && (
                 <div className="vram-plan-box">
                   <div className="vram-plan-title">Qwen4 · DFlash2</div>

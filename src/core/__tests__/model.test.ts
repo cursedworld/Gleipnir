@@ -491,6 +491,25 @@ describe("Basalt-Ada Qwen4", () => {
     expect(model).toMatchObject({ spec: 0, "suffix-draft": 0 });
   });
 
+  it("scales the verification ceiling under pressure, leaves risky flags off and respects explicit Turbo", async () => {
+    const { bridge, config, memory } = fixture();
+    const run = async (fastRouting = false) =>
+      (await new ModelManager(bridge, { ...config, fastRouting }).start()).basaltPlan;
+    const spacious = await run();
+    expect(spacious).toMatchObject({ spec: 8, "kv-resident": 32768, "adapt-every": 1, "conversation-cache-mib": 256 });
+    expect(spacious).not.toHaveProperty("route-tail-skip");
+    expect(spacious).not.toHaveProperty("release-vram-commit");
+    memory.vramFree = 7600;
+    expect(await run(true)).toMatchObject({ spec: 6, "kv-resident": 20480, "route-tail-skip": true });
+    memory.ramFree = 8500;
+    const eco = await run();
+    expect(eco).toMatchObject({ spec: 4, "vram-reserve-mib": 768 });
+    expect(eco).not.toHaveProperty("kv-resident");
+    expect(eco).not.toHaveProperty("conversation-cache-mib");
+    Object.assign(memory, { computeCapability: "8.6" });
+    expect((await new ModelManager(bridge, config).start()).error).toContain("SM 8.9");
+  });
+
   it("refuses unsafe or incompatible launches before spawning anything", async () => {
     const { bridge, config, calls, memory } = fixture();
     for (const patch of [

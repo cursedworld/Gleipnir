@@ -31,6 +31,9 @@ export function ResourceGuard() {
         <strong>{t("guard.title")}</strong>
         <button className="icon-btn" title={t("app.refresh")} onClick={() => void refresh()}>↻</button>
       </div>
+      {resources?.gpuName && <div className="muted">
+        {resources.gpuName}{resources.computeCapability && ` · SM ${resources.computeCapability}`}
+      </div>}
       <div className="guard-stats">
         {(["ram", "vram"] as const).map((name) => {
           const free = resources?.[`${name}Free`];
