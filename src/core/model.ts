@@ -1,3 +1,4 @@
+import { basaltConfig } from "./basalt";
 import { launchBudget, vramReserve, type MemoryLimits } from "./resourceGuard";
 import type { HostBridge } from "./bridge";
 import type {
@@ -47,6 +48,7 @@ export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits
   provider?: LocalModelProvider;
   modelIdOverride?: string;
   baseUrl: string;
+  basaltModelPath?: string;
   scriptPath: string;
   scriptArgs: string[];
 }
@@ -577,12 +579,12 @@ export class ModelManager {
     try {
       let launchScript = config.scriptPath;
       let launchArgs = config.scriptArgs;
-      let reduce = false;
-      if (this.bridge.systemResources && (provider === "strata" || launchScript.trim())) {
-        const budget = launchBudget(await this.bridge.systemResources(), config, provider === "strata");
-        if (budget.blocked) throw new Error(`Memory guard — ${budget.blocked}`);
-        reduce = budget.reduce;
-      }
+      const managed = provider !== "openai-compatible";
+      const resources = this.bridge.systemResources && (managed || launchScript.trim())
+        ? await this.bridge.systemResources() : null;
+      const budget = resources && launchBudget(resources, config, managed);
+      if (budget?.blocked) throw new Error(`Memory guard — ${budget.blocked}`);
+      const reduce = budget?.reduce ?? false;
       if (config !== this.config || this.transitioning) return this.getSnapshot();
       const desiredEco = reduce || (config.ecoMode ?? true);
       this.startingSince = Date.now();
@@ -620,6 +622,15 @@ export class ModelManager {
           launchScript = generated.scriptPath;
           launchArgs = generated.args;
         }
+      } else if (provider === "basalt") {
+        const profiles = joinWin(await this.bridge.getAppDataDir(), "profiles");
+        const path = joinWin(profiles, "basalt-active.json");
+        const plan = basaltConfig(config, resources, joinWin(profiles, "basalt-qwen4.prof"), reduce);
+        for (const file of [launchScript, plan.models[0].model]) {
+          if (!(await this.bridge.fsStat(file)).is_file) throw new Error(`File not found: ${file}`);
+        }
+        await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
+        launchArgs = ["serve", "--config", path];
       } else if (!launchScript.trim()) {
         throw new Error(
           `External server at ${this.config.baseUrl} is not reachable. Start it manually or set a launch script.`,

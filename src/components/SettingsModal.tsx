@@ -67,6 +67,7 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
+  const basalt = draft.model.provider === "basalt";
   const enabledSkillsCount = skills.filter((s) => s.enabled).length;
   const compactThresholdTokens = Math.floor(
     draft.model.maxContext * (draft.model.autoCompactPercent / 100),
@@ -158,7 +159,7 @@ export const SettingsModal: React.FC = () => {
               </label>
 
               <label className="form-field">
-                <span>{t("settings.scriptPath")}</span>
+                <span>{basalt ? "basalt.exe" : t("settings.scriptPath")}</span>
                 <input
                   className="text-input"
                   value={draft.model.scriptPath}
@@ -169,11 +170,13 @@ export const SettingsModal: React.FC = () => {
               </label>
 
               <label className="form-field">
-                <span>{t("settings.scriptArgs")}</span>
+                <span>{basalt ? t("models.basaltPack") : t("settings.scriptArgs")}</span>
                 <input
                   className="text-input"
-                  value={argsText}
-                  onChange={(e) => setArgsText(e.target.value)}
+                  value={basalt ? draft.model.basaltModelPath ?? "" : argsText}
+                  onChange={(e) => basalt
+                    ? setDraft({ ...draft, model: { ...draft.model, basaltModelPath: e.target.value.trim() } })
+                    : setArgsText(e.target.value)}
                 />
               </label>
 
@@ -237,7 +240,7 @@ export const SettingsModal: React.FC = () => {
                   >
                     <option value="int8">int8 (default)</option>
                     <option value="k8v4">k8v4 (compact)</option>
-                    <option value="q4_0">q4_0 (max context)</option>
+                    {!basalt && <option value="q4_0">q4_0 (max context)</option>}
                     <option value="fp16">fp16 (high VRAM)</option>
                   </select>
                 </label>
@@ -270,6 +273,7 @@ export const SettingsModal: React.FC = () => {
                 </label>
               </div>
 
+              {basalt ? <div className="vram-plan-box">{t("models.basaltInfo")}</div> :
               <div className={`vram-plan-box ${vramPlan.vramOverflowWarning ? "vram-warn" : ""}`}>
                 <div className="vram-plan-title">{t("model.vramBudget")}</div>
                 <div className="vram-plan-text">
@@ -286,7 +290,7 @@ export const SettingsModal: React.FC = () => {
                 {vramPlan.vramOverflowWarning && (
                   <div className="vram-overflow-msg">{t("model.vramOverflowWarning")}</div>
                 )}
-              </div>
+              </div>}
 
               <div className="settings-group-title">{t("settings.groupSampling")}</div>
               <div className="form-row-4">
@@ -380,7 +384,7 @@ export const SettingsModal: React.FC = () => {
                   />
                 </label>
 
-                <label className="form-field">
+                {!basalt && <label className="form-field">
                   <span>{t("settings.undeclaredToolCalls")}</span>
                   <select
                     className="text-input"
@@ -398,10 +402,10 @@ export const SettingsModal: React.FC = () => {
                     <option value="text">text (strict)</option>
                     <option value="call">call (permissive)</option>
                   </select>
-                </label>
+                </label>}
               </div>
 
-              <div className="settings-group-title">{t("settings.groupStrataEngine")}</div>
+              <div className="settings-group-title">{basalt ? "Basalt-Ada · Qwen4" : t("settings.groupStrataEngine")}</div>
               <div className="form-row-3">
                 <label className="form-field">
                   <span>{t("settings.thinkingEffort")}</span>
@@ -448,14 +452,14 @@ export const SettingsModal: React.FC = () => {
                     onChange={(e) => setDraft({
                       ...draft, model: { ...draft.model, specTokens: Number(e.target.value) },
                     })}>
-                    <option value={0}>{t("settings.draftAuto")}</option>
+                    <option value={0}>{t(basalt ? "settings.draftOff" : "settings.draftAuto")}</option>
                     {[2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}
                   </select>
                 </label>
               </div>
 
               <div className="form-row-3">
-                <label className="form-field">
+                {!basalt && <label className="form-field">
                   <span>{t("settings.draftConf")}</span>
                   <input
                     type="number"
@@ -472,7 +476,7 @@ export const SettingsModal: React.FC = () => {
                       })
                     }
                   />
-                </label>
+                </label>}
 
                 <label className="form-field">
                   <span>{t("settings.idleUnloadS")}</span>
@@ -494,7 +498,7 @@ export const SettingsModal: React.FC = () => {
                   />
                 </label>
 
-                <label className="form-field">
+                {!basalt && <label className="form-field">
                   <span>{t("settings.engineSilenceS")}</span>
                   <input
                     type="number"
@@ -512,7 +516,7 @@ export const SettingsModal: React.FC = () => {
                       })
                     }
                   />
-                </label>
+                </label>}
               </div>
 
               <label className="checkbox-row">
@@ -540,7 +544,7 @@ export const SettingsModal: React.FC = () => {
                 <span>{t("settings.fitMaxTokens")}</span>
               </label>
 
-              <label className="checkbox-row">
+              {!basalt && <label className="checkbox-row">
                 <input
                   type="checkbox"
                   checked={draft.model.apiMonitor}
@@ -552,7 +556,7 @@ export const SettingsModal: React.FC = () => {
                   }
                 />
                 <span>{t("settings.apiMonitor")}</span>
-              </label>
+              </label>}
 
               <label className="checkbox-row">
                 <input
@@ -613,7 +617,7 @@ export const SettingsModal: React.FC = () => {
                     </label>
                   </div>
 
-                  <label className="form-field">
+                  {!basalt && <label className="form-field">
                     <span>{t("settings.visionMmprojPath")}</span>
                     <input
                       className="text-input mono"
@@ -626,7 +630,7 @@ export const SettingsModal: React.FC = () => {
                         })
                       }
                     />
-                  </label>
+                  </label>}
                 </>
               )}
 

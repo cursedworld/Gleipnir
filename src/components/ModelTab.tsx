@@ -47,6 +47,7 @@ export const ModelTab: React.FC = () => {
   const [mProvider, setMProvider] = useState<LocalModelProvider>("strata");
   const [mBaseUrl, setMBaseUrl] = useState("http://127.0.0.1:8088/v1");
   const [mScriptPath, setMScriptPath] = useState("");
+  const [mPack, setMPack] = useState("");
   const [mArgsText, setMArgsText] = useState("--server-only");
   const [mModelIdOverride, setMModelIdOverride] = useState("");
   const [mMaxContext, setMMaxContext] = useState(65536);
@@ -93,6 +94,7 @@ export const ModelTab: React.FC = () => {
     setMProvider(tpl.defaults.provider);
     setMBaseUrl(tpl.defaults.baseUrl);
     setMScriptPath(tpl.defaults.scriptPath);
+    setMPack(tpl.defaults.basaltModelPath ?? "");
     setMArgsText(tpl.defaults.scriptArgs.join(" "));
     setMModelIdOverride(tpl.defaults.modelIdOverride ?? "");
     setMMaxContext(tpl.defaults.maxContext);
@@ -111,6 +113,7 @@ export const ModelTab: React.FC = () => {
     setMProvider(activeProfile.provider);
     setMBaseUrl(activeProfile.baseUrl);
     setMScriptPath(activeProfile.scriptPath);
+    setMPack(activeProfile.basaltModelPath ?? "");
     setMArgsText(activeProfile.scriptArgs.join(" "));
     setMModelIdOverride(activeProfile.modelIdOverride ?? "");
     setMMaxContext(activeProfile.maxContext);
@@ -122,7 +125,7 @@ export const ModelTab: React.FC = () => {
       const selected = await open({
         multiple: false,
         directory: false,
-        filters: [{ name: "Scripts / Executables", extensions: ["cmd", "bat", "ps1", "exe"] }],
+        filters: [{ name: "Scripts / Executables", extensions: mProvider === "basalt" ? ["exe"] : ["cmd", "bat", "ps1", "exe"] }],
       });
       if (typeof selected === "string" && selected) {
         setMScriptPath(selected);
@@ -142,7 +145,7 @@ export const ModelTab: React.FC = () => {
     const cleanName = mName.trim() || "Local Model";
     const parsedArgs = mArgsText.trim() ? mArgsText.trim().split(/\s+/) : [];
     const baseTemplate =
-      editingId && activeProfile
+      editingId && activeProfile?.provider === mProvider
         ? activeProfile
         : (MODEL_TEMPLATES.find((x) => x.provider === mProvider) ?? MODEL_TEMPLATES[0]).defaults;
 
@@ -152,7 +155,8 @@ export const ModelTab: React.FC = () => {
       provider: mProvider,
       baseUrl: mBaseUrl.trim() || "http://127.0.0.1:8088/v1",
       scriptPath: mScriptPath.trim(),
-      scriptArgs: parsedArgs,
+      scriptArgs: mProvider === "basalt" ? [] : parsedArgs,
+      basaltModelPath: mProvider === "basalt" ? mPack.trim() : undefined,
       modelIdOverride: mModelIdOverride.trim() || undefined,
       maxContext: mMaxContext,
     };
@@ -168,7 +172,7 @@ export const ModelTab: React.FC = () => {
   };
 
   const statusLabel = t(`model.${modelStatus.state}`);
-  const isStrata = modelSettings.provider !== "openai-compatible";
+  const isStrata = modelSettings.provider === "strata";
   const vramPlan = computeVramPlan(modelSettings.maxContext, {
     ecoMode: modelSettings.ecoMode,
     kvFormat: modelSettings.kvFormat,
@@ -190,7 +194,7 @@ export const ModelTab: React.FC = () => {
           >
             {models.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.name} ({m.provider === "strata" ? "Strata" : "API"})
+                {m.name} ({m.provider === "strata" ? "Strata" : m.provider === "basalt" ? "Basalt" : "API"})
               </option>
             ))}
           </select>
@@ -264,8 +268,14 @@ export const ModelTab: React.FC = () => {
                 <select
                   className="text-input"
                   value={mProvider}
-                  onChange={(e) => setMProvider(e.target.value as LocalModelProvider)}
+                  onChange={(e) => {
+                    const next = e.target.value as LocalModelProvider;
+                    if (next === "basalt" || mProvider === "basalt") {
+                      applyTemplate(next === "openai-compatible" ? "llamacpp" : next);
+                    } else setMProvider(next);
+                  }}
                 >
+                  <option value="basalt">Basalt-Ada · Qwen4</option>
                   <option value="strata">Strata (Qwen4 / .cmd)</option>
                   <option value="openai-compatible">OpenAI-compatible (llama.cpp / Ollama / LM Studio)</option>
                 </select>
@@ -282,11 +292,12 @@ export const ModelTab: React.FC = () => {
             </label>
 
             <label className="form-field">
-              <span>{t("models.scriptOptional")}</span>
+              <span>{mProvider === "basalt" ? "basalt.exe" : t("models.scriptOptional")}</span>
               <div className="input-with-btn">
                 <input
                   className="text-input mono"
-                  placeholder="D:\test-models\...\Start.cmd"
+                  required={mProvider === "basalt"}
+                  placeholder={mProvider === "basalt" ? "…\\bin\\basalt.exe" : "…\\Start.cmd"}
                   value={mScriptPath}
                   onChange={(e) => setMScriptPath(e.target.value)}
                 />
@@ -302,12 +313,24 @@ export const ModelTab: React.FC = () => {
 
             <div className="form-row-2">
               <label className="form-field">
+                {mProvider === "basalt" ? <>
+                  <span>{t("models.basaltPack")}</span>
+                  <div className="input-with-btn">
+                    <input required className="text-input mono" value={mPack}
+                      onChange={e => setMPack(e.target.value)} placeholder="Qwen4.basalt" />
+                    <button type="button" className="btn btn-secondary btn-xs" onClick={async () => {
+                      const file = await open({ multiple: false, filters: [{ name: "Basalt", extensions: ["basalt"] }] });
+                      if (typeof file === "string") setMPack(file);
+                    }}>…</button>
+                  </div>
+                </> : <>
                 <span>{t("settings.scriptArgs")}</span>
                 <input
                   className="text-input mono"
                   value={mArgsText}
                   onChange={(e) => setMArgsText(e.target.value)}
                 />
+                </>}
               </label>
 
               <label className="form-field">
@@ -438,6 +461,9 @@ export const ModelTab: React.FC = () => {
           <div className="vram-plan-box">
             <div className="vram-plan-title">{t("models.endpoint")}</div>
             <div className="vram-plan-text">
+              {modelSettings.provider === "basalt" && <div>
+                Basalt-Ada · {modelSettings.kvFormat} · DFlash2 ×{modelSettings.specTokens}
+              </div>}
               {modelSettings.baseUrl}
               {modelStatus.modelId ? ` · ${modelStatus.modelId}` : ""}
             </div>

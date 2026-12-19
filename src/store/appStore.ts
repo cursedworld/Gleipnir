@@ -104,6 +104,7 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
     minVramMiB: m.minVramMiB,
     modelIdOverride: m.modelIdOverride,
     baseUrl: m.baseUrl,
+    basaltModelPath: m.basaltModelPath,
     scriptPath: m.scriptPath,
     scriptArgs: m.scriptArgs,
     ecoMode: m.ecoMode,
@@ -133,6 +134,10 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
 
 function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model"]): boolean {
   return (
+    a.provider !== b.provider ||
+    a.basaltModelPath !== b.basaltModelPath ||
+    a.scriptPath !== b.scriptPath ||
+    (a.provider === "basalt" && a.minRamMiB !== b.minRamMiB) ||
     a.maxContext !== b.maxContext ||
     a.kvFormat !== b.kvFormat ||
     a.ecoMode !== b.ecoMode ||
@@ -364,7 +369,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const { modelStatus, settings } = get();
       const owned = modelStatus.launchedMaxContext !== null &&
         (modelStatus.state === "ready" || modelStatus.state === "starting");
-      const gpu = settings.model.provider === "strata" && vramThreshold(settings.model) > 0;
+      const gpu = settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
       criticalSamples = owned && criticalMemory(resources, gpu) ? criticalSamples + 1 : 0;
       if (criticalSamples >= 2) {
         criticalSamples = 0;
@@ -1239,7 +1244,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         modelSupportsVision:
           settings.model.provider === "strata"
             ? (get().strataMetrics?.engine.images ?? false)
-            : undefined,
+            : settings.model.provider === "basalt" ? settings.model.visionEnabled : undefined,
         visionTokensPerImage: settings.model.visionMaxTokens || 512,
         signal: controller.signal,
         beforeFirstMutation: async () => {

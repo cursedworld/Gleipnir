@@ -11,6 +11,7 @@ import {
   formatContextPreset,
   getDefaultSettings,
   loadSettings,
+  MODEL_TEMPLATES,
   syncActiveModelSettings,
 } from "../settings";
 
@@ -391,5 +392,63 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect((await mgr.checkNow()).state).toBe("ready");
     mode = "fail";
     expect((await mgr.checkNow({ forceImmediate: true })).state).toBe("stopped");
+  });
+});
+
+describe("Basalt-Ada Qwen4", () => {
+  function fixture() {
+    const { bridge, files } = makeMockBridge();
+    const calls: unknown[][] = [];
+    const config = {
+      ...MODEL_TEMPLATES.find(t => t.provider === "basalt")!.defaults,
+      scriptPath: "E:/Basalt Ada/bin/basalt.exe",
+      basaltModelPath: "D:/Models/Qwen4 Q5.basalt",
+      minVramMiB: null, minRamMiB: 2048, customVramReserveMib: 768,
+    };
+    const memory = { ramFree: 20000, ramTotal: 32768, vramFree: 10100, vramTotal: 12282 };
+    files.set(config.scriptPath, "");
+    files.set(config.basaltModelPath, "");
+    Object.assign(bridge, {
+      fetch: async () => { throw new Error("offline"); },
+      systemResources: async () => memory,
+      modelStart: async (...args: unknown[]) => { calls.push(args); return 42; },
+    });
+    return { bridge, config, memory, calls, files };
+  }
+
+  it("passes a validated v2 config as one argument, using RAM for long KV only with headroom", async () => {
+    const { bridge, config, calls, files, memory } = fixture();
+    const path = "C:\\AppData\\com.denis.gleipnir\\profiles\\basalt-active.json";
+    const manager = new ModelManager(bridge, config);
+    expect((await manager.start()).state).toBe("starting");
+    expect(calls).toEqual([[config.scriptPath, ["serve", "--config", path]]]);
+    expect(JSON.parse(files.get(path)!)).toMatchObject({
+      version: 2, server: { host: "127.0.0.1", port: 8090 },
+      models: [{
+        model: config.basaltModelPath, spec: 8, drafter: "dflash2", "suffix-draft": 3,
+        kv: "k8v4", "kv-resident": 32768, "ram-reserve-mib": 4096, "vram-reserve-mib": 768,
+      }],
+    });
+    memory.ramFree = 8200;
+    expect((await new ModelManager(bridge, { ...config, specTokens: 0 }).start()).state).toBe("starting");
+    const model = JSON.parse(files.get(path)!).models[0];
+    expect(model).not.toHaveProperty("kv-resident");
+    expect(model).toMatchObject({ spec: 0, "suffix-draft": 0 });
+  });
+
+  it("refuses unsafe or incompatible launches before spawning anything", async () => {
+    const { bridge, config, calls, memory } = fixture();
+    for (const patch of [
+      { baseUrl: "http://0.0.0.0:8090/v1" }, { basaltModelPath: "D:/raw.gguf" },
+      { basaltModelPath: "D:/missing.basalt" }, { scriptPath: "E:/run.cmd" },
+    ]) {
+      expect((await new ModelManager(bridge, { ...config, ...patch }).start()).state).toBe("error");
+    }
+    memory.vramFree = 640;
+    expect((await new ModelManager(bridge, config).start()).error).toContain("VRAM");
+    memory.vramFree = 9000;
+    memory.ramFree = 5400;
+    expect((await new ModelManager(bridge, config).start()).error).toContain("RAM");
+    expect(calls).toEqual([]);
   });
 });

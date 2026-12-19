@@ -7,7 +7,7 @@ export type UiLanguage = "ru" | "en";
 export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
 export type ThinkingEffort = "off" | "low" | "high" | "xhigh";
 export type UndeclaredToolCallsMode = "text" | "call";
-export type LocalModelProvider = "strata" | "openai-compatible";
+export type LocalModelProvider = "strata" | "basalt" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
 
 export const CURRENT_SETTINGS_VERSION = 4;
@@ -34,6 +34,7 @@ export interface LocalModelProfile {
   provider: LocalModelProvider;
   baseUrl: string;
   scriptPath: string;
+  basaltModelPath?: string;
   scriptArgs: string[];
   modelIdOverride?: string;
   ecoMode: boolean;
@@ -67,39 +68,57 @@ export interface ModelTemplate {
   defaults: Omit<LocalModelProfile, "id">;
 }
 
-export const MODEL_TEMPLATES: ModelTemplate[] = [
-  {
-    id: "strata",
-    label: "Strata (.cmd)",
+const STRATA_TEMPLATE: ModelTemplate = {
+  id: "strata",
+  label: "Strata (.cmd)",
+  provider: "strata",
+  defaults: {
+    name: "Strata Local Model",
     provider: "strata",
+    baseUrl: "http://127.0.0.1:8088/v1",
+    scriptPath: "",
+    scriptArgs: ["--server-only"],
+    ecoMode: false,
+    maxContext: 65536,
+    kvFormat: "int8",
+    customVramReserveMib: 1024,
+    temperature: 0.7,
+    topP: 0.95,
+    topK: 20,
+    minP: 0,
+    thinkingEffort: "high",
+    reasoningBudgetTokens: 0,
+    draftConf: -1,
+    specTokens: 0,
+    idleUnloadS: 0,
+    lazyLoad: false,
+    fitMaxTokens: true,
+    engineSilenceS: 300,
+    undeclaredToolCalls: "text",
+    apiMonitor: false,
+    visionEnabled: true,
+    visionMmprojPath: "",
+    visionDevice: "cpu",
+    visionMaxTokens: 512,
+  },
+};
+
+export const MODEL_TEMPLATES: ModelTemplate[] = [
+  STRATA_TEMPLATE,
+  {
+    id: "basalt",
+    label: "Basalt-Ada · Qwen4 DFlash2",
+    provider: "basalt",
     defaults: {
-      name: "Strata Local Model",
-      provider: "strata",
-      baseUrl: "http://127.0.0.1:8088/v1",
-      scriptPath: "",
-      scriptArgs: ["--server-only"],
-      ecoMode: false,
-      maxContext: 65536,
-      kvFormat: "int8",
-      customVramReserveMib: 1024,
-      temperature: 0.7,
-      topP: 0.95,
-      topK: 20,
-      minP: 0,
-      thinkingEffort: "high",
-      reasoningBudgetTokens: 0,
-      draftConf: -1,
-      specTokens: 0,
-      idleUnloadS: 0,
-      lazyLoad: false,
-      fitMaxTokens: true,
-      engineSilenceS: 300,
-      undeclaredToolCalls: "text",
-      apiMonitor: false,
-      visionEnabled: true,
-      visionMmprojPath: "",
-      visionDevice: "cpu",
-      visionMaxTokens: 512,
+      ...STRATA_TEMPLATE.defaults,
+      provider: "basalt",
+      name: "Qwen4-35B-A3B · Basalt-Ada",
+      baseUrl: "http://127.0.0.1:8090/v1",
+      scriptArgs: [],
+      basaltModelPath: "",
+      specTokens: 8,
+      kvFormat: "k8v4",
+      visionEnabled: false,
     },
   },
   {
@@ -214,6 +233,7 @@ export interface AppSettings {
     modelIdOverride?: string;
     baseUrl: string;
     scriptPath: string;
+    basaltModelPath?: string;
     scriptArgs: string[];
     autoStart: boolean;
     minRamMiB: number;
@@ -306,6 +326,7 @@ export function profileFromModelSettings(
     name,
     provider: m.provider ?? "strata",
     baseUrl: m.baseUrl,
+    basaltModelPath: m.basaltModelPath,
     scriptPath: m.scriptPath,
     scriptArgs: [...m.scriptArgs],
     modelIdOverride: m.modelIdOverride,
@@ -343,6 +364,7 @@ export function applyProfileToModelSettings(
     provider: profile.provider,
     modelIdOverride: profile.modelIdOverride,
     baseUrl: profile.baseUrl,
+    basaltModelPath: profile.basaltModelPath,
     scriptPath: profile.scriptPath,
     scriptArgs: [...profile.scriptArgs],
     ecoMode: profile.ecoMode,

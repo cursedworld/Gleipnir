@@ -11,11 +11,11 @@ export function ResourceGuard() {
   const status = useAppStore((s) => s.modelStatus);
   const alert = useAppStore((s) => s.guardAlert);
   const active = status.state === "ready" || status.state === "starting";
-  const strata = model.provider === "strata";
-  const budget = resources && launchBudget(resources, model, strata);
+  const managed = model.provider !== "openai-compatible";
+  const budget = resources && launchBudget(resources, model, managed);
   const reserve = vramReserve(model);
   const threshold = vramThreshold(model);
-  const critical = resources && criticalMemory(resources, strata && threshold > 0);
+  const critical = resources && criticalMemory(resources, managed && threshold > 0);
   useEffect(() => { void refresh(); }, [refresh]);
   const change = async (patch: Partial<typeof model>) => {
     const { settings, updateSettings } = useAppStore.getState();
@@ -52,7 +52,7 @@ export function ResourceGuard() {
                       <option key={n} value={n * 1024}>{n} GiB</option>)}
                   </select>
                 </label>
-              ) : strata && (
+              ) : managed && (
                 <label className="guard-min">
                   {t("guard.min")}
                   <select value={model.minVramMiB ?? "linked"}
@@ -80,7 +80,7 @@ export function ResourceGuard() {
           );
         })}
       </div>
-      {strata && (
+      {managed && (
         <label className="guard-min">
           {t("guard.reserve")}
           <select value={model.customVramReserveMib ?? "auto"}
