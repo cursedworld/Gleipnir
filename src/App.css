@@ -3304,3 +3304,14 @@ body,
 .basalt-actions .muted { line-height: 1.5; }
 .basalt-actions progress { width: 100%; }
 .basalt-path { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+.speed-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-family: var(--mono);
+  margin: 7px 0;
+}
+.speed-values strong { color: var(--ok); }
+.speed-values meter { width: 100%; height: 8px; }
+.speed-result { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 7px; }
+.basalt-box .muted { margin-top: 5px; line-height: 1.4; }

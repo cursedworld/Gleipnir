@@ -291,6 +291,16 @@
     "errorUrlRequired": "Server URL is required"
   },
   "basalt": {
+    "monitor": "Generation speed",
+    "test": "Benchmark",
+    "recent": "Median · {{count}} agent requests",
+    "perWindow": "tok/window",
+    "accepted": "Accepted",
+    "ready": "Start the model and apply pending settings to benchmark.",
+    "explain": "Warm-up and 3 code requests up to 256 tokens each. No history or tools. Results show the median.",
+    "warm": "Warming up…",
+    "timeout": "Benchmark timed out after 5 minutes.",
+    "cancelled": "Benchmark stopped.",
     "elastic": "Auto",
     "fastRouting": "Turbo · skip low-ranked experts outside the GPU. May reduce accuracy.",
     "setup": "Basalt-Ada setup and import",

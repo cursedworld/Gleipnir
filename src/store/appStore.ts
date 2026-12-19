@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
+import { benchmark, type BenchResult } from "../core/benchmark";
 import { selfReview } from "../core/selfReview";
 import { checkpoints } from "../core/checkpoints";
 import { criticalMemory, vramThreshold, type Resources } from "../core/resourceGuard";
@@ -20,7 +21,7 @@ import {
   type ConversationSummary,
   type UiTimelineItem,
 } from "../core/conversations";
-import { LlmClient, type ChatContentPart, type ChatMessage } from "../core/llm";
+import { LlmClient, type LlmMetrics, type ChatContentPart, type ChatMessage } from "../core/llm";
 import {
   distillLessonsFromConversation,
   loadMemoryBundle,
@@ -214,6 +215,9 @@ interface AppStoreState {
   modelStatus: ModelStatusSnapshot;
   strataMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
+  performanceSamples: LlmMetrics[];
+  bench: { step: number | null; results: BenchResult[]; error?: string };
+  runBenchmark: () => Promise<void>;
   liveTps: number;
   liveGeneratedTokens: number;
   lastContextTokens: number;
@@ -409,6 +413,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   strataMetrics: null,
   lastTps: 0,
+  performanceSamples: [],
+  bench: { step: null, results: [] },
+  runBenchmark: async () => {
+    const { settings, modelStatus, pendingRestartForContext, setup } = get();
+    if (setup.running || pendingRestartForContext || modelStatus.state !== "ready" ||
+        !modelStatus.modelId || settings.model.provider === "openai-compatible") return;
+    const id = modelStatus.modelId;
+    const name = settings.models.find(m => m.id === settings.activeModelId)?.name ?? id;
+    await withRunLock(get, set, async controller => {
+      modelManager.setBusy(true);
+      set(s => ({ bench: { results: s.bench.results, step: 0 } }));
+      const timeout = setTimeout(() => controller.abort("timeout"), 300000);
+      try {
+        const speed = await benchmark(llm, settings.model.baseUrl, id, controller.signal,
+          step => set(s => ({ bench: { ...s.bench, step } })));
+        const plan = modelStatus.basaltPlan;
+        const label = plan ? `${name} · ${plan.kv} ×${plan.spec}${plan["route-tail-skip"] ? " Turbo" : ""}` : name;
+        set(s => ({ bench: { step: null, results: [{ name: label, speed }, ...s.bench.results].slice(0, 4) } }));
+      } catch (e) {
+        const error = controller.signal.aborted
+          ? i18n.t(controller.signal.reason === "timeout" ? "basalt.timeout" : "basalt.cancelled") : String(e);
+        set(s => ({ bench: { step: null, results: s.bench.results, error } }));
+      } finally {
+        clearTimeout(timeout);
+      }
+    });
+  },
   liveTps: 0,
   liveGeneratedTokens: 0,
   lastContextTokens: 0,
@@ -440,7 +471,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     modelManager.subscribe((status) => {
       if (status.state !== "ready") {
-        set({ modelStatus: status, strataMetrics: null });
+        set({ modelStatus: status, strataMetrics: null, performanceSamples: [], lastTps: 0 });
       } else {
         set({ modelStatus: status });
       }
@@ -1136,10 +1167,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           void get().reloadMemory();
           break;
         case "usage":
-          set({
+          set(s => ({
             lastTps: ev.metrics.decodeTps,
+            performanceSamples: [...s.performanceSamples, ev.metrics].slice(-12),
             lastContextTokens: ev.estimatedContextTokens,
-          });
+          }));
           if (ev.metrics.visionFallback && !visionNoticeEmitted) {
             visionNoticeEmitted = true;
             set((s) => ({
@@ -1537,6 +1569,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     syncModelManagerConfig(next.model);
     set({
       settings: next,
+      performanceSamples: [], lastTps: 0,
       pendingRestartForContext: false,
       strataMetrics: null,
     });
@@ -1614,6 +1647,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   stopModel: async () => {
+    if (get().bench.step != null) get().stopAgent();
     set({ pendingRestartForContext: false, strataMetrics: null });
     await modelManager.stop();
   },

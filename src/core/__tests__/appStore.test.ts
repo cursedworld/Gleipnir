@@ -56,6 +56,18 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Basalt setup and switching", () => {
+  it("does not launch or send requests for a stopped model benchmark", async () => {
+    const start = vi.spyOn(ModelManager.prototype, "start").mockResolvedValue(ready);
+    const current = get().settings;
+    useAppStore.setState({
+      settings: { ...current, model: { ...current.model, provider: "basalt" } },
+      modelStatus: { ...ready, state: "stopped", modelId: null },
+    });
+    await get().runBenchmark();
+    expect(start).not.toHaveBeenCalled();
+    expect(bridge.fetch).not.toHaveBeenCalled();
+  });
+
   it("registers a completed Q5 pack just once, without auto-start or switching", async () => {
     const setup = vi.spyOn(bridge, "basaltSetup").mockResolvedValue({
       exe: "E:/Ada/bin/basalt.exe", pack: "E:/Ada/models/Qwen4.basalt",

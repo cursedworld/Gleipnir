@@ -48,6 +48,8 @@ export interface LlmMetrics {
   engineSpeed?: boolean;
   cachedTokens?: number;
   draftAcceptedPercent?: number;
+  drafts?: { accepted: number; offered: number };
+  window?: { tokens: number; count: number };
   toolCallSource: "none" | "structured" | "fallback";
   visionFallback?: boolean;
 }
@@ -153,6 +155,8 @@ export class AsyncMutex {
 interface EngineTimings {
   predicted_per_second?: number;
   cache_n?: number;
+  decode_windows?: number;
+  decode_window_tokens?: number;
   draft_n?: number;
   draft_n_accepted?: number;
 }
@@ -504,6 +508,8 @@ export class LlmClient {
       acc.firstTokenAtMs !== null ? Math.max(1, endedAt - acc.firstTokenAtMs) : totalMs;
     const { predicted_per_second: speed, cache_n: cached, draft_n: offered, draft_n_accepted: accepted } =
       acc.timings ?? {};
+    const windows = acc.timings?.decode_windows;
+    const tokens = acc.timings?.decode_window_tokens;
     const engineSpeed = typeof speed === "number" && Number.isFinite(speed) && speed > 0;
     const decodeTps = engineSpeed ? Number(speed.toFixed(1))
       : completionTokens > 0 && decodeMs >= 10 ? Number(((completionTokens * 1000) / decodeMs).toFixed(1)) : 0;
@@ -524,8 +530,12 @@ export class LlmClient {
         decodeTps,
         engineSpeed,
         ...(typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && { cachedTokens: cached }),
-        ...(typeof offered === "number" && offered > 0 && typeof accepted === "number" &&
-          accepted >= 0 && accepted <= offered && { draftAcceptedPercent: Math.round(100 * accepted / offered) }),
+        ...(typeof offered === "number" && Number.isSafeInteger(offered) && offered > 0 &&
+          typeof accepted === "number" && Number.isSafeInteger(accepted) && accepted >= 0 && accepted <= offered &&
+          { drafts: { accepted, offered }, draftAcceptedPercent: Math.round(100 * accepted / offered) }),
+        ...(typeof windows === "number" && Number.isSafeInteger(windows) && windows > 0 &&
+          typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens > 0 &&
+          { window: { tokens, count: windows } }),
         toolCallSource,
         ...(isVisionRetry ? { visionFallback: true } : {}),
       },

@@ -162,7 +162,7 @@ describe("LlmClient SSE parsing", () => {
       'data: {"choices":[{"delta":{"content":"abc"}}]}',
       'data: {"choices":[{"delta":{"content":"def"}}]}',
       'data: {"choices":[{"delta":{"content":"ghi"}}]}',
-      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"predicted_per_second":35.4,"draft_n":680,"draft_n_accepted":361,"cache_n":10566}}',
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"predicted_per_second":35.4,"decode_windows":270,"decode_window_tokens":633,"draft_n":680,"draft_n_accepted":361,"cache_n":10566}}',
       'data: {"choices":[],"usage":{"prompt_tokens":124201,"completion_tokens":633}}',
       'data: [DONE]',
     ]));
@@ -174,6 +174,7 @@ describe("LlmClient SSE parsing", () => {
     expect(chunks[0]).toBe("abc");
     expect(res.metrics).toMatchObject({
       engineSpeed: true, decodeTps: 35.4, cachedTokens: 10566, draftAcceptedPercent: 53,
+      drafts: { offered: 680, accepted: 361 }, window: { tokens: 633, count: 270 },
     });
     expect(res.usage.completionTokens).toBe(633);
   });

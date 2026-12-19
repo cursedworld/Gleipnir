@@ -11,6 +11,7 @@ import {
 } from "../core/settings";
 import { useAppStore } from "../store/appStore";
 import { BasaltSetupPanel } from "./BasaltSetup";
+import { InferenceSpeed } from "./InferenceSpeed";
 import { ResourceGuard } from "./ResourceGuard";
 import { HardwareMonitor } from "./HardwareMonitor";
 
@@ -489,6 +490,7 @@ export const ModelTab: React.FC = () => {
           </div>
         )}
 
+        {modelSettings.provider !== "openai-compatible" && <InferenceSpeed />}
         {modelStatus.error && <div className="notice-bar notice-error">{modelStatus.error}</div>}
       </div>
 
