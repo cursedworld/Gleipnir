@@ -2034,6 +2034,21 @@ body,
   min-height: 0;
 }
 
+.index-search {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.index-search input { width: 100%; margin-bottom: 6px; }
+.tree-row.index-result {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+  padding: 8px;
+}
+.index-result small { color: var(--accent); }
+
 .tree-scroll {
   flex: 1;
   overflow-y: auto;

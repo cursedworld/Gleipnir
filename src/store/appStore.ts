@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { createIndexTool } from "../core/projectIndex";
 import { checkpoints } from "../core/checkpoints";
 import { criticalMemory, vramThreshold, type Resources } from "../core/resourceGuard";
 import { create, type StoreApi } from "zustand";
@@ -853,6 +854,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         },
       }),
     ];
+    if (history) extraTools.push(createIndexTool());
     if (settings.webSearchEnabled) {
       extraTools.push(...createWebTools());
     }

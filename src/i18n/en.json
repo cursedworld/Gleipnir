@@ -178,6 +178,12 @@
     "tasks": "Tasks"
   },
   "files": {
+    "search": "File or symbol",
+    "rebuild": "Refresh tree and rebuild index",
+    "indexed": "{{files}} files · {{symbols}} symbols",
+    "partial": "Partial index",
+    "indexing": "Indexing…",
+    "noMatch": "No matches",
     "noFileSelected": "Select a file in the tree",
     "saved": "Saved",
     "unsaved": "Unsaved",

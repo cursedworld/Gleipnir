@@ -38,6 +38,7 @@ export const SUBAGENT_RESULT_MAX_CHARS = 8_000;
 
 const RESEARCH_TOOL_NAMES = new Set([
   "read_file",
+  "project_search",
   "list_dir",
   "find_files",
   "search_text",

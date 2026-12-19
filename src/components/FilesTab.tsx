@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import Editor from "@monaco-editor/react";
 import { useTranslation } from "react-i18next";
+import { projectIndex, type IndexReport } from "../core/projectIndex";
+import { resolveWorkspacePath } from "../core/tools/types";
 import { FileDrafts, type FileDraft } from "../core/fileDrafts";
 import type { DirEntry } from "../core/bridge";
 import { useAppStore } from "../store/appStore";
@@ -94,6 +96,29 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
   const [file, setFile] = useState<FileDraft | null>(null);
   const selectedPath = file?.path;
   const openRequest = useRef(0);
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState<IndexReport | null>(null);
+  const [indexError, setIndexError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const rebuild = useRef(false);
+  const reveal = useRef<(line: number) => void>(undefined);
+  const targetLine = useRef(1);
+  useEffect(() => {
+    if (!workspacePath) return;
+    let current = true;
+    setIndex(null);
+    setIndexError("");
+    const timer = window.setTimeout(() => {
+      const pending = projectIndex(workspacePath, query.trim(), rebuild.current);
+      rebuild.current = false;
+      void pending.then((report) => {
+        if (current) setIndex(report);
+      }, (error) => {
+        if (current) setIndexError(String(error));
+      });
+    }, 250);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [workspacePath, query, revision]);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const { width: treeWidth, dragging, onMouseDown, reset } = useHorizontalResize({
@@ -117,11 +142,13 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
     void loadRoot();
   }, [loadRoot]);
 
-  const openFile = async (filePath: string) => {
+  const openFile = async (filePath: string, line = 1) => {
     const request = ++openRequest.current;
     try {
       const opened = await fileDrafts.open(bridge, filePath);
       if (openRequest.current !== request) return;
+      targetLine.current = line;
+      if (filePath === selectedPath) reveal.current?.(line);
       setFile(opened);
       setStatusMsg(null);
     } catch (err) {
@@ -136,6 +163,7 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
     setSaving(true);
     try {
       const saved = await fileDrafts.save(bridge, file, t("files.conflict"));
+      setRevision((n) => n + 1);
       setFile((current) => current?.path === saved.path ? saved : current);
       if (openRequest.current === request) setStatusMsg(t("files.saved"));
     } catch (err) {
@@ -179,12 +207,34 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
             <span className="truncate" title={workspacePath}>
               {workspacePath.split(/[\\/]/).pop() || workspacePath}
             </span>
-            <button className="icon-btn" title={t("app.refresh")} onClick={() => void loadRoot()}>
+            <button className="icon-btn" title={t("files.rebuild")} onClick={() => {
+              rebuild.current = true;
+              setRevision((n) => n + 1);
+              void loadRoot();
+            }}>
               ↻
             </button>
           </div>
+          <div className="index-search">
+            <input type="search" className="text-input" aria-label={t("files.search")}
+              placeholder={t("files.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
+            <div className="muted" role="status">{indexError || (index
+              ? t("files.indexed", { files: index.files, symbols: index.symbols }) +
+                (index.partial ? " · " + t("files.partial") : "")
+              : workspacePath ? t("files.indexing") : "")}</div>
+          </div>
           <div className="tree-scroll">
-            {entries.length === 0 ? (
+            {query.trim() ? (
+              index && (index.hits.length === 0
+                ? <div className="empty-hint">{t("files.noMatch")}</div>
+                : index.hits.map((hit) => (
+                  <button className="tree-row index-result" key={hit.path} title={hit.path}
+                    onClick={() => void openFile(resolveWorkspacePath(workspacePath, hit.path), hit.symbols[0]?.line)}>
+                    <span>{hit.path}</span>
+                    {hit.symbols[0] && <small>{hit.symbols[0].name} · L{hit.symbols[0].line}</small>}
+                  </button>
+                )))
+            ) : entries.length === 0 ? (
               <div className="empty-hint">{t("files.emptyDir")}</div>
             ) : (
               entries.map((entry) => (
@@ -243,6 +293,13 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
                 theme="vs-dark"
                 language={detectLanguage(selectedPath)}
                 key={selectedPath}
+                onMount={(editor) => {
+                  reveal.current = (line) => {
+                    editor.setPosition({ lineNumber: line, column: 1 });
+                    editor.revealLineInCenter(line);
+                  };
+                  reveal.current(targetLine.current);
+                }}
                 value={file.content}
                 onChange={(val) => {
                   setFile(fileDrafts.edit(file, val ?? ""));
