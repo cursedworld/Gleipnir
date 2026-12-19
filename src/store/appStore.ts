@@ -6,7 +6,7 @@ import { criticalMemory, vramThreshold, type Resources } from "../core/resourceG
 import { create, type StoreApi } from "zustand";
 import { TauriBridge } from "../bridge/tauriBridge";
 import { runAgent, type AgentEvent, type ApprovalState } from "../core/agent";
-import type { HostBridge, ShellTaskStatus } from "../core/bridge";
+import type { BasaltSetup, HostBridge, ShellTaskStatus } from "../core/bridge";
 import { compactMessagesIfNeeded, estimateTotalTokens, findSafeCompactionSplit } from "../core/context";
 import {
   createEmptyConversation,
@@ -43,6 +43,7 @@ import { DEFAULT_MODEL_CONFIG, ModelManager, type ModelStatusSnapshot } from "..
 import { fetchStrataMetrics, type StrataMetricsSnapshot } from "../core/strataMetrics";
 import {
   applyProfileToModelSettings,
+  basaltProfile,
   ensureProjectForPath,
   getDefaultSettings,
   loadSettings,
@@ -263,6 +264,9 @@ interface AppStoreState {
   setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
   setAutoCompact: (enabled: boolean, percent?: number) => Promise<void>;
   setExecutionPolicy: (policy: ExecutionPolicy) => Promise<void>;
+  setup: { running: boolean; message: string; error?: boolean; exe?: string };
+  setupBasalt: (options: BasaltSetup) => Promise<void>;
+  switchEngine: (id: string) => Promise<void>;
   switchActiveModel: (modelId: string) => Promise<void>;
   addModelProfile: (profile: Omit<LocalModelProfile, "id">, switchTo?: boolean) => Promise<string>;
   updateModelProfile: (profile: LocalModelProfile) => Promise<void>;
@@ -1482,7 +1486,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().updateSettings(next);
   },
 
+  setup: { running: false, message: "" },
+  setupBasalt: async (options) => {
+    if (!bridge.basaltSetup || get().setup.running || get().isRunning ||
+        ["starting", "ready"].includes(get().modelStatus.state)) return;
+    set({ setup: { running: true, message: "Basalt-Ada" } });
+    try {
+      const { exe, pack } = await bridge.basaltSetup(options, message =>
+        set({ setup: { message, running: true } }));
+      if (pack) {
+        const settings = get().settings;
+        const existing = settings.models.find(m => m.provider === "basalt" &&
+          m.basaltModelPath?.toLowerCase() === pack.toLowerCase());
+        if (!existing) await get().addModelProfile(basaltProfile(exe, pack, settings.model), false);
+      }
+      set({ setup: { running: false, message: pack ?? exe, exe } });
+    } catch (error) {
+      set({ setup: { running: false, message: String(error), error: true } });
+    }
+  },
+
+  switchEngine: async (id) => {
+    if (get().isRunning || get().setup.running || get().settings.activeModelId === id) return;
+    const { state, launchedMaxContext } = get().modelStatus;
+    if (state === "starting" || (state === "ready" && launchedMaxContext === null)) return;
+    await get().switchActiveModel(id);
+    if (state === "ready" && get().settings.activeModelId === id &&
+        get().modelStatus.state === "stopped") await get().startModel();
+  },
+
   switchActiveModel: async (modelId) => {
+    if (get().isRunning || get().setup.running) return;
     const cur = get().settings;
     const target = cur.models.find((m) => m.id === modelId);
     if (!target || cur.activeModelId === target.id) return;
@@ -1569,6 +1603,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   startModel: async () => {
+    if (get().setup.running) return;
     criticalSamples = 0;
     set({ guardAlert: null });
     syncModelManagerConfig(get().settings.model);
@@ -1582,6 +1617,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   restartModel: async () => {
+    if (get().setup.running || get().isRunning) return;
     criticalSamples = 0;
     set({ guardAlert: null });
     syncModelManagerConfig(get().settings.model);

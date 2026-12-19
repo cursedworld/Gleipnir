@@ -10,6 +10,7 @@ import {
   type LocalModelProvider,
 } from "../core/settings";
 import { useAppStore } from "../store/appStore";
+import { BasaltSetupPanel } from "./BasaltSetup";
 import { ResourceGuard } from "./ResourceGuard";
 import { HardwareMonitor } from "./HardwareMonitor";
 
@@ -52,6 +53,9 @@ export const ModelTab: React.FC = () => {
   const [mModelIdOverride, setMModelIdOverride] = useState("");
   const [mMaxContext, setMMaxContext] = useState(65536);
 
+  const setup = useAppStore(s => s.setup);
+  const switchEngine = useAppStore(s => s.switchEngine);
+  const alternate = models.find(m => m.provider === (modelSettings.provider === "basalt" ? "strata" : "basalt"));
   const activeProfile = models.find((m) => m.id === activeModelId) ?? models[0];
 
   const runAction = async (
@@ -93,7 +97,7 @@ export const ModelTab: React.FC = () => {
     setMName(tpl.defaults.name);
     setMProvider(tpl.defaults.provider);
     setMBaseUrl(tpl.defaults.baseUrl);
-    setMScriptPath(tpl.defaults.scriptPath);
+    setMScriptPath(tpl.provider === "basalt" && setup.exe ? setup.exe : tpl.defaults.scriptPath);
     setMPack(tpl.defaults.basaltModelPath ?? "");
     setMArgsText(tpl.defaults.scriptArgs.join(" "));
     setMModelIdOverride(tpl.defaults.modelIdOverride ?? "");
@@ -186,7 +190,7 @@ export const ModelTab: React.FC = () => {
           <select
             className="text-input model-switcher-select"
             value={activeModelId}
-            disabled={busyAction !== null || isRunning}
+            disabled={setup.running || busyAction !== null || isRunning}
             onChange={(e) => {
               const targetId = e.target.value;
               void runAction("switch", () => switchActiveModel(targetId));
@@ -202,7 +206,7 @@ export const ModelTab: React.FC = () => {
             type="button"
             className="btn btn-secondary btn-xs"
             title={t("models.add")}
-            disabled={busyAction !== null}
+            disabled={setup.running || busyAction !== null}
             onClick={openAddForm}
           >
             +
@@ -211,7 +215,7 @@ export const ModelTab: React.FC = () => {
             type="button"
             className="btn btn-secondary btn-xs"
             title={t("models.edit")}
-            disabled={busyAction !== null}
+            disabled={setup.running || busyAction !== null}
             onClick={openEditForm}
           >
             ✎
@@ -221,13 +225,22 @@ export const ModelTab: React.FC = () => {
               type="button"
               className="btn btn-danger btn-xs"
               title={t("app.delete")}
-              disabled={busyAction !== null || isRunning}
+              disabled={setup.running || busyAction !== null || isRunning}
               onClick={() => void runAction("switch", () => deleteModelProfile(activeModelId))}
             >
               ×
             </button>
           )}
         </div>
+
+        {alternate && modelSettings.provider !== "openai-compatible" &&
+          <button className="btn btn-secondary btn-xs basalt-path"
+            disabled={!!busyAction || isRunning || setup.running || modelStatus.state === "starting" ||
+              (modelStatus.state === "ready" && modelStatus.launchedMaxContext === null)}
+            onClick={() => void runAction("switch", () => switchEngine(alternate.id))}>
+            {t(modelStatus.state === "ready" ? "basalt.restartWith" : "basalt.switch")} → {alternate.name}
+          </button>}
+        <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />
 
         {formOpen && (
           <form className="model-form-card" onSubmit={(e) => void handleSaveModelForm(e)}>
@@ -384,7 +397,7 @@ export const ModelTab: React.FC = () => {
             <button
               className="btn btn-primary btn-xs"
               disabled={
-                busyAction !== null ||
+                setup.running || busyAction !== null ||
                 modelStatus.state === "starting" ||
                 modelStatus.state === "ready"
               }
@@ -394,7 +407,7 @@ export const ModelTab: React.FC = () => {
             </button>
             <button
               className="btn btn-danger btn-xs"
-              disabled={busyAction !== null || modelStatus.state === "stopped"}
+              disabled={setup.running || busyAction !== null || modelStatus.state === "stopped"}
               onClick={() => void runAction("stop", stopModel)}
             >
               ■ {t("model.stop")}
@@ -404,7 +417,7 @@ export const ModelTab: React.FC = () => {
               modelStatus.state === "error") && (
               <button
                 className="btn btn-secondary btn-xs"
-                disabled={busyAction !== null}
+                disabled={setup.running || busyAction !== null}
                 onClick={() => void runAction("restart", restartModel)}
               >
                 ↻ {t("model.restart")}

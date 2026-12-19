@@ -408,6 +408,7 @@ export class ModelManager {
   private listeners = new Set<(s: ModelStatusSnapshot) => void>();
   private startingSince: number | null = null;
   private transitioning = false;
+  private probeRevision = 0;
   private checkPromise: Promise<ModelStatusSnapshot> | null = null;
   private busy = false;
   private consecutiveFailures = 0;
@@ -426,6 +427,12 @@ export class ModelManager {
   }
 
   updateConfig(config: Partial<ModelConfig>): void {
+    if ((config.baseUrl && config.baseUrl !== this.config.baseUrl) ||
+        (config.provider && config.provider !== this.config.provider)) {
+      this.probeRevision++;
+      this.checkPromise = null;
+      this.consecutiveFailures = 0;
+    }
     this.config = { ...this.config, ...config };
   }
 
@@ -473,13 +480,15 @@ export class ModelManager {
     if (this.checkPromise) {
       return this.checkPromise;
     }
+    const revision = this.probeRevision;
     this.checkPromise = this.runCheckNow(opts).finally(() => {
-      this.checkPromise = null;
+      if (revision === this.probeRevision) this.checkPromise = null;
     });
     return this.checkPromise;
   }
 
   private async runCheckNow(opts?: { forceImmediate?: boolean }): Promise<ModelStatusSnapshot> {
+    const revision = this.probeRevision;
     const url = `${this.config.baseUrl.replace(/\/+$/, "")}/models`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
@@ -488,6 +497,7 @@ export class ModelManager {
       const res = await this.bridge.fetch(url, { method: "GET", signal: controller.signal });
       if (res.ok) {
         const json = (await res.json()) as { data?: Array<{ id?: string }> };
+        if (revision !== this.probeRevision) return this.getSnapshot();
         const override = this.config.modelIdOverride?.trim();
         const ids = (json.data ?? []).map((d) => d.id).filter((x): x is string => Boolean(x));
         const id = override
@@ -517,6 +527,7 @@ export class ModelManager {
       clearTimeout(timeout);
     }
 
+    if (revision !== this.probeRevision) return this.getSnapshot();
     if (this.startingSince !== null) {
       if (Date.now() - this.startingSince > 300_000) {
         this.startingSince = null;
@@ -554,7 +565,7 @@ export class ModelManager {
         launchedMaxContext: null,
         launchedEcoMode: null,
       });
-    } else if (this.snapshot.state !== "error") {
+    } else if (opts?.forceImmediate || this.snapshot.state !== "error") {
       this.consecutiveFailures = 0;
       this.emit({
         state: "stopped",
@@ -666,6 +677,8 @@ export class ModelManager {
   async stop(): Promise<void> {
     if (this.transitioning) return;
     this.transitioning = true;
+    this.probeRevision++;
+    this.checkPromise = null;
     this.startingSince = null;
     this.consecutiveFailures = 0;
     this.busy = false;

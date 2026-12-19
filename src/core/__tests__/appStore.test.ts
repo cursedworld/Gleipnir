@@ -55,6 +55,33 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("Basalt setup and switching", () => {
+  it("registers a completed Q5 pack just once, without auto-start or switching", async () => {
+    const setup = vi.spyOn(bridge, "basaltSetup").mockResolvedValue({
+      exe: "E:/Ada/bin/basalt.exe", pack: "E:/Ada/models/Qwen4.basalt",
+    });
+    const start = vi.spyOn(ModelManager.prototype, "start").mockResolvedValue(ready);
+    const original = get().settings.activeModelId;
+    const options = { action: "pack" as const, root: "D:/sample/Basalt-Ada" };
+    await get().setupBasalt(options);
+    expect(setup).not.toHaveBeenCalled();
+    useAppStore.setState({ modelStatus: { ...ready, state: "stopped", modelId: null } });
+    await get().setupBasalt(options);
+    await get().setupBasalt(options);
+    expect(get().settings.models.filter(m => m.provider === "basalt")).toHaveLength(1);
+    expect(get().settings.activeModelId).toBe(original);
+    expect(start).not.toHaveBeenCalled();
+    expect(get().setup.running).toBe(false);
+  });
+
+  it("never launches another server beside an unmanaged process", async () => {
+    const change = vi.fn();
+    useAppStore.setState({ switchActiveModel: change });
+    await get().switchEngine("other");
+    expect(change).not.toHaveBeenCalled();
+  });
+});
+
 describe("chat lifecycle with offline SSE fixtures", () => {
   it("keeps the linked guard in sync through model edits, profile persistence and reload", async () => {
     const change = (patch: Partial<ReturnType<typeof get>["settings"]["model"]>) =>

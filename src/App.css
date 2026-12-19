@@ -3291,3 +3291,16 @@ body,
   line-height: 1.4;
   word-break: break-word;
 }
+
+.basalt-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.basalt-box summary { cursor: pointer; font-weight: 600; }
+.basalt-actions { display: grid; gap: 8px; margin-top: 9px; min-width: 0; }
+.basalt-actions .muted { line-height: 1.5; }
+.basalt-actions progress { width: 100%; }
+.basalt-path { white-space: normal; overflow-wrap: anywhere; min-width: 0; }

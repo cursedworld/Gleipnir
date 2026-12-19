@@ -290,6 +290,20 @@
     "errorCommandRequired": "Command is required",
     "errorUrlRequired": "Server URL is required"
   },
+  "basalt": {
+    "setup": "Basalt-Ada setup and import",
+    "need": "RTX 40 · CUDA 13 with cuBLAS · SSD. Q5 includes the runtime, DFlash2 and Vision. Setup adds a profile without starting the model.",
+    "folder": "Choose Basalt-Ada folder",
+    "install": "Install engine",
+    "download": "Download Q5 · 42.06 GiB",
+    "convert": "Convert GGUF",
+    "convertInfo": "Select the first Qwen4-35B-A3B GGUF shard and a matching pack with DFlash2 and Vision. The new file goes in models. Sources stay intact.",
+    "source": "Choose GGUF",
+    "donor": "DFlash2 and Vision from .basalt",
+    "stopFirst": "Stop the model and agent before setup.",
+    "switch": "Select",
+    "restartWith": "Restart with"
+  },
   "models": {
     "add": "Add model",
     "edit": "Edit model",

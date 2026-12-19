@@ -437,6 +437,20 @@ describe("Basalt-Ada Qwen4", () => {
     return { bridge, config, memory, calls, files };
   }
 
+  it("ignores stale server status when switching engines while polling", async () => {
+    let resolve!: (res: Response) => void;
+    const pending = new Promise<Response>(done => { resolve = done; });
+    const manager = new ModelManager({
+      fetch: async (url: string) => url.includes("8088") ? pending : Response.json({ data: [{ id: "ada" }] }),
+    } as unknown as HostBridge);
+    const old = manager.checkNow();
+    manager.updateConfig({ provider: "basalt", baseUrl: "http://127.0.0.1:8090/v1" });
+    expect((await manager.checkNow()).modelId).toBe("ada");
+    resolve(Response.json({ data: [{ id: "strata" }] }));
+    await old;
+    expect(manager.getSnapshot().modelId).toBe("ada");
+  });
+
   it("discovers a complete installation once and keeps the Q5 Strata fallback without starting either", async () => {
     const { bridge, files } = makeMockBridge();
     const dir = await bridge.getAppDataDir();
