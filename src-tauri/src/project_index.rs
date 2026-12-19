@@ -27,6 +27,7 @@ struct Entry {
     size: u64,
     symbols: Vec<Symbol>,
     truncated: bool,
+    package: Option<PackageHints>,
 }
 
 #[derive(Default)]
@@ -42,6 +43,7 @@ pub struct Report {
     scanned: usize,
     partial: bool,
     hits: Vec<Hit>,
+    environment: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -176,7 +178,127 @@ fn link(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
+// Cache only known labels, never script bodies, dependency URLs or arbitrary
+// manifest text. These hints may be sent with an ordinary model request.
+struct PackageHints {
+    manager: Option<&'static str>,
+    checks: Vec<&'static str>,
+    libraries: Vec<&'static str>,
+}
+
+fn package_hints(text: &str) -> Option<PackageHints> {
+    let json: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let manager = json["packageManager"].as_str().and_then(|raw| {
+        ["npm", "pnpm", "yarn", "bun"]
+            .into_iter()
+            .find(|m| raw.split('@').next() == Some(*m))
+    });
+    let checks = [
+        "test",
+        "test:unit",
+        "typecheck",
+        "type-check",
+        "lint",
+        "check",
+        "build",
+    ]
+    .into_iter()
+    .filter(|k| json["scripts"][*k].is_string())
+    .collect();
+    let libraries = [
+        "typescript",
+        "react",
+        "vue",
+        "svelte",
+        "next",
+        "vite",
+        "three",
+        "@tauri-apps/api",
+        "vitest",
+        "jest",
+    ]
+    .into_iter()
+    .filter(|k| json["dependencies"][*k].is_string() || json["devDependencies"][*k].is_string())
+    .collect();
+    Some(PackageHints {
+        manager,
+        checks,
+        libraries,
+    })
+}
+
 impl Index {
+    fn environment(&self) -> Vec<String> {
+        let mut hints = Vec::new();
+        for name in [
+            "AGENTS.md",
+            "README.md",
+            "package.json",
+            "tsconfig.json",
+            "Cargo.toml",
+            "src-tauri/Cargo.toml",
+            "src-tauri/tauri.conf.json",
+            "pyproject.toml",
+            "requirements.txt",
+            "go.mod",
+            "CMakeLists.txt",
+            "Packages/manifest.json",
+            "project.godot",
+            "Makefile",
+            "pom.xml",
+            "build.gradle",
+        ] {
+            // Some marker extensions are intentionally not indexed as source.
+            if self.files.contains_key(name)
+                || (matches!(
+                    name,
+                    "requirements.txt" | "go.mod" | "project.godot" | "pom.xml" | "build.gradle"
+                ) && self.marker(name))
+            {
+                hints.push(name.to_owned());
+            }
+        }
+        if self.files.contains_key("Packages/manifest.json")
+            && fs::symlink_metadata(self.root.join("ProjectSettings"))
+                .is_ok_and(|m| m.is_dir() && !link(&m))
+            && self.marker("ProjectSettings/ProjectVersion.txt")
+        {
+            hints.push("Unity (ProjectSettings/ProjectVersion.txt)".into());
+        }
+        if let Some(pkg) = self
+            .files
+            .get("package.json")
+            .and_then(|entry| entry.package.as_ref())
+        {
+            if let Some(manager) = pkg.manager {
+                hints.push(format!("packageManager={manager}"));
+            } else {
+                for lock in [
+                    "pnpm-lock.yaml",
+                    "yarn.lock",
+                    "package-lock.json",
+                    "bun.lock",
+                    "bun.lockb",
+                ] {
+                    if self.marker(lock) {
+                        hints.push(lock.into());
+                    }
+                }
+            }
+            if !pkg.libraries.is_empty() {
+                hints.push(format!("packages={}", pkg.libraries.join(",")));
+            }
+            if !pkg.checks.is_empty() {
+                hints.push(format!("scripts={}", pkg.checks.join(",")));
+            }
+        }
+        hints
+    }
+
+    fn marker(&self, name: &str) -> bool {
+        fs::symlink_metadata(self.root.join(name)).is_ok_and(|m| m.is_file() && !link(&m))
+    }
+
     fn query(&mut self, workspace: &Path, query: &str, rebuild: bool) -> Result<Report, String> {
         let root = workspace.canonicalize().map_err(|e| e.to_string())?;
         if !root.is_dir() || root.parent().is_none() {
@@ -282,9 +404,15 @@ impl Index {
             let mut symbols = extract(text.trim_start_matches('\u{feff}'));
             let truncated = symbols.len() > SYMBOL_LIMIT;
             symbols.truncate(SYMBOL_LIMIT);
+            let package = if path == "package.json" {
+                package_hints(&text)
+            } else {
+                None
+            };
             next.insert(
                 path,
                 Entry {
+                    package,
                     truncated,
                     modified,
                     size,
@@ -335,6 +463,38 @@ impl Index {
             }
             if terms.len() == 24 {
                 break;
+            }
+        }
+        // Keep the original words for localized names. Also search identifiers
+        // commonly used in English-language codebases for Russian requests.
+        for (prefix, alias) in [
+            ("настрой", "settings"),
+            ("памят", "memory"),
+            ("модел", "model"),
+            ("скорост", "speed"),
+            ("токен", "token"),
+            ("провер", "review"),
+            ("кнопк", "button"),
+            ("команд", "command"),
+            ("чат", "chat"),
+            ("поиск", "search"),
+            ("индекс", "index"),
+            ("ошибк", "error"),
+            ("защит", "guard"),
+            ("сесси", "session"),
+            ("кэш", "cache"),
+            ("кеш", "cache"),
+            ("контекст", "context"),
+            ("сцен", "scene"),
+            ("камер", "camera"),
+            ("игрок", "player"),
+            ("тест", "test"),
+        ] {
+            if terms.len() < 32
+                && !terms.contains(&alias)
+                && terms.iter().any(|w| w.starts_with(prefix))
+            {
+                terms.push(alias);
             }
         }
         let mut ranked = Vec::new();
@@ -409,6 +569,7 @@ impl Index {
         }
         ranked.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
         Ok(Report {
+            environment: self.environment(),
             files: self.files.len(),
             symbols,
             scanned,
@@ -493,6 +654,44 @@ mod tests {
             assert_eq!(report.hits[0].path, "many.ts");
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn project_hints_are_bounded_cached_and_do_not_copy_commands() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("package.json"), r#"{"packageManager":"pnpm@10","scripts":{"test":"echo private","evil":"secret"},"devDependencies":{"vitest":"private"}}"#).unwrap();
+        fs::write(
+            root.join("MemorySettings.tsx"),
+            "export function MemorySettings() {}",
+        )
+        .unwrap();
+        let mut index = Index::default();
+        let report = index
+            .query(&root, "измени настройки памяти", false)
+            .unwrap();
+        assert_eq!(report.hits[0].path, "MemorySettings.tsx");
+        assert_eq!(
+            report.environment,
+            [
+                "package.json",
+                "packageManager=pnpm",
+                "packages=vitest",
+                "scripts=test"
+            ]
+        );
+        let again = index.query(&root, "память", false).unwrap();
+        assert_eq!(again.scanned, 0);
+        assert_eq!(again.environment, report.environment);
+        fs::remove_file(root.join("package.json")).unwrap();
+        assert!(
+            index
+                .query(&root, "", false)
+                .unwrap()
+                .environment
+                .is_empty()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

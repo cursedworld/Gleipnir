@@ -31,7 +31,7 @@ import {
   type DistilledLesson,
   type MemoryBundle,
 } from "../core/memory";
-import { createCallMcpTool, createMcpDirectTools, McpHub, type McpServerStatus } from "../core/mcp";
+import { createCallMcpTool, createMcpDirectTools, planMcp, McpHub, type McpServerStatus } from "../core/mcp";
 import {
   importAntigravityPluginMcps,
   importExternalMcps,
@@ -61,6 +61,7 @@ import {
 import {
   createSkillSearchTool,
   formatSkillsForPrompt,
+  skillBudget,
   getSkillRootsForWorkspace,
   loadSkills,
   skillRootRevision,
@@ -876,7 +877,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     options.onAccepted?.();
     const settings = get().settings;
     const skills = get().skills;
-    const skillsPrompt = formatSkillsForPrompt(skills, 6000, task);
+    const skillsPrompt = formatSkillsForPrompt(skills,
+      skillBudget(settings.model.maxContext, settings.smartContext), task);
     const initialMemory = await loadMemoryBundle(
       bridge,
       convUpdated.workspacePath,
@@ -900,11 +902,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }),
     ];
     let projectContext = "";
+    let environment: string | undefined;
     if (history) {
       extraTools.push(createIndexTool());
       if (settings.smartContext && task) {
         try {
           const report = await projectIndex(convUpdated.workspacePath, task.slice(0, 4096));
+          environment = report.environment?.join(" · ");
           projectContext = formatIndex({ ...report, hits: report.hits.slice(0, 8) },
             Math.min(3800, Math.floor(settings.model.maxContext * 0.12)));
         } catch {
@@ -915,11 +919,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (settings.webSearchEnabled) {
       extraTools.push(...createWebTools());
     }
-    if (mcpHub.hasReadyServers()) {
-      extraTools.push(...createMcpDirectTools(mcpHub, 40));
-      extraTools.push(createCallMcpTool(mcpHub));
+    let mcpSection = "";
+    if (effectiveMode !== "plan" && mcpHub.hasReadyServers()) {
+      if (settings.smartContext) {
+        const catalog = planMcp(mcpHub.listAllTools(), task, settings.model.maxContext, mcpHub);
+        extraTools.push(...catalog.tools);
+        mcpSection = catalog.section;
+      } else {
+        extraTools.push(...createMcpDirectTools(mcpHub, 40), createCallMcpTool(mcpHub));
+        mcpSection = mcpHub.describeForPrompt();
+      }
     }
-    const mcpSection = mcpHub.describeForPrompt();
 
     let approvalState = approvalStatesByChat.get(convUpdated.id);
     if (!approvalState) {
@@ -1268,6 +1278,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         skillsSection: skillsPrompt.text,
         smartContext: settings.smartContext,
         projectContext,
+        environment,
         mcpSection: mcpSection || undefined,
         memorySection: initialMemory.promptSection || undefined,
         autoLearnEnabled: settings.memory.autoLearnEnabled,

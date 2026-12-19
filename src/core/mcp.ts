@@ -1,12 +1,15 @@
 import type { HostBridge, UnlistenFn } from "./bridge";
 import type { McpConfigFile, McpServerConfigEntry } from "./mcpConfig";
-import type { AgentTool, ToolExecutionResult, ToolImageAttachment } from "./tools/types";
+import { toToolDefinition, type AgentTool, type ToolExecutionResult, type ToolImageAttachment } from "./tools/types";
+import { estimateTokens } from "./llm";
 
 export interface McpToolInfo {
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
 }
+
+export type McpEntry = McpToolInfo & { server: string };
 
 export type McpServerStatusState = "stopped" | "starting" | "ready" | "error";
 
@@ -141,18 +144,8 @@ export class McpHub {
     return false;
   }
 
-  listAllTools(): Array<{
-    server: string;
-    name: string;
-    description: string;
-    inputSchema?: Record<string, unknown>;
-  }> {
-    const out: Array<{
-      server: string;
-      name: string;
-      description: string;
-      inputSchema?: Record<string, unknown>;
-    }> = [];
+  listAllTools(): McpEntry[] {
+    const out: McpEntry[] = [];
     for (const s of this.servers.values()) {
       if (s.status !== "ready" || s.tools.length === 0) continue;
       for (const tool of s.tools) {
@@ -605,13 +598,15 @@ export class McpHub {
  * (`mcp__<server>__<tool>`) with their exact JSON schemas so local models like Qwen4
  * can invoke Blender / Unity / Playwright tools accurately on the first attempt.
  */
-export function createMcpDirectTools(hub: McpHub, maxDirectTools = 40): AgentTool[] {
-  const all = hub.listAllTools();
+export function createMcpDirectTools(hub: Pick<McpHub, "callToolRich" | "listAllTools">, maxDirectTools = 40): AgentTool[] {
+  return directTools(hub, hub.listAllTools().slice(0, maxDirectTools));
+}
+
+function directTools(hub: Pick<McpHub, "callToolRich">, all: McpEntry[]): AgentTool[] {
   const seen = new Set<string>();
   const out: AgentTool[] = [];
 
   for (const item of all) {
-    if (out.length >= maxDirectTools) break;
     const rawName = `mcp__${safeToolToken(item.server)}__${safeToolToken(item.name)}`;
     let toolName = rawName.slice(0, 64);
     let suffix = 2;
@@ -638,7 +633,94 @@ export function createMcpDirectTools(hub: McpHub, maxDirectTools = 40): AgentToo
   return out;
 }
 
-export function createCallMcpTool(hub: McpHub): AgentTool {
+function rankCatalog(entries: McpEntry[], query: string) {
+  const words = [...new Set(query.slice(0, 4096).toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    .filter(w => w.length >= 3 && !["the", "and", "for", "with", "mcp", "для", "как", "это"].includes(w)))].slice(0, 32);
+  const needle = query.trim().toLowerCase();
+  return entries.map((item, index) => {
+    const name = item.name.toLowerCase();
+    const server = item.server.toLowerCase();
+    const desc = item.description.slice(0, 280).toLowerCase();
+    let score = name === needle ? 1000 : 0;
+    for (const w of words) {
+      if (name.includes(w)) score += 5;
+      if (server.includes(w)) score += 3;
+      if (desc.includes(w)) score++;
+    }
+    return { item, index, score };
+  }).sort((a, b) => b.score - a.score);
+}
+
+function searchMcpTools(entries: McpEntry[]): AgentTool {
+  return {
+    name: "search_mcp_tools",
+    description: "Discover connected tools by server or English keywords. Use an exact tool name to see its argument schema, then call call_mcp_tool.",
+    readOnly: true,
+    planAllowed: false,
+    parameters: { type: "object", properties: {
+      Query: { type: "string", description: "Name or keywords. Empty lists tools." },
+      ServerName: { type: "string" },
+      Offset: { type: "integer", minimum: 0, description: "Result offset, or character offset for a large exact schema" },
+    }, required: ["Query"] },
+    async execute(args) {
+      const query = String(args.Query ?? "").trim();
+      const server = String(args.ServerName ?? "").trim();
+      const offset = Math.max(0, Math.floor(Number(args.Offset) || 0));
+      const pool = server ? entries.filter(t => t.server === server) : entries;
+      const exact = pool.filter(t => t.name.toLowerCase() === query.toLowerCase());
+      if (exact.length === 1) {
+        const item = exact[0];
+        const schema = JSON.stringify({ ServerName: item.server, ToolName: item.name,
+          description: item.description.slice(0, 400), schema: item.inputSchema ?? {} });
+        if (schema.length <= 6000) return schema;
+        const next = offset + 6000;
+        const part = schema.slice(offset, next);
+        return next < schema.length ? `${part}\n[More schema available. Repeat with Offset=${next}]` : part;
+      }
+      const matches = rankCatalog(pool, query).filter(row => !query || row.score > 0);
+      if (!matches.length) return "No matches. Try a shorter English keyword or an empty Query.";
+      return JSON.stringify({ total: matches.length, offset,
+        tools: matches.slice(offset, offset + 10).map(({ item }) => ({
+          ServerName: item.server, ToolName: item.name, description: item.description.slice(0, 150),
+        })) });
+    },
+  };
+}
+
+// Build the same bounded catalog for the actual request and context meter.
+// Allocate names before ranking, so collisions never silently redirect calls.
+export function planMcp(entries: McpEntry[], task: string, maxContext: number,
+  hub: Pick<McpHub, "callToolRich">) {
+  if (!entries.length) return { tools: [], direct: [], section: "" };
+  const budget = Math.min(2400, Math.floor(maxContext * 0.075));
+  const candidates = directTools(hub, entries);
+  const cost = candidates.map(t => estimateTokens(JSON.stringify(toToolDefinition(t))));
+  const full = entries.length <= 40 && cost.reduce((n, t) => n + t, 0) <= budget;
+  const direct: Array<{ server: string; name: string; tokens: number }> = [];
+  const tools: AgentTool[] = [];
+  const order = full ? entries.map((_, index) => index) : rankCatalog(entries, task).map(r => r.index);
+  let remaining = budget;
+  const chosen = new Set<number>();
+  for (const index of order) {
+    if (chosen.size >= 40) break;
+    if (cost[index] > remaining) continue;
+    remaining -= cost[index];
+    chosen.add(index);
+  }
+  for (const [index, tool] of candidates.entries()) {
+    if (!chosen.has(index)) continue;
+    tools.push(tool);
+    const { name, server } = entries[index];
+    direct.push({ name, server, tokens: cost[index] });
+  }
+  const servers = [...new Set(entries.map(e => e.server))].map(name => JSON.stringify(name)).join(", ");
+  if (!full) tools.push(searchMcpTools(entries));
+  tools.push(createCallMcpTool(hub));
+  return { tools, direct, section: servers.slice(0, 600) + (full ? "" :
+    "\nUse search_mcp_tools for other capabilities or exact argument schemas before calling call_mcp_tool.") };
+}
+
+export function createCallMcpTool(hub: Pick<McpHub, "callToolRich">): AgentTool {
   return {
     name: "call_mcp_tool",
     description: "Call a tool exposed by a connected MCP server listed in the system prompt.",

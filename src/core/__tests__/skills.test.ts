@@ -154,5 +154,7 @@ describe("skills loader and search", () => {
     const matched = formatSkillsForPrompt(many, 500, "Создай сцену Three.js");
     expect(matched.text.startsWith("- threejs-geometry ")).toBe(true);
     expect(matched.estimatedTokens).toBeLessThanOrEqual(520);
+    expect(matched.included).toHaveLength(matched.includedCount);
+    expect(matched.included[0].name).toBe("threejs-geometry");
   });
 });

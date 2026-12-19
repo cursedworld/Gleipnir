@@ -1,15 +1,53 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { NodeBridge } from "../../../scripts/nodeBridge";
 import { runAgent } from "../agent";
 import type { HostBridge } from "../bridge";
 import type { LlmCallOptions, LlmClient, LlmResponse } from "../llm";
-import { createCallMcpTool, createMcpDirectTools, McpHub } from "../mcp";
+import { createCallMcpTool, createMcpDirectTools, McpHub, planMcp } from "../mcp";
 import { importExternalMcps, parseMcpJsonSnippet } from "../mcpConfig";
 
 const FIXTURE_PATH = path.resolve(process.cwd(), "scripts", "fixtures", "echo-mcp.mjs");
 
 describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
+  it("prioritizes relevant tools beyond the first 40 and discovers omitted schemas without calling them", async () => {
+    const entries = Array.from({ length: 70 }, (_, i) => ({
+      server: "Other", name: `unused_${i}`, description: "An unrelated tool. ".repeat(10),
+      inputSchema: { properties: { detail: { type: "string" } } },
+    }));
+    entries.push({ ...entries[0], server: "UnityMCP", name: "get_scene", description: "Scene tree" });
+    const hub = { callToolRich: vi.fn(async () => ({ text: "result" })) };
+    const catalog = planMcp(entries, "Unity get_scene", 8192, hub);
+    expect(catalog.direct.some(t => t.name === "get_scene")).toBe(true);
+    expect(catalog.direct.reduce((n, t) => n + t.tokens, 0)).toBeLessThanOrEqual(614);
+    expect(catalog.section).not.toContain("unrelated");
+    const search = catalog.tools.find(t => t.name === "search_mcp_tools")!;
+    const schema = await search.execute({ Query: "unused_65" }, {} as never);
+    expect(JSON.parse(String(schema))).toMatchObject({ ServerName: "Other", ToolName: "unused_65",
+      schema: { properties: { detail: { type: "string" } } } });
+    expect(hub.callToolRich).not.toHaveBeenCalled();
+    await catalog.tools.find(t => t.name === "call_mcp_tool")!.execute({
+      ServerName: "Other", ToolName: "unused_65", Arguments: { detail: "ok" },
+    }, {} as never);
+    expect(hub.callToolRich).toHaveBeenCalledWith("Other", "unused_65", { detail: "ok" });
+  });
+
+  it("pages oversized schemas and keeps direct calls distinct across name collisions", async () => {
+    const hub = { callToolRich: vi.fn(async () => ({ text: "ok" })) };
+    const entries = ["a.b", "a-b", "a_b"].map(server => ({ server, name: "check",
+      description: "check", inputSchema: { properties: {} } }));
+    const large = { server: "large", name: "big", description: "big",
+      inputSchema: { properties: { argument: { description: "x".repeat(13000) + "end-of-schema" } } } };
+    const catalog = planMcp([...entries, large], "check", 32768, hub);
+    const tools = catalog.tools.filter(t => t.name.startsWith("mcp__"));
+    expect(new Set(tools.map(t => t.name)).size).toBe(3);
+    for (const tool of tools) await tool.execute({}, {} as never);
+    expect(hub.callToolRich.mock.calls).toEqual(entries.map(t => [t.server, "check", {}]));
+    const search = catalog.tools.find(t => t.name === "search_mcp_tools")!;
+    expect(await search.execute({ Query: "big" }, {} as never)).toContain("Offset=6000");
+    expect(await search.execute({ Query: "big", Offset: 12000 }, {} as never)).toContain("end-of-schema");
+  });
+
   it("spawns echo-mcp.mjs, exposes direct OpenAI tools, and round-trips Cyrillic via agent", async () => {
     const bridge = new NodeBridge();
     const hub = new McpHub(bridge);

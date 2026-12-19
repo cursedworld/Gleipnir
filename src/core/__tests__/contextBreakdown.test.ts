@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeContextBreakdown } from "../contextBreakdown";
+import { computeContextBreakdown, liveBreakdown } from "../contextBreakdown";
 
 describe("computeContextBreakdown", () => {
   it("computes system prompt, tools, skills, buffer, and free space on an empty chat", () => {
@@ -60,6 +60,11 @@ describe("computeContextBreakdown", () => {
       liveGeneratedTokens: 150,
     });
 
+    const live = liveBreakdown(base, base.usedTokens + 75);
+    expect(live.messagesTokens).toBe(base.messagesTokens + 75);
+    expect(live.mcpToolItems).toBe(base.mcpToolItems);
+    expect(live.freeSpaceTokens).toBe(base.freeSpaceTokens - 75);
+    expect(liveBreakdown(base, 0)).toBe(base);
     expect(base.messagesTokens).toBeGreaterThan(600);
     expect(base.mcpToolsTokens).toBeGreaterThan(0);
     expect(base.mcpInstructionsTokens).toBeGreaterThan(0);

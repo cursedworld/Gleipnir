@@ -62,6 +62,7 @@ function buildSubagentSystemPrompt(
   typeName: "research" | "self",
   workspacePath: string,
   artifactsDir: string,
+  environment?: string,
 ): string {
   return [
     `# Subagent Role: ${role} (${typeName})`,
@@ -74,6 +75,7 @@ function buildSubagentSystemPrompt(
     `- Workspace root: \`${workspacePath}\``,
     `- Artifacts directory: \`${artifactsDir}\``,
     "- OS: Windows, Shell: PowerShell 5.1 (no `&&`).",
+    ...(environment ? [`Project markers (verify before use): ${environment}`] : []),
   ].join("\n");
 }
 
@@ -183,6 +185,7 @@ export interface RunAgentOptions {
   skillsSection?: string;
   smartContext?: boolean;
   projectContext?: string;
+  environment?: string;
   mcpSection?: string;
   memorySection?: string;
   autoLearnEnabled?: boolean;
@@ -253,6 +256,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       workspacePath: opts.workspacePath,
       artifactsDir: opts.artifactsDir,
       mode: opts.mode,
+      environment: opts.environment,
       skillsSection: opts.skillsSection,
       mcpSection: opts.mcpSection,
       memorySection: memSection,
@@ -314,6 +318,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
               typeName,
               opts.workspacePath,
               opts.artifactsDir,
+              opts.environment,
             ),
             extraTools: opts.extraTools,
             toolFilter: childFilter,
@@ -322,6 +327,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             smartContext: opts.smartContext,
             maxContext,
             temperature: opts.temperature,
+            topP: opts.topP,
+            topK: opts.topK,
+            minP: opts.minP,
+            reasoningEffort: opts.reasoningEffort,
+            reasoningBudgetTokens: opts.reasoningBudgetTokens,
             modelSupportsVision: opts.modelSupportsVision,
             signal: opts.signal,
             approvalState,

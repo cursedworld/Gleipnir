@@ -121,6 +121,9 @@
     "maxDesc": "Maximum reasoning depth for hard tasks."
   },
   "review": {
+    "warnings": "Findings · {{count}}",
+    "unavailable": "Response unavailable",
+    "localOnly": "Local checks",
     "setting": "Self-Review after edits · file checks and one request to the local model",
     "running": "Self-Review · checking changes…",
     "scope": "Files checked {{checked}} · skipped {{skipped}} · model excerpts {{excerpts}}",

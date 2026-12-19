@@ -12,6 +12,7 @@ export interface IndexReport {
   scanned: number;
   partial: boolean;
   hits: IndexHit[];
+  environment?: string[];
 }
 
 export function projectIndex(workspace: string, query: string, rebuild = false) {

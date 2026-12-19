@@ -168,11 +168,15 @@ export async function loadSkills(
   );
 }
 
+export function skillBudget(maxContext: number, smart: boolean) {
+  return smart ? Math.min(1500, Math.max(256, Math.floor(maxContext * 0.05))) : 6000;
+}
+
 export function formatSkillsForPrompt(
   skills: SkillEntry[],
   maxTokens = 6000,
   query = "",
-): { text: string; includedCount: number; omittedCount: number; estimatedTokens: number } {
+) {
   const enabled = skills.filter((s) => s.enabled);
   // Prefer matching skills when the full catalog exceeds the prompt budget.
   const words = new Set(normalizeSkillQuery(query).split(/[^\p{L}\p{N}_-]+/u));
@@ -215,6 +219,9 @@ export function formatSkillsForPrompt(
     includedCount,
     omittedCount,
     estimatedTokens: estimateTokens(text),
+    included: (omittedCount ? ordered : enabled).slice(0, includedCount).map((s, i) => ({
+      name: s.name, tokens: estimateTokens(lines[i]),
+    })),
   };
 }
 

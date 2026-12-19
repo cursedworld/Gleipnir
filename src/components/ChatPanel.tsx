@@ -5,8 +5,9 @@ import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
 import { groupTimeline } from "../core/activity";
 import { ActivityRow } from "./ActivityRow";
+import { ReviewCard } from "./ReviewCard";
 import { findSafeCompactionSplit } from "../core/context";
-import { computeContextBreakdown } from "../core/contextBreakdown";
+import { computeContextBreakdown, liveBreakdown } from "../core/contextBreakdown";
 import type { ChatAttachment, UiTimelineItem } from "../core/conversations";
 import { basenameOfPath, formatContextPreset } from "../core/settings";
 import type { QuestionItem, StepItem } from "../core/tools/types";
@@ -325,28 +326,7 @@ const TimelineItemRow: React.FC<{
     return <SubagentCard item={item} />;
   }
   if (item.kind === "review") {
-    const { report } = item;
-    return (
-      <section className="interactive-card review-card">
-        <div className="plan-card-header">
-          <strong>Self-Review</strong>
-          <button className="btn btn-secondary btn-xs"
-            onClick={() => useAppStore.getState().showCheckpoint(item.checkpointId)}>
-            {t("changes.review")}
-          </button>
-        </div>
-        <div className="muted">{t("review.scope", { ...report })}</div>
-        {report.issues.length > 0 && (
-          <ul>{report.issues.map(({ path, kind }) => (
-            <li key={path + kind}><code>{path}</code> · {t(`review.${kind}`)}</li>
-          ))}</ul>
-        )}
-        {report.status === "complete"
-          ? <div className="review-text">{report.feedback}</div>
-          : <div>{t(`review.${report.status}`)}</div>}
-        {report.partial && <small className="muted">{t("review.partial")}</small>}
-      </section>
-    );
+    return <ReviewCard report={item.report} onReview={() => openChanges(item.checkpointId)} />;
   }
   if (item.kind === "plan") {
     return (
@@ -444,6 +424,16 @@ const ContextControl: React.FC = () => {
   const lastCompactedAt = useAppStore((s) => s.activeConversation.lastCompactedAt);
   const skills = useAppStore((s) => s.skills);
   const memoryBundle = useAppStore((s) => s.memoryBundle);
+  const smartContext = useAppStore(s => s.settings.smartContext);
+  const task = useAppStore(s => {
+    const items = s.activeConversation.uiItems;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (item.kind === "user" && !item.continuation) return item.content;
+      if (item.kind === "plan" && item.approved) return item.plan;
+    }
+    return "";
+  });
   const mcpTools = useAppStore((s) => s.mcpTools);
   const mcpPromptSection = useAppStore((s) => s.mcpPromptSection);
   const webSearchEnabled = useAppStore((s) => s.settings.webSearchEnabled);
@@ -464,20 +454,21 @@ const ContextControl: React.FC = () => {
 
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
 
-  const breakdown = useMemo(
+  const baseBreakdown = useMemo(
     () =>
       computeContextBreakdown({
         messages,
         workspacePath,
         mode,
         skills,
+        smartContext,
+        task,
         mcpSection: mcpPromptSection,
         mcpTools,
         webSearchEnabled,
         maxContext,
         autoCompactEnabled,
         autoCompactPercent,
-        liveTotalContextTokens: lastContextTokens > 0 ? lastContextTokens : undefined,
         memoryTokens: memoryBundle?.totalTokens ?? 0,
         memoryFiles: (memoryBundle?.files ?? []).map((f) => ({
           id: f.id,
@@ -491,17 +482,19 @@ const ContextControl: React.FC = () => {
       workspacePath,
       mode,
       skills,
+      smartContext,
+      task,
       mcpPromptSection,
       mcpTools,
       webSearchEnabled,
       maxContext,
       autoCompactEnabled,
       autoCompactPercent,
-      lastContextTokens,
       memoryBundle,
     ],
   );
 
+  const breakdown = liveBreakdown(baseBreakdown, lastContextTokens);
   const ctxPctExact = breakdown.usedPct;
   const ctxPctInt = Math.round(ctxPctExact);
   const ctxSeverity =

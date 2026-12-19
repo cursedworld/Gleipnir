@@ -113,6 +113,9 @@ describe("subagents and run_workflow", () => {
       conversationId: "c1",
       mode: "execute",
       messages: [{ role: "user", content: "Explore workspace" }],
+      environment: "package.json · scripts=test",
+      reasoningEffort: "off",
+      topP: 0.85,
       onEvent: (e) => events.push(e),
     });
 
@@ -125,6 +128,8 @@ describe("subagents and run_workflow", () => {
 
     // Child call (#2, index 1) should only have read-only research tools and no invoke_subagent
     const childToolNames = (calls[1].tools ?? []).map((t) => t.function.name);
+    expect(calls[1].messages[0].content).toContain("scripts=test");
+    expect(calls[1]).toMatchObject({ reasoningEffort: "off", topP: 0.85 });
     expect(childToolNames).toContain("list_dir");
     expect(childToolNames).not.toContain("write_file");
     expect(childToolNames).not.toContain("invoke_subagent");

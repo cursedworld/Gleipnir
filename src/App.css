@@ -1004,7 +1004,32 @@ body,
 }
 
 .review-card { overflow-wrap: anywhere; line-height: 1.5; }
-.review-card ul { color: var(--warn); padding-left: 20px; }
+.review-card summary, .review-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+}
+.review-card summary {
+  width: fit-content;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 3px 2px;
+}
+.review-card summary::-webkit-details-marker { display: none; }
+.review-card summary:is(:hover, :focus-visible), .review-card[open] summary { color: var(--text); }
+.review-arrow { font: 18px/1 var(--sans); }
+.review-card[open] .review-arrow { transform: rotate(90deg); }
+.review-body {
+  border-left: 2px solid var(--border-strong);
+  padding: 4px 12px;
+  margin-top: 6px;
+}
+.review-scope { justify-content: space-between; margin-bottom: 8px; }
+.review-card ul { padding-left: 20px; }
+.review-card ul, .review-warning { color: var(--warn); }
 .review-text { margin-top: 8px; white-space: pre-wrap; }
 
 .recovery-banner, .recovery-actions {

@@ -216,7 +216,7 @@ describe("chat lifecycle with offline SSE fixtures", () => {
   it.each(["review", "disabled", "cancel"])("finishes a native edit and persists safely on %s", async (mode) => {
     vi.stubGlobal("isTauri", true);
     const invoke = vi.fn(async (cmd: string, payload: { action: { kind: string } }) => {
-      if (cmd === "project_index") return { hits: [{ path: "src/widget.ts", symbols: [{ name: "Widget", line: 1 }] }] };
+      if (cmd === "project_index") return { environment: ["package.json", "scripts=test"], hits: [{ path: "src/widget.ts", symbols: [{ name: "Widget", line: 1 }] }] };
       switch (payload.action.kind) {
         case "create": return { id: "edit" };
         case "fileStats": return { added: 1, removed: 0, partial: false };
@@ -243,7 +243,9 @@ describe("chat lifecycle with offline SSE fixtures", () => {
         });
       await get().sendMessage("fix Widget");
       const requests = vi.mocked(bridge.fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
-      expect(requests[0].messages[0].content).toContain("src/widget.ts");
+      expect(requests[0].messages[0].content).toContain("scripts=test");
+      expect(requests[0].messages[0].content).not.toContain("src/widget.ts");
+      expect(requests[0].messages[1].content).toContain("src/widget.ts");
       expect(requests[0].tools.some((t: { function: {name: string} }) => t.function.name === "project_search")).toBe(true);
       expect(requests).toHaveLength(mode === "disabled" ? 2 : 3);
       if (mode !== "disabled") {

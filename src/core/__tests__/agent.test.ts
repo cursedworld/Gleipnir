@@ -347,8 +347,9 @@ describe("smart context", () => {
     const projected = selectContext(history, 32768, 500, 512, "ui.ts — Renderer:12");
     expect(projected.saved).toBeGreaterThan(4000);
     expect(projected.files).toBe(1);
-    expect(projected.messages[0].content).toContain("Renderer:12");
-    expect(projected.messages[1]).toEqual(history[1]);
+    expect(projected.messages[0]).toEqual(history[0]);
+    expect(projected.messages[1].content).toContain("fix renderer");
+    expect(projected.messages[1].content).toContain("Renderer:12");
     expect(projected.messages[3].content).toContain("Identical");
     expect(projected.messages[5].content).toContain("shortened");
     expect(projected.messages.slice(-4)).toEqual(history.slice(-4));
@@ -365,10 +366,24 @@ describe("smart context", () => {
       artifactsDir: "C:/mock", conversationId: "test", mode: "auto", messages: history,
       smartContext, projectContext: "src/Renderer.ts",
     });
-    expect(String(seenCalls[0].messages[0].content).includes("src/Renderer.ts")).toBe(smartContext);
+    expect(String(seenCalls[0].messages[1].content).includes("src/Renderer.ts")).toBe(smartContext);
+    expect(result.messages[1]).toEqual(history[1]);
     expect(seenCalls[0].messages[3].content === long).toBe(!smartContext);
     expect(result.messages[0].content).not.toContain("src/Renderer.ts");
     expect(result.messages[3].content).toBe(long);
+  });
+
+  it("keeps history and the system prefix stable for different follow-up queries, including images", () => {
+    const messages: ChatMessage[] = [...history, { role: "user", content: [
+      { type: "text", text: "fix the screenshot" }, { type: "image_url", image_url: { url: "img" } },
+    ] }];
+    const a = selectContext(messages, 32768, 500, 512, "old.ts");
+    const b = selectContext(messages, 32768, 500, 512, "new.ts");
+    expect(a.messages.slice(0, -1)).toEqual(b.messages.slice(0, -1));
+    expect(b.messages[b.messages.length - 1].content).toMatchObject([
+      { text: "fix the screenshot" }, { image_url: { url: "img" } }, { text: expect.stringContaining("new.ts") },
+    ]);
+    expect(messages[messages.length - 1].content).toHaveLength(2);
   });
 
   it("preserves the original task over a long tool tail and rejects empty summaries", async () => {

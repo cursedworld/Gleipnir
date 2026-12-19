@@ -1,17 +1,11 @@
+import { createCallMcpTool, createMcpDirectTools, planMcp, type McpEntry } from "./mcp";
 import { estimateMessageTokens } from "./context";
 import { estimateTokens, type ChatMessage } from "./llm";
-import { createSkillSearchTool, formatSkillsForPrompt, type SkillEntry } from "./skills";
+import { createSkillSearchTool, formatSkillsForPrompt, skillBudget, type SkillEntry } from "./skills";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { buildToolList } from "./tools/registry";
 import { toToolDefinition, type AgentTool } from "./tools/types";
 import { createWebTools } from "./tools/webTools";
-
-export interface McpToolSummary {
-  server: string;
-  name: string;
-  description: string;
-  inputSchema?: Record<string, unknown>;
-}
 
 export interface MemoryFileSummary {
   id: string;
@@ -26,14 +20,15 @@ export interface ContextBreakdownInput {
   artifactsDir?: string;
   mode: AgentMode;
   skills: SkillEntry[];
+  smartContext?: boolean;
+  task?: string;
   mcpSection: string;
-  mcpTools: McpToolSummary[];
+  mcpTools: McpEntry[];
   webSearchEnabled: boolean;
   maxContext: number;
   autoCompactEnabled: boolean;
   autoCompactPercent: number;
   liveGeneratedTokens?: number;
-  liveTotalContextTokens?: number;
   memoryTokens?: number;
   memoryFiles?: MemoryFileSummary[];
 }
@@ -60,28 +55,14 @@ export interface ContextBreakdown {
   memoryFiles: MemoryFileSummary[];
 }
 
-const CALL_MCP_TOOL_STUB: AgentTool = {
-  name: "call_mcp_tool",
-  description: "Call a tool exposed by a connected MCP server.",
-  readOnly: false,
-  planAllowed: true,
-  parameters: {
-    type: "object",
-    properties: {
-      ServerName: { type: "string", description: "MCP server name" },
-      ToolName: { type: "string", description: "Tool name exposed by the MCP server" },
-      Arguments: { type: "object", description: "JSON arguments for the tool" },
-    },
-    required: ["ServerName", "ToolName", "Arguments"],
-  },
-  execute: async () => "",
-};
+// Metering builds definitions only and cannot send requests.
+const offlineHub = { callToolRich: async () => { throw new Error("Display only"); } };
 
 const SKILLS_HEADER =
   "## Available Skills\nIf a skill below matches the user's task, call `read_file` on its `SKILL.md` path first and follow its instructions.\n";
 
 const MCP_HEADER =
-  "## Connected MCP Servers\nCall MCP tools via `call_mcp_tool` with `ServerName`, `ToolName`, and `Arguments`.\n";
+  "## Connected MCP Servers\nPrefer direct MCP functions. For other tools use `call_mcp_tool` with `ServerName`, `ToolName`, and `Arguments`.\n";
 
 export function computeContextBreakdown(input: ContextBreakdownInput): ContextBreakdown {
   const maxContext = Math.max(1024, input.maxContext);
@@ -100,13 +81,17 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   });
   const systemPromptTokens = estimateTokens(basePrompt);
 
-  const formattedSkills = formatSkillsForPrompt(input.skills, 6000);
+  const smart = input.smartContext !== false;
+  const formattedSkills = formatSkillsForPrompt(input.skills, skillBudget(maxContext, smart), input.task);
   const skillsTokens = formattedSkills.text
     ? estimateTokens(`${SKILLS_HEADER}${formattedSkills.text}`)
     : 0;
 
-  const mcpInstructionsTokens = input.mcpSection.trim()
-    ? estimateTokens(`${MCP_HEADER}${input.mcpSection.trim()}`)
+  const entries = input.mode === "plan" ? [] : input.mcpTools;
+  const catalog = smart && entries.length ? planMcp(entries, input.task ?? "", maxContext, offlineHub) : undefined;
+  const section = entries.length ? catalog?.section ?? input.mcpSection : "";
+  const mcpInstructionsTokens = section.trim()
+    ? estimateTokens(`${MCP_HEADER}${section.trim()}`)
     : 0;
 
   const extraSystemTools: AgentTool[] = [createSkillSearchTool(() => input.skills)];
@@ -120,29 +105,15 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const systemToolsTokens =
     systemToolDefs.length > 0 ? estimateTokens(JSON.stringify(systemToolDefs)) : 0;
 
-  const mcpToolItems = input.mcpTools.map((t) => ({
-    server: t.server,
-    name: t.name,
-    tokens: estimateTokens(
-      JSON.stringify({
-        name: `mcp__${t.server}__${t.name}`,
-        description: t.description,
-        parameters: t.inputSchema ?? { type: "object", properties: {} },
-      }),
-    ),
+  const mcpDefs = catalog?.tools ?? (entries.length ? [
+    ...createMcpDirectTools({ ...offlineHub, listAllTools: () => entries }), createCallMcpTool(offlineHub),
+  ] : []);
+  const mcpToolItems = catalog?.direct ?? entries.slice(0, 40).map(({ name, server }, index) => ({
+    server, name, tokens: estimateTokens(JSON.stringify(toToolDefinition(mcpDefs[index]))),
   }));
-  const directMcpTokens = mcpToolItems.slice(0, 40).reduce((sum, it) => sum + it.tokens, 0);
-  const mcpToolsTokens =
-    input.mcpTools.length > 0
-      ? estimateTokens(JSON.stringify([toToolDefinition(CALL_MCP_TOOL_STUB)])) + directMcpTokens
-      : 0;
+  const mcpToolsTokens = mcpDefs.length ? estimateTokens(JSON.stringify(mcpDefs.map(toToolDefinition))) : 0;
 
-  const enabledSkills = input.skills
-    .filter((s) => s.enabled)
-    .map((s) => ({
-      name: s.name,
-      tokens: estimateTokens(`- ${s.name} (${s.path}): ${s.description}`),
-    }));
+  const enabledSkills = formattedSkills.included;
 
   const memoryTokens = Math.max(0, input.memoryTokens ?? 0);
   const memoryFiles = input.memoryFiles ?? [];
@@ -154,16 +125,8 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     memoryTokens +
     mcpInstructionsTokens;
 
-  let usedTokens: number;
-  let messagesTokens: number;
-  if (typeof input.liveTotalContextTokens === "number" && input.liveTotalContextTokens > 0) {
-    usedTokens = Math.max(staticOverheadTokens, input.liveTotalContextTokens);
-    messagesTokens = Math.max(0, usedTokens - staticOverheadTokens);
-  } else {
-    messagesTokens = estimatedMessagesTokens;
-    usedTokens = messagesTokens + staticOverheadTokens;
-  }
-
+  const messagesTokens = estimatedMessagesTokens;
+  const usedTokens = messagesTokens + staticOverheadTokens;
   const pct = Math.max(40, Math.min(95, input.autoCompactPercent));
   const autoCompactThreshold = input.autoCompactEnabled
     ? Math.floor(maxContext * (pct / 100))
@@ -171,10 +134,6 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const autoCompactBufferTokens = input.autoCompactEnabled
     ? Math.max(0, maxContext - autoCompactThreshold)
     : 0;
-  const freeSpaceTokens = Math.max(0, maxContext - usedTokens - autoCompactBufferTokens);
-  const untilAutoCompactTokens = Math.max(0, autoCompactThreshold - usedTokens);
-  const usedPct = Math.min(100, (usedTokens / maxContext) * 100);
-
   return {
     maxContext,
     messagesTokens,
@@ -185,15 +144,33 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     memoryTokens,
     mcpInstructionsTokens,
     usedTokens,
-    usedPct,
+    ...usageFields(usedTokens, maxContext, autoCompactThreshold),
     autoCompactEnabled: input.autoCompactEnabled,
     autoCompactPercent: pct,
     autoCompactThreshold,
     autoCompactBufferTokens,
-    freeSpaceTokens,
-    untilAutoCompactTokens,
     enabledSkills,
     mcpToolItems,
     memoryFiles,
+  };
+}
+
+// Streaming updates change only the counters. Reusing the breakdown avoids
+// serializing tool schemas and scanning the entire chat on every stats frame.
+function usageFields(used: number, max: number, threshold: number) {
+  return {
+    usedPct: Math.min(100, used * 100 / max),
+    freeSpaceTokens: Math.max(0, threshold - used),
+    untilAutoCompactTokens: Math.max(0, threshold - used),
+  };
+}
+
+export function liveBreakdown(base: ContextBreakdown, tokens: number): ContextBreakdown {
+  if (tokens <= 0) return base;
+  const overhead = base.usedTokens - base.messagesTokens;
+  const usedTokens = Math.max(overhead, tokens);
+  return {
+    ...base, usedTokens, messagesTokens: usedTokens - overhead,
+    ...usageFields(usedTokens, base.maxContext, base.autoCompactThreshold),
   };
 }
