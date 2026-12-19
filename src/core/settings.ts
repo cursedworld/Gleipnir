@@ -10,7 +10,7 @@ export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "basalt" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
 
-export const CURRENT_SETTINGS_VERSION = 4;
+export const CURRENT_SETTINGS_VERSION = 5;
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
@@ -529,6 +529,58 @@ function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): Thinki
   return fallback;
 }
 
+export const BASALT_ROOT = "D:\\test-models\\Basalt-Ada";
+export const BASALT_RELEASE = "basalt-v0.9.0-ada.1-windows-x64";
+export const BASALT_PACK = "Qwen4-35B-A3B-UD-Q5_K_XL.basalt";
+
+export function basaltProfile(exe: string, pack: string, current: AppSettings["model"]) {
+  const template = MODEL_TEMPLATES.find(t => t.id === "basalt")!.defaults;
+  return {
+    ...template,
+    name: `${basenameOfPath(pack).replace(/\.basalt$/i, "")} · Basalt-Ada`,
+    scriptPath: exe,
+    basaltModelPath: pack,
+    maxContext: current.maxContext,
+    customVramReserveMib: current.customVramReserveMib,
+    thinkingEffort: current.thinkingEffort,
+    reasoningBudgetTokens: current.reasoningBudgetTokens,
+    temperature: current.temperature,
+    topP: current.topP,
+    topK: current.topK,
+    minP: current.minP,
+    visionEnabled: current.visionEnabled,
+    visionDevice: "gpu" as const,
+  };
+}
+
+// Discover this PC's prepared pack once. Never start a newly discovered model
+// automatically or keep re-adding a profile after the user deletes it.
+async function discoverBasalt(bridge: HostBridge, settings: AppSettings): Promise<AppSettings> {
+  const dir = joinPath(BASALT_ROOT, BASALT_RELEASE);
+  const exe = joinPath(dir, "bin", "basalt.exe");
+  const pack = joinPath(BASALT_ROOT, "models", BASALT_PACK);
+  const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
+  if (settings.models.some(m => m.provider === "basalt") ||
+      !await exists(joinPath(dir, ".gleipnir-installed")) || !await exists(exe) ||
+      !await exists(joinPath(dir, ".venv", "Scripts", "python.exe")) ||
+      (await bridge.fsStat(pack).catch(() => null))?.size !== 45166188244) return settings;
+
+  const model = { ...basaltProfile(exe, pack, settings.model), id: "basalt_qwen4_q5" };
+  const models = settings.models.slice();
+  const old = models.find(m => m.id === "model_default" && m.provider === "strata" &&
+    /\\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS\\Start Qwen4\.cmd$/i.test(m.scriptPath));
+  if (old && !await exists(old.scriptPath.replace(/Start Qwen4\.cmd$/i, "prepared\\qwen4-trunk40.gguf"))) {
+    models.splice(models.indexOf(old), 1);
+  }
+  const select = settings.model.provider === "strata" && !settings.model.autoStart &&
+    /\\Qwen4-35B-A3B-(UD-Q5_K_XL|GSQ-RCO-IQ3_XXS)\\/i.test(settings.model.scriptPath);
+  return syncActiveModelSettings({
+    ...settings, models: [...models, model],
+    activeModelId: select ? model.id : settings.activeModelId,
+    model: settings.activeModelId === old?.id ? { ...settings.model, autoStart: false } : settings.model,
+  });
+}
+
 export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   const appDataDir = await bridge.getAppDataDir();
   const userHome = (await bridge.getHomeDir?.().catch(() => undefined)) || homeFromAppData(appDataDir);
@@ -536,7 +588,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   const filePath = joinPath(appDataDir, "settings.json");
   try {
     const stat = await bridge.fsStat(filePath);
-    if (!stat.exists) return defaults;
+    if (!stat.exists) return await discoverBasalt(bridge, defaults);
     const { content } = await bridge.fsReadText(filePath);
     const parsed = JSON.parse(content) as Partial<AppSettings>;
     const lastWs = parsed.lastWorkspace || defaults.lastWorkspace;
@@ -642,7 +694,9 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
     });
 
     if (prevVersion < CURRENT_SETTINGS_VERSION) {
-      await saveSettings(bridge, migrated).catch(() => {});
+      const upgraded = await discoverBasalt(bridge, migrated);
+      await saveSettings(bridge, upgraded).catch(() => {});
+      return upgraded;
     }
 
     return migrated;

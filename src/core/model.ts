@@ -73,7 +73,7 @@ export interface VramBudgetPlan {
 
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   baseUrl: "http://127.0.0.1:8088/v1",
-  scriptPath: "D:\\test-models\\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS\\Start Qwen4.cmd",
+  scriptPath: "D:\\test-models\\Qwen4-35B-A3B-UD-Q5_K_XL\\Start Qwen4.cmd",
   scriptArgs: ["--server-only"],
   ecoMode: true,
   maxContext: 65536,
