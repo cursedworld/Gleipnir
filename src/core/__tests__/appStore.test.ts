@@ -209,6 +209,23 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     }
   });
 
+  it("ranks files against the original task after recovery", async () => {
+    vi.stubGlobal("isTauri", true);
+    const invoke = vi.fn(async () => ({ hits: [] }));
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    try {
+      vi.mocked(bridge.fetch).mockRejectedValueOnce(new Error("offline"));
+      await get().sendMessage("fix Renderer");
+      await get().selectChat(get().activeConversation.id);
+      await get().sendMessage("resume", [], { resume: true });
+      await get().sendMessage("continue", [], { continuation: true });
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(invoke).toHaveBeenLastCalledWith("project_index", expect.objectContaining({ query: "fix Renderer" }), undefined);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("persists completed actions after a later connection failure", async () => {
     vi.mocked(bridge.fetch)
       .mockResolvedValueOnce(sse(call("write_file", { Path: "out", Content: "ok" })))

@@ -886,7 +886,7 @@ export const ChatPanel: React.FC = () => {
     if (isRunning) return;
     isPinnedRef.current = true;
     setShowScrollBottom(false);
-    void sendMessage(t("chat.continuePrompt"));
+    void sendMessage(t("chat.continuePrompt"), [], { continuation: true });
     requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;

@@ -20,6 +20,7 @@ export type UiTimelineItem =
   | {
       id: string;
       kind: "user";
+      continuation?: boolean;
       content: string;
       attachments?: ChatAttachment[];
       createdAt: number;

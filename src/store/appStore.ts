@@ -175,6 +175,7 @@ function dataUrlToBase64(dataUrl: string): string {
 interface SendOptions {
   planItemId?: string;
   resume?: boolean;
+  continuation?: boolean;
   onAccepted?: () => void;
 }
 
@@ -792,9 +793,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const titleSeed = text || savedAttachments[0]?.name || "Новый диалог";
     const nextTitle = isFirstUserMsg ? titleSeed.slice(0, 52) : conv0.title;
 
+    // Continuation buttons submit generic instructions. Rank files and review
+    // against the actual task or approved plan, including after a restart.
+    const continuation = !!(options.continuation || resume);
+    const source = planItemId
+      ? conv0.uiItems.find((i) => i.id === planItemId && i.kind === "plan")
+      : continuation
+        ? [...conv0.uiItems].reverse().find((i) =>
+            (i.kind === "user" && !i.continuation) || (i.kind === "plan" && i.approved))
+        : undefined;
+    const task = source?.kind === "plan" ? source.plan
+      : source?.kind === "user" ? source.content : text || savedAttachments.map((a) => a.name).join(" ");
     const userItem: UiTimelineItem = {
       id: makeId("user"),
       kind: "user",
+      continuation: continuation || !!planItemId,
       content: text,
       attachments: savedAttachments.length > 0 ? savedAttachments : undefined,
       createdAt: Date.now(),
@@ -834,7 +847,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     options.onAccepted?.();
     const settings = get().settings;
     const skills = get().skills;
-    const skillsPrompt = formatSkillsForPrompt(skills, 6000, text);
+    const skillsPrompt = formatSkillsForPrompt(skills, 6000, task);
     const initialMemory = await loadMemoryBundle(
       bridge,
       convUpdated.workspacePath,
@@ -860,9 +873,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let projectContext = "";
     if (history) {
       extraTools.push(createIndexTool());
-      if (settings.smartContext && text) {
+      if (settings.smartContext && task) {
         try {
-          const report = await projectIndex(convUpdated.workspacePath, text);
+          const report = await projectIndex(convUpdated.workspacePath, task.slice(0, 4096));
           projectContext = formatIndex({ ...report, hits: report.hits.slice(0, 8) },
             Math.min(3800, Math.floor(settings.model.maxContext * 0.12)));
         } catch {
@@ -1305,11 +1318,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (history && reviewId && !controller.signal.aborted) {
       set({ reviewing: true, streamingText: "", liveTps: 0 });
       try {
-        const task = planItemId
-          ? previousItems.find((item) => item.id === planItemId && item.kind === "plan")
-          : undefined;
         const report = await selfReview({
-          history, id: reviewId, task: task?.kind === "plan" ? task.plan : text,
+          history, id: reviewId, task,
           llm, model: status.modelId, baseUrl: settings.model.baseUrl,
           language: settings.language, signal: controller.signal,
         });

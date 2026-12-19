@@ -435,8 +435,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     let anchoredHeuristicAtPrompt = 0;
     let monotonicFloorTokens = 0;
 
-    const getCalibratedContextTokens = (msgs: ChatMessage[]): number => {
-      const heur = select(msgs).used;
+    const getCalibratedContextTokens = (msgs: ChatMessage[], heur = select(msgs).used): number => {
       const raw =
         anchoredServerPromptTokens !== null
           ? anchoredServerPromptTokens + heur - anchoredHeuristicAtPrompt
@@ -456,7 +455,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       if (projected.saved > 0 && projected.used < monotonicFloorTokens) {
         monotonicFloorTokens = 0;
       }
-      const preStepTokens = getCalibratedContextTokens(messages);
+      const preStepTokens = getCalibratedContextTokens(messages, projected.used);
       emit({
         type: "context-update",
         estimatedContextTokens: preStepTokens,
@@ -500,7 +499,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const request = compacted.compacted ? select(messages) : projected;
       const heuristicBeforeCall = request.used;
       emit({ type: "context-selection", saved: request.saved, files: request.files });
-      const baseContextTokens = getCalibratedContextTokens(messages);
+      const baseContextTokens = getCalibratedContextTokens(messages, request.used);
       if (maxContext >= 8192 && baseContextTokens >= maxContext - 512) {
         throw new Error("Context is full. Compact the conversation or start a new chat.");
       }
