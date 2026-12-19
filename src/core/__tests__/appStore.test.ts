@@ -88,9 +88,30 @@ describe("Basalt setup and switching", () => {
 
   it("never launches another server beside an unmanaged process", async () => {
     const change = vi.fn();
-    useAppStore.setState({ switchActiveModel: change });
+    const current = get().settings;
+    const other = { ...current.models[0], id: "other" };
+    useAppStore.setState({ switchActiveModel: change, settings: { ...current, models: [...current.models, other] } });
     await get().switchEngine("other");
     expect(change).not.toHaveBeenCalled();
+  });
+
+  it("only restarts a managed model after the old endpoint is down", async () => {
+    const current = get().settings;
+    const other = { ...current.models[0], id: "other" };
+    const start = vi.fn(async () => {});
+    const change = vi.fn(async () => {
+      useAppStore.setState({
+        settings: { ...current, activeModelId: "other" },
+        modelStatus: { ...ready, state: "stopped", modelId: null },
+      });
+    });
+    useAppStore.setState({
+      switchActiveModel: change, startModel: start, modelStatus: { ...ready, launchedMaxContext: 65536 },
+      settings: { ...current, models: [...current.models, other] },
+    });
+    await get().switchEngine("other");
+    expect(change).toHaveBeenCalledWith("other");
+    expect(start).toHaveBeenCalledOnce();
   });
 });
 

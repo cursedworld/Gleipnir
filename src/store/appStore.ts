@@ -1541,7 +1541,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   switchEngine: async (id) => {
-    if (get().isRunning || get().setup.running || get().settings.activeModelId === id) return;
+    if (get().isRunning || get().setup.running || get().settings.activeModelId === id ||
+        !get().settings.models.some(m => m.id === id && m.provider !== "openai-compatible")) return;
     const { state, launchedMaxContext } = get().modelStatus;
     if (state === "starting" || (state === "ready" && launchedMaxContext === null)) return;
     await get().switchActiveModel(id);
@@ -1558,6 +1559,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const st = get().modelStatus.state;
     if (st === "ready" || st === "starting") {
       await modelManager.stop();
+      if (get().modelStatus.state === "error") return;
     }
 
     const next: AppSettings = syncActiveModelSettings({

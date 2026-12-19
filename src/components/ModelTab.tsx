@@ -207,7 +207,7 @@ export const ModelTab: React.FC = () => {
             type="button"
             className="btn btn-secondary btn-xs"
             title={t("models.add")}
-            disabled={setup.running || busyAction !== null}
+            disabled={isRunning || setup.running || busyAction !== null}
             onClick={openAddForm}
           >
             +
@@ -216,7 +216,7 @@ export const ModelTab: React.FC = () => {
             type="button"
             className="btn btn-secondary btn-xs"
             title={t("models.edit")}
-            disabled={setup.running || busyAction !== null}
+            disabled={isRunning || setup.running || busyAction !== null}
             onClick={openEditForm}
           >
             ✎
@@ -374,7 +374,7 @@ export const ModelTab: React.FC = () => {
             </label>
 
             <div className="btn-row">
-              <button type="submit" className="btn btn-primary btn-xs">
+              <button type="submit" disabled={isRunning || setup.running} className="btn btn-primary btn-xs">
                 {t("app.save")}
               </button>
               <button

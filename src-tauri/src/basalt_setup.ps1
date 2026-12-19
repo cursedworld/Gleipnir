@@ -1,4 +1,4 @@
-# Embedded in Gleipnir. No model executable is invoked by setup.
+# Embedded in Gleipnir. Setup never starts inference.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -48,11 +48,11 @@ function Get-VerifiedFile($Url, $Path, $Hash, [long]$Size = 0) {
 
 function Install-Tree($Archive, $Folder) {
     if ([IO.File]::Exists((Join-Path $Folder '.gleipnir-installed'))) { return }
+    if ([IO.Directory]::Exists($Folder)) { throw "Folder already exists: $Folder" }
     Write-Output "ZIP $([IO.Path]::GetFileName($Archive))"
     $stage = Join-Path $root "unpack-$([guid]::NewGuid())"
     Expand-Archive -LiteralPath $Archive -DestinationPath $stage
     $tree = Join-Path $stage ([IO.Path]::GetFileName($Folder))
-    if ([IO.Directory]::Exists($Folder)) { throw "Folder already exists: $Folder" }
     [IO.File]::WriteAllText((Join-Path $tree '.gleipnir-installed'), '1')
     [IO.Directory]::Move($tree, $Folder)
     [IO.Directory]::Delete($stage)
@@ -78,6 +78,9 @@ try {
         Write-Output 'Python / uv sync'
         & $uv sync --directory $engine --frozen --no-build --quiet
         if ($LASTEXITCODE) { throw 'uv sync failed' }
+    }
+    if (![IO.File]::Exists("$engine\.venv\Scripts\python.exe") -or ![IO.File]::Exists("$engine\bin\basalt.exe")) {
+        throw "Incomplete installation: $engine"
     }
     if ($action -eq 'pack') {
         Get-VerifiedFile 'https://huggingface.co/D1MOOON/Qwen4-35B-A3B-UD-Q5_K_XL-Basalt-Ada/resolve/3688c99cf27667d79d52110a5a22b6fac3cf34de/Qwen4-35B-A3B-UD-Q5_K_XL.basalt' $pack '315083f975957af830f0becf9472ccef42d29a8c20c5e88c1ea9a1d9aaafed77' 45166188244
@@ -105,11 +108,20 @@ try {
         $archive = Join-Path $root 'converter-d3fd97d.zip'
         Get-VerifiedFile "https://codeload.github.com/KurrynDev13/Basalt-Ada/zip/$revision" $archive 'ccd634468ea16df7982a47b66db835a059a2892cb3e599ee76843b17a28463e4' 18121096
         Install-Tree $archive $tools
-        $tmp = Join-Path $packs "$stem-$([guid]::NewGuid()).partial.basalt"
+        $tmp = Join-Path $packs "$stem-local.partial.basalt"
+        if ([IO.File]::Exists($tmp)) { throw "Check previous incomplete conversion: $tmp" }
         Write-Output "GGUF -> $target"
         $env:OMP_NUM_THREADS = '2'
         & "$engine\.venv\Scripts\python.exe" -u "$tools\tools\convert\convert.py" --gguf $inputFile.FullName --compat-bf16 --sections-from $donor.FullName --out $tmp
         if ($LASTEXITCODE) { throw "Conversion failed: $tmp" }
+        $reader = [IO.File]::OpenRead($tmp)
+        try {
+            $header = [byte[]]::new(65536)
+            if ($reader.Read($header, 0, 65536) -ne 65536 -or [Text.Encoding]::ASCII.GetString($header,0,8) -ne 'BASALTMF' -or
+                [Text.Encoding]::ASCII.GetString($header) -notmatch 'dflash2') {
+                throw "Missing DFlash2 or invalid Basalt pack: $tmp"
+            }
+        } finally { $reader.Dispose() }
         [IO.File]::Move($tmp, $target)
         Write-Output "PACK=$target"
     }
