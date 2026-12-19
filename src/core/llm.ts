@@ -45,6 +45,9 @@ export interface LlmMetrics {
   ttftMs: number | null;
   totalMs: number;
   decodeTps: number;
+  engineSpeed?: boolean;
+  cachedTokens?: number;
+  draftAcceptedPercent?: number;
   toolCallSource: "none" | "structured" | "fallback";
   visionFallback?: boolean;
 }
@@ -147,7 +150,15 @@ export class AsyncMutex {
   }
 }
 
+interface EngineTimings {
+  predicted_per_second?: number;
+  cache_n?: number;
+  draft_n?: number;
+  draft_n_accepted?: number;
+}
+
 export interface SseAccumulator {
+  timings?: EngineTimings;
   content: string;
   reasoningContent: string;
   toolCallsByIndex: Map<number, { id: string; name: string; argumentsRaw: string }>;
@@ -210,6 +221,7 @@ export function processSseDataLine(
       };
       finish_reason?: string | null;
     }>;
+    timings?: EngineTimings;
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
   };
 
@@ -219,6 +231,7 @@ export function processSseDataLine(
     return;
   }
 
+  if (parsed.timings) acc.timings = parsed.timings;
   if (parsed.usage) {
     acc.usage = parsed.usage;
   }
@@ -341,6 +354,33 @@ export class LlmClient {
       throw new Error(`LLM HTTP ${res.status}: ${errText.slice(0, 500)}`);
     }
 
+    // Deliver the first token immediately. Combine bursts from a speculative
+    // window before asking React to render the entire growing Markdown again.
+    let pending = "";
+    let lastFlush = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (!pending) return;
+      const chunk = pending;
+      pending = "";
+      lastFlush = Date.now();
+      opts.onTextDelta?.(chunk);
+    };
+    const deltas = {
+      onTextDelta: (delta: string) => {
+        pending += delta;
+        const wait = 32 - (Date.now() - lastFlush);
+        if (lastFlush === 0 || wait <= 0) flush();
+        else timer ??= setTimeout(flush, wait);
+      },
+      onReasoningDelta: (delta: string) => {
+        flush();
+        opts.onReasoningDelta?.(delta);
+      },
+    };
+
     const acc = createSseAccumulator();
     const reader = res.body?.getReader();
     let lastStatsEmitMs = 0;
@@ -353,7 +393,7 @@ export class LlmClient {
       const retainedTokens =
         acc.streamedRetainedChars > 0 ? Math.ceil(acc.streamedRetainedChars / 3.5) : 0;
       const elapsedMs = Math.max(1, nowMs - acc.firstTokenAtMs);
-      const liveTps = Number(((generatedTokens * 1000) / elapsedMs).toFixed(1));
+      const liveTps = elapsedMs < 150 ? 0 : Number(((generatedTokens * 1000) / elapsedMs).toFixed(1));
       opts.onStreamStats({
         liveTps,
         generatedTokens,
@@ -374,10 +414,7 @@ export class LlmClient {
           buffer = lines.pop() ?? "";
           for (const line of lines) {
             const now = Date.now();
-            processSseDataLine(acc, line, now, {
-              onTextDelta: opts.onTextDelta,
-              onReasoningDelta: opts.onReasoningDelta,
-            });
+            processSseDataLine(acc, line, now, deltas);
             maybeEmitStats(now);
             if (acc.done) break;
           }
@@ -385,23 +422,21 @@ export class LlmClient {
         }
         if (buffer.trim() && !acc.done) {
           const now = Date.now();
-          processSseDataLine(acc, buffer, now, {
-            onTextDelta: opts.onTextDelta,
-            onReasoningDelta: opts.onReasoningDelta,
-          });
+          processSseDataLine(acc, buffer, now, deltas);
           maybeEmitStats(now, true);
         }
       } finally {
         reader.releaseLock();
+        flush();
       }
     } else {
       const text = await res.text();
-      for (const line of text.split(/\r?\n/)) {
-        const now = Date.now();
-        processSseDataLine(acc, line, now, {
-          onTextDelta: opts.onTextDelta,
-          onReasoningDelta: opts.onReasoningDelta,
-        });
+      try {
+        for (const line of text.split(/\r?\n/)) {
+          processSseDataLine(acc, line, Date.now(), deltas);
+        }
+      } finally {
+        flush();
       }
       maybeEmitStats(Date.now(), true);
     }
@@ -467,8 +502,11 @@ export class LlmClient {
 
     const decodeMs =
       acc.firstTokenAtMs !== null ? Math.max(1, endedAt - acc.firstTokenAtMs) : totalMs;
-    const decodeTps =
-      completionTokens > 0 ? Number(((completionTokens * 1000) / decodeMs).toFixed(1)) : 0;
+    const { predicted_per_second: speed, cache_n: cached, draft_n: offered, draft_n_accepted: accepted } =
+      acc.timings ?? {};
+    const engineSpeed = typeof speed === "number" && Number.isFinite(speed) && speed > 0;
+    const decodeTps = engineSpeed ? Number(speed.toFixed(1))
+      : completionTokens > 0 && decodeMs >= 10 ? Number(((completionTokens * 1000) / decodeMs).toFixed(1)) : 0;
 
     return {
       content: finalContent,
@@ -484,6 +522,10 @@ export class LlmClient {
         ttftMs,
         totalMs,
         decodeTps,
+        engineSpeed,
+        ...(typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && { cachedTokens: cached }),
+        ...(typeof offered === "number" && offered > 0 && typeof accepted === "number" &&
+          accepted >= 0 && accepted <= offered && { draftAcceptedPercent: Math.round(100 * accepted / offered) }),
         toolCallSource,
         ...(isVisionRetry ? { visionFallback: true } : {}),
       },

@@ -157,7 +157,28 @@ describe("LlmClient SSE parsing", () => {
     expect((await client("tool_calls").chatCompletion(options)).toolCalls).toHaveLength(1);
   });
 
-  it("emits live onStreamStats with positive liveTps and generatedTokens during streaming", async () => {
+  it("reports engine decode, prompt reuse and draft acceptance separately from client time", async () => {
+    const bridge = makeFakeBridge(async () => sseResponse([
+      'data: {"choices":[{"delta":{"content":"abc"}}]}',
+      'data: {"choices":[{"delta":{"content":"def"}}]}',
+      'data: {"choices":[{"delta":{"content":"ghi"}}]}',
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"predicted_per_second":35.4,"draft_n":680,"draft_n_accepted":361,"cache_n":10566}}',
+      'data: {"choices":[],"usage":{"prompt_tokens":124201,"completion_tokens":633}}',
+      'data: [DONE]',
+    ]));
+    const chunks: string[] = [];
+    const res = await new LlmClient(bridge).chatCompletion({
+      baseUrl: "http://test", model: "mock", messages: [], onTextDelta: d => chunks.push(d),
+    });
+    expect(chunks.join("")).toBe("abcdefghi");
+    expect(chunks[0]).toBe("abc");
+    expect(res.metrics).toMatchObject({
+      engineSpeed: true, decodeTps: 35.4, cachedTokens: 10566, draftAcceptedPercent: 53,
+    });
+    expect(res.usage.completionTokens).toBe(633);
+  });
+
+  it("reports live token counts without a first-millisecond speed spike", async () => {
     const stats: Array<{ liveTps: number; generatedTokens: number }> = [];
     const bridge = makeFakeBridge(async () =>
       sseResponse([
@@ -176,7 +197,7 @@ describe("LlmClient SSE parsing", () => {
     });
 
     expect(stats.length).toBeGreaterThanOrEqual(1);
-    expect(stats[0].liveTps).toBeGreaterThan(0);
+    expect(stats[0].liveTps).toBe(0);
     expect(stats[0].generatedTokens).toBeGreaterThan(0);
   });
 

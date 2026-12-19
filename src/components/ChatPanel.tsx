@@ -298,8 +298,10 @@ const TimelineItemRow: React.FC<{
         <MarkdownView content={item.content} />
         {showSpeedInHeader && item.metrics && item.metrics.decodeTps > 0 && (
           <div className="msg-metrics">
-            <span>⚡ {item.metrics.decodeTps} tok/s</span>
+            <span>⚡ {item.metrics.engineSpeed ? "" : "≈"}{item.metrics.decodeTps} tok/s</span>
             <span>· {item.metrics.completionTokens} tok</span>
+            {item.metrics.cachedTokens != null && <span>· KV {item.metrics.cachedTokens.toLocaleString()} tok</span>}
+            {item.metrics.draftAcceptedPercent != null && <span>· Draft ✓ {item.metrics.draftAcceptedPercent}%</span>}
             {item.metrics.ttftMs !== null && (
               <span>· TTFT {(item.metrics.ttftMs / 1000).toFixed(2)}s</span>
             )}
@@ -394,7 +396,7 @@ const LiveSpeedBadge: React.FC = () => {
 
   return (
     <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
-      ⚡ {displayedTps} tok/s
+      ⚡ {isRunning && liveTps > 0 ? "≈" : ""}{displayedTps} tok/s
     </span>
   );
 };
@@ -417,7 +419,7 @@ const StreamingBubble: React.FC<{ onGrow: () => void }> = ({ onGrow }) => {
       <MarkdownView content={streamingText} enableMermaid={false} />
       {showSpeedInHeader && liveTps > 0 && (
         <div className="msg-metrics live">
-          <span>⚡ {liveTps} tok/s</span>
+          <span>⚡ ≈{liveTps} tok/s</span>
           <span>· {liveGeneratedTokens} tok</span>
           <span>· {t("chat.generating")}...</span>
         </div>

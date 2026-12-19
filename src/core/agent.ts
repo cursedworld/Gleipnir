@@ -582,6 +582,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           reasoning: res.reasoningContent || undefined,
           metrics: {
             decodeTps: res.metrics.decodeTps,
+            cachedTokens: res.metrics.cachedTokens,
+            draftAcceptedPercent: res.metrics.draftAcceptedPercent,
+            engineSpeed: res.metrics.engineSpeed,
             completionTokens: res.usage.completionTokens,
             ttftMs: res.metrics.ttftMs,
           },

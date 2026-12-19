@@ -1,10 +1,10 @@
 import type { LlmMetrics, LlmUsage } from "./llm";
 import type { ApprovalRequest, ArtifactInfo, QuestionItem, StepItem } from "./tools/types";
 
-export interface AssistantTurnMetrics {
-  decodeTps: number;
+export interface AssistantTurnMetrics extends Pick<LlmMetrics,
+  "decodeTps" | "ttftMs" | "engineSpeed" | "cachedTokens" | "draftAcceptedPercent"
+> {
   completionTokens: number;
-  ttftMs: number | null;
 }
 
 export type AgentEvent =

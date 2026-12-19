@@ -127,7 +127,7 @@ export const TitleBar: React.FC = () => {
             className={`speed-pill ${isRunning && liveTps > 0 ? "live" : ""}`}
             title={t("model.speed")}
           >
-            ⚡ {displayedTps} tok/s
+            ⚡ {isRunning && liveTps > 0 ? "≈" : ""}{displayedTps} tok/s
             {isRunning && liveGeneratedTokens > 0 ? ` · ${liveGeneratedTokens} tok` : ""}
           </span>
         )}
