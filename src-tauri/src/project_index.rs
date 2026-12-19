@@ -11,6 +11,7 @@ use std::{
 };
 
 const FILE_LIMIT: usize = 5000;
+const SYMBOL_LIMIT: usize = 96;
 const BYTE_LIMIT: u64 = 64 * 1024 * 1024;
 const FILE_BYTES: u64 = 192 * 1024;
 
@@ -25,6 +26,7 @@ struct Entry {
     modified: Option<SystemTime>,
     size: u64,
     symbols: Vec<Symbol>,
+    truncated: bool,
 }
 
 #[derive(Default)]
@@ -71,6 +73,15 @@ fn extract(text: &str) -> Vec<Symbol> {
         if line.len() > 2048 {
             continue;
         }
+        // Do not fill the index with local variables from long functions.
+        if line.starts_with(char::is_whitespace)
+            && ["const ", "let ", "var "]
+                .iter()
+                .any(|p| line.trim_start().starts_with(p))
+            && !line.contains("require(")
+        {
+            continue;
+        }
         let dep = IMPORT.captures(line);
         let dependency = dep.is_some();
         if let Some(m) = dep
@@ -85,7 +96,7 @@ fn extract(text: &str) -> Vec<Symbol> {
                     dependency,
                 });
             }
-            if result.len() == 48 {
+            if result.len() > SYMBOL_LIMIT {
                 break;
             }
         }
@@ -103,7 +114,7 @@ fn allowed(path: &Path) -> bool {
         || name.contains(".min.")
         || name.contains("secret")
         || name.contains("credential")
-        || name.contains("lock.json")
+        || matches!(name.as_str(), "package-lock.json" | "composer.lock.json")
         || name.contains(".env.")
     {
         return false;
@@ -268,10 +279,13 @@ impl Index {
                 continue;
             }
             scanned += 1;
-            let symbols = extract(text.trim_start_matches('\u{feff}'));
+            let mut symbols = extract(text.trim_start_matches('\u{feff}'));
+            let truncated = symbols.len() > SYMBOL_LIMIT;
+            symbols.truncate(SYMBOL_LIMIT);
             next.insert(
                 path,
                 Entry {
+                    truncated,
                     modified,
                     size,
                     symbols,
@@ -282,10 +296,23 @@ impl Index {
         let mut terms = Vec::new();
         let input = query.chars().take(4096).collect::<String>().to_lowercase();
         for term in input.split(|c: char| !c.is_alphanumeric() && c != '_') {
-            if term.chars().count() < 3
+            if term.chars().count() < 2
                 || matches!(
                     term,
-                    "and"
+                    "js" | "ts"
+                        | "py"
+                        | "cs"
+                        | "rs"
+                        | "in"
+                        | "on"
+                        | "of"
+                        | "to"
+                        | "is"
+                        | "по"
+                        | "на"
+                        | "из"
+                        | "не"
+                        | "and"
                         | "the"
                         | "for"
                         | "from"
@@ -313,6 +340,7 @@ impl Index {
         let mut ranked = Vec::new();
         let mut symbols = 0;
         for (path, file) in &self.files {
+            partial |= file.truncated;
             symbols += file.symbols.len();
             if terms.is_empty() {
                 continue;
@@ -446,6 +474,27 @@ mod tests {
         );
         fs::remove_dir_all(&root).unwrap();
     }
+    #[test]
+    fn reports_truncation_on_cached_queries_and_matches_short_names() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("clock.json"), "{}").unwrap();
+        fs::write(
+            root.join("many.ts"),
+            "class UI {}\n".repeat(SYMBOL_LIMIT + 1),
+        )
+        .unwrap();
+        let mut index = Index::default();
+        for _ in 0..2 {
+            let report = index.query(&root, "UI", false).unwrap();
+            assert!(report.partial);
+            assert_eq!(report.symbols, SYMBOL_LIMIT);
+            assert_eq!(report.files, 2);
+            assert_eq!(report.hits[0].path, "many.ts");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn common_declarations() {
         let syms = extract(
