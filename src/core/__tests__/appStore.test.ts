@@ -162,6 +162,53 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     }
   });
 
+  it.each(["review", "disabled", "cancel"])("finishes a native edit and persists safely on %s", async (mode) => {
+    vi.stubGlobal("isTauri", true);
+    const invoke = vi.fn(async (cmd: string, payload: { action: { kind: string } }) => {
+      if (cmd === "project_index") return { hits: [{ path: "src/widget.ts", symbols: [{ name: "Widget", line: 1 }] }] };
+      switch (payload.action.kind) {
+        case "create": return { id: "edit" };
+        case "finish": return { count: 1, skipped: 0 };
+        case "changes": return [{ path: "widget.ts", status: "ready", type: "modified" }];
+        case "preview": return { before: "old", after: "const widget = 1" };
+        default: throw new Error(cmd);
+      }
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    const { id } = get().activeConversation;
+    const path = `C:/mock/conversations/${id}.json`;
+    useAppStore.setState({ settings: { ...get().settings, selfReview: mode !== "disabled" } });
+    let durable = false;
+    try {
+      vi.mocked(bridge.fetch)
+        .mockResolvedValueOnce(sse(call("write_file", { Path: "widget.ts", Content: "const widget = 1" })))
+        .mockResolvedValueOnce(sse("edited"))
+        .mockImplementationOnce(async () => {
+          const saved = JSON.parse(files.get(path)!);
+          durable = !saved.recovery && saved.messages.slice(-1)[0].content === "edited" && get().reviewing;
+          if (mode === "cancel") get().stopAgent();
+          return sse("Review feedback");
+        });
+      await get().sendMessage("fix Widget");
+      const requests = vi.mocked(bridge.fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+      expect(requests[0].messages[0].content).toContain("src/widget.ts");
+      expect(requests[0].tools.some((t: { function: {name: string} }) => t.function.name === "project_search")).toBe(true);
+      expect(requests).toHaveLength(mode === "disabled" ? 2 : 3);
+      if (mode !== "disabled") {
+        expect(durable).toBe(true);
+        expect(requests[2].tools).toBeUndefined();
+        expect(requests[2].messages[1].content).toContain("const widget = 1");
+      }
+      await get().selectChat(id);
+      expect(get().activeConversation.recovery).toBeUndefined();
+      expect(get().activeConversation.uiItems.some(i => i.kind === "review" && i.report.feedback === "Review feedback"))
+        .toBe(mode === "review");
+      expect(get().reviewing).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("persists completed actions after a later connection failure", async () => {
     vi.mocked(bridge.fetch)
       .mockResolvedValueOnce(sse(call("write_file", { Path: "out", Content: "ok" })))

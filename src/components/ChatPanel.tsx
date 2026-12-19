@@ -314,6 +314,30 @@ const TimelineItemRow: React.FC<{
   if (item.kind === "subagent") {
     return <SubagentCard item={item} />;
   }
+  if (item.kind === "review") {
+    const { report } = item;
+    return (
+      <section className="interactive-card review-card">
+        <div className="plan-card-header">
+          <strong>Self-Review</strong>
+          <button className="btn btn-secondary btn-xs"
+            onClick={() => useAppStore.getState().showCheckpoint(item.checkpointId)}>
+            {t("changes.review")}
+          </button>
+        </div>
+        <div className="muted">{t("review.scope", { ...report })}</div>
+        {report.issues.length > 0 && (
+          <ul>{report.issues.map(({ path, kind }) => (
+            <li key={path + kind}><code>{path}</code> · {t(`review.${kind}`)}</li>
+          ))}</ul>
+        )}
+        {report.status === "complete"
+          ? <div className="review-text">{report.feedback}</div>
+          : <div>{t(`review.${report.status}`)}</div>}
+        {report.partial && <small className="muted">{t("review.partial")}</small>}
+      </section>
+    );
+  }
   if (item.kind === "plan") {
     return (
       <div className="interactive-card plan-card">
@@ -614,6 +638,7 @@ export const ChatPanel: React.FC = () => {
 
   const modelStatus = useAppStore((s) => s.modelStatus);
   const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
+  const reviewing = useAppStore((s) => s.reviewing);
   const isCompacting = useAppStore((s) => s.isCompacting);
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
   const thinkingEffort = useAppStore((s) => s.settings.model.thinkingEffort);
@@ -922,6 +947,11 @@ export const ChatPanel: React.FC = () => {
             />
           ))}
 
+          {reviewing && (
+            <div role="status" className="compacting-banner">
+              <span className="spin-glyph">⟳</span> {t("review.running")}
+            </div>
+          )}
           {isCompacting && (
             <div className="compacting-banner">
               <span className="spin-glyph">⟳</span>

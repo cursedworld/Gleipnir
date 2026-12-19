@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
+import { selfReview } from "../core/selfReview";
 import { checkpoints } from "../core/checkpoints";
 import { criticalMemory, vramThreshold, type Resources } from "../core/resourceGuard";
 import { create, type StoreApi } from "zustand";
@@ -205,6 +206,7 @@ interface AppStoreState {
   liveTps: number;
   liveGeneratedTokens: number;
   lastContextTokens: number;
+  reviewing: boolean;
   isCompacting: { beforeTokens: number; reason: "auto" | "manual" } | null;
   pendingRestartForContext: boolean;
 
@@ -334,7 +336,7 @@ async function withRunLock(
     abortController = null;
     set({
       isRunning: false, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
-      isCompacting: null, pendingApproval: null, pendingQuestion: null,
+      reviewing: false, isCompacting: null, pendingApproval: null, pendingQuestion: null,
     });
   }
 }
@@ -397,6 +399,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   liveGeneratedTokens: 0,
   lastContextTokens: 0,
   isCompacting: null,
+  reviewing: false,
   pendingRestartForContext: false,
 
   leftSidebarOpen: true,
@@ -1177,6 +1180,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     let interrupted = false;
+    let completed = false;
+    let reviewId: string | undefined;
     modelManager.setBusy(true);
     try {
       if (settings.model.provider === "strata" && !get().strataMetrics) {
@@ -1253,6 +1258,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }),
       });
 
+      completed = !result.hitLoop && !result.hitMaxSteps && !result.stoppedForPlan && !controller.signal.aborted;
       set((s) => ({ activeConversation: { ...s.activeConversation, messages: result.messages } }));
     } catch (error) {
       interrupted = !controller.signal.aborted;
@@ -1264,6 +1270,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       try {
         const { count, skipped } = await history.finish(checkpointId);
         if (!count) checkpointId = undefined;
+        else if (completed && settings.selfReview && effectiveMode !== "plan") reviewId = checkpointId;
         if (count || skipped) {
           set((s) => ({
             checkpointId: count ? checkpointId : s.checkpointId,
@@ -1293,6 +1300,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     await saveConversation(bridge, finalConv);
     set({ activeConversation: finalConv });
+    // Persist the completed run first. Cancelling or losing the optional review
+    // must never mark already finished work for replay.
+    if (history && reviewId && !controller.signal.aborted) {
+      set({ reviewing: true, streamingText: "", liveTps: 0 });
+      try {
+        const task = planItemId
+          ? previousItems.find((item) => item.id === planItemId && item.kind === "plan")
+          : undefined;
+        const report = await selfReview({
+          history, id: reviewId, task: task?.kind === "plan" ? task.plan : text,
+          llm, model: status.modelId, baseUrl: settings.model.baseUrl,
+          language: settings.language, signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          const chat = get().activeConversation;
+          const reviewed: ConversationData = {
+            ...chat, uiItems: [...chat.uiItems, { kind: "review", id: makeId("review"), checkpointId: reviewId, report }],
+          };
+          set({ activeConversation: reviewed });
+          await saveConversation(bridge, reviewed);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) handleEvent({ type: "error", message: i18n.t("review.error") + " " + String(error) });
+      } finally {
+        set({ reviewing: false });
+      }
+    }
     set({ conversations: await listConversations(bridge) });
   }),
 

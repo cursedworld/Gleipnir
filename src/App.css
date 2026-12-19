@@ -968,6 +968,10 @@ body,
   gap: 10px;
 }
 
+.review-card { overflow-wrap: anywhere; line-height: 1.5; }
+.review-card ul { color: var(--warn); padding-left: 20px; }
+.review-text { margin-top: 8px; white-space: pre-wrap; }
+
 .recovery-banner, .recovery-actions {
   display: flex;
   flex-wrap: wrap;

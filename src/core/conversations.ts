@@ -1,3 +1,4 @@
+import type { ReviewReport } from "./selfReview";
 import type { HostBridge } from "./bridge";
 import { pruneOldImagesInMessages } from "./context";
 import type { AssistantTurnMetrics } from "./events";
@@ -55,6 +56,7 @@ export type UiTimelineItem =
       done: boolean;
       nestedTools: Array<{ name: string; argumentsRaw: string; output?: string; isError?: boolean }>;
     }
+  | { id: string; kind: "review"; report: ReviewReport; checkpointId: string }
   | { id: string; kind: "notice"; text: string; isError?: boolean; action?: "continue"; checkpointId?: string };
 
 export interface ConversationData {

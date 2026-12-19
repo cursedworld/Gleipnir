@@ -120,6 +120,20 @@
     "max": "Max",
     "maxDesc": "Maximum reasoning depth for hard tasks."
   },
+  "review": {
+    "setting": "Self-Review after edits · file checks and one request to the local model",
+    "running": "Self-Review · checking changes…",
+    "scope": "Files checked {{checked}} · skipped {{skipped}} · model excerpts {{excerpts}}",
+    "partial": "Long edits were partially shown to the model.",
+    "error": "Self-Review could not finish.",
+    "remote": "Local checks only. No excerpts were sent to an external server.",
+    "failed": "Model response missing or incomplete. Only local checks are shown.",
+    "local": "No eligible excerpts for the model.",
+    "conflict": "New merge conflict markers",
+    "secret": "Possible exposed key or password",
+    "empty": "File is now empty",
+    "json": "Invalid JSON"
+  },
   "guard": {
     "title": "Memory guard",
     "free": "free",

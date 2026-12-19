@@ -268,6 +268,7 @@ export interface AppSettings {
   language: UiLanguage;
   webSearchEnabled: boolean;
   smartContext: boolean;
+  selfReview: boolean;
   lastWorkspace: string;
   settingsVersion?: number;
 }
@@ -473,6 +474,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     language: "ru",
     webSearchEnabled: true,
     smartContext: true,
+    selfReview: true,
     lastWorkspace: "D:\\sample-project",
     settingsVersion: CURRENT_SETTINGS_VERSION,
   };
