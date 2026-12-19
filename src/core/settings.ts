@@ -49,6 +49,7 @@ export interface LocalModelProfile {
   reasoningBudgetTokens: number;
   draftConf: number;
   specTokens: number;
+  learnExperts?: boolean;
   idleUnloadS: number;
   lazyLoad: boolean;
   fitMaxTokens: boolean;
@@ -253,6 +254,7 @@ export interface AppSettings {
     reasoningBudgetTokens: number;
     draftConf: number;
     specTokens: number;
+    learnExperts?: boolean;
     idleUnloadS: number;
     lazyLoad: boolean;
     fitMaxTokens: boolean;
@@ -342,6 +344,7 @@ export function profileFromModelSettings(
     reasoningBudgetTokens: m.reasoningBudgetTokens,
     draftConf: m.draftConf,
     specTokens: m.specTokens,
+    learnExperts: m.learnExperts,
     idleUnloadS: m.idleUnloadS,
     lazyLoad: m.lazyLoad,
     fitMaxTokens: m.fitMaxTokens,
@@ -379,6 +382,7 @@ export function applyProfileToModelSettings(
     reasoningBudgetTokens: profile.reasoningBudgetTokens,
     draftConf: profile.draftConf,
     specTokens: profile.specTokens,
+    learnExperts: profile.learnExperts,
     idleUnloadS: profile.idleUnloadS,
     lazyLoad: profile.lazyLoad,
     fitMaxTokens: profile.fitMaxTokens,
@@ -389,6 +393,16 @@ export function applyProfileToModelSettings(
     visionMmprojPath: profile.visionMmprojPath ?? "",
     visionDevice: profile.visionDevice ?? "cpu",
     visionMaxTokens: profile.visionMaxTokens ?? 512,
+  };
+}
+
+export function qwenDraftPreset(model: AppSettings["model"], fast: boolean): AppSettings["model"] {
+  return {
+    ...model,
+    kvFormat: fast ? "k8v4" : "int8",
+    specTokens: fast ? 8 : 0,
+    draftConf: -1,
+    learnExperts: fast,
   };
 }
 

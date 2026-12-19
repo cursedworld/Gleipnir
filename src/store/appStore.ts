@@ -119,6 +119,7 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
     reasoningBudgetTokens: m.reasoningBudgetTokens,
     draftConf: m.draftConf,
     specTokens: m.specTokens,
+    learnExperts: m.learnExperts,
     idleUnloadS: m.idleUnloadS,
     lazyLoad: m.lazyLoad,
     fitMaxTokens: m.fitMaxTokens,
@@ -143,6 +144,7 @@ function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model
     a.ecoMode !== b.ecoMode ||
     a.customVramReserveMib !== b.customVramReserveMib ||
     a.specTokens !== b.specTokens ||
+    a.learnExperts !== b.learnExperts ||
     a.draftConf !== b.draftConf ||
     a.idleUnloadS !== b.idleUnloadS ||
     a.lazyLoad !== b.lazyLoad ||

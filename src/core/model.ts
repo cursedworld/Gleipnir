@@ -32,6 +32,7 @@ export interface StrataLaunchSettings {
   reasoningBudgetTokens?: number;
   draftConf?: number;
   specTokens?: number;
+  learnExperts?: boolean;
   idleUnloadS?: number;
   lazyLoad?: boolean;
   fitMaxTokens?: boolean;
@@ -341,6 +342,15 @@ export async function prepareStrataLauncher(
   activeProfile.args = activeArgs;
 
   const appDataDir = await bridge.getAppDataDir();
+  if (opts.learnExperts && activeArgs.includes("--expert-profile") && !profile.expert_profile_save) {
+    // Strata checks the learned file's shape before reusing it, falling back
+    // to the pack's original profile on the first start or a mismatch.
+    const key = new TextEncoder().encode(modelDir.replace(/\\/g, "/").toLowerCase());
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
+    const id = Array.from(hash.slice(0, 8), b => b.toString(16).padStart(2, "0")).join("");
+    activeProfile.expert_profile_save = joinWin(appDataDir, "profiles", `experts-${id}.bin`);
+    activeProfile.expert_profile_save_every = 2;
+  }
   const profilePath = joinWin(appDataDir, "profiles", "qwen4-active.json");
   const cmdPath = joinWin(appDataDir, "profiles", "start-qwen4-active.cmd");
 
@@ -606,6 +616,7 @@ export class ModelManager {
           reasoningBudgetTokens: this.config.reasoningBudgetTokens,
           draftConf: this.config.draftConf,
           specTokens: this.config.specTokens,
+          learnExperts: this.config.learnExperts,
           idleUnloadS: this.config.idleUnloadS,
           lazyLoad: this.config.lazyLoad,
           fitMaxTokens: this.config.fitMaxTokens,

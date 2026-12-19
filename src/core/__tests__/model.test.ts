@@ -12,6 +12,7 @@ import {
   getDefaultSettings,
   loadSettings,
   MODEL_TEMPLATES,
+  qwenDraftPreset,
   syncActiveModelSettings,
 } from "../settings";
 
@@ -23,6 +24,7 @@ function makeMockBridge() {
     host: "127.0.0.1",
     port: 8088,
     args: [
+      "--expert-profile", "base.bin",
       "--expert-cache",
       "auto",
       "--vram-reserve-mib",
@@ -198,6 +200,24 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     const active = JSON.parse(files.get(dir + "\\profiles\\qwen4-active.json")!);
     expect(active.user_args).toEqual(["--custom", "value"]);
     expect(flagValue(active.args, "--spec")).toBe("2");
+    expect(files.get(sourceProfilePath)).toBe(originalJson);
+  });
+
+  it("uses a separate learned expert profile without reducing the user's memory reserve", async () => {
+    const { bridge, files, originalJson, sourceProfilePath } = makeMockBridge();
+    const settings = getDefaultSettings("C:\\AppData").model;
+    const opts = qwenDraftPreset({ ...settings, maxContext: 131072, customVramReserveMib: 1024 }, true);
+    const script = "D:\\test-models\\Qwen4\\Start Qwen4.cmd";
+    const path = "C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json";
+    const launch = await prepareStrataLauncher(bridge, script, opts);
+    const active = JSON.parse(files.get(path)!);
+    expect(active.user_args).toEqual(["--custom", "value", "--spec", "8"]);
+    expect(active.expert_profile_save).toMatch(/\\profiles\\experts-[0-9a-f]{16}\.bin$/);
+    expect(flagValue(active.args, "--expert-profile")).toBe("base.bin");
+    expect(launch?.plan).toMatchObject({ maxContext: 131072, vramReserveMib: 1024, kvFormat: "k8v4" });
+    const standard = await prepareStrataLauncher(bridge, script, qwenDraftPreset(opts, false));
+    expect(standard!.plan.kvMib).toBeGreaterThan(launch!.plan.kvMib);
+    expect(JSON.parse(files.get(path)!)).not.toHaveProperty("expert_profile_save");
     expect(files.get(sourceProfilePath)).toBe(originalJson);
   });
 

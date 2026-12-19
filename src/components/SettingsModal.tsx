@@ -5,6 +5,7 @@ import { normalizeSkillQuery } from "../core/skills";
 import { computeVramPlan } from "../core/model";
 import {
   CONTEXT_PRESETS,
+  qwenDraftPreset,
   formatContextPreset,
   type AppSettings,
   type ApprovalPolicy,
@@ -405,6 +406,25 @@ export const SettingsModal: React.FC = () => {
                 </label>}
               </div>
 
+              {draft.model.provider === "strata" && (
+                <div className="vram-plan-box">
+                  <div className="vram-plan-title">Qwen4 · DFlash2</div>
+                  <div className="vram-plan-text">{t("settings.qwenFastHint")}</div>
+                  <div className="form-row-2">
+                    {[true, false].map(fast => (
+                      <button key={String(fast)} className="btn btn-secondary btn-sm" type="button"
+                        onClick={() => setDraft({ ...draft, model: qwenDraftPreset(draft.model, fast) })}>
+                        {t(fast ? "settings.qwenFast" : "settings.qwenDefault")}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="checkbox-row">
+                    <input type="checkbox" checked={!!draft.model.learnExperts}
+                      onChange={e => setDraft({ ...draft, model: { ...draft.model, learnExperts: e.target.checked } })} />
+                    <span>{t("settings.learnExperts")}</span>
+                  </label>
+                </div>
+              )}
               <div className="settings-group-title">{basalt ? "Basalt-Ada · Qwen4" : t("settings.groupStrataEngine")}</div>
               <div className="form-row-3">
                 <label className="form-field">
