@@ -680,6 +680,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
               const norm = normalizeToolOutput(rawResult);
               output = truncateToolResult(norm.text, toolResultCap);
               toolImages = norm.images;
+              // These tools also report failures as plain text rather than exceptions.
+              if (tc.name === "run_command") {
+                isError = /^(?:Exit code: (?!0\b)|Error:|User denied )/.test(output);
+              } else if (tc.name === "write_file" || tc.name === "edit_file") {
+                isError = /^(?:Error editing |User denied )/.test(output);
+              } else if (tc.name === "call_mcp_tool" || tc.name.startsWith("mcp__")) {
+                isError = output.startsWith("MCP tool error:");
+              }
             } catch (err) {
               output = `Error executing '${tc.name}': ${err instanceof Error ? err.message : String(err)}`;
               isError = true;

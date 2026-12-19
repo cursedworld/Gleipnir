@@ -205,6 +205,7 @@ export function createFsTools(): AgentTool[] {
       }
 
       await ctx.bridge.fsWriteText(fullPath, content, overwrite, append);
+      ctx.emitEvent?.({ type: "file-written", path: fullPath });
       return `Wrote ${content.length} chars to ${fullPath}.`;
     },
   };
@@ -268,6 +269,7 @@ export function createFsTools(): AgentTool[] {
       }
 
       await ctx.bridge.fsWriteText(fullPath, (has_bom ? "\uFEFF" : "") + applied.content, true, false);
+      ctx.emitEvent?.({ type: "file-written", path: fullPath });
       return `Applied ${applied.count} edit(s) to ${fullPath}.`;
     },
   };

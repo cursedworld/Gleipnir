@@ -47,6 +47,7 @@ export interface LlmMetrics {
   decodeTps: number;
   engineSpeed?: boolean;
   cachedTokens?: number;
+  prefillTps?: number;
   draftAcceptedPercent?: number;
   drafts?: { accepted: number; offered: number };
   window?: { tokens: number; count: number };
@@ -154,6 +155,7 @@ export class AsyncMutex {
 
 interface EngineTimings {
   predicted_per_second?: number;
+  prompt_per_second?: number;
   cache_n?: number;
   decode_windows?: number;
   decode_window_tokens?: number;
@@ -235,7 +237,7 @@ export function processSseDataLine(
     return;
   }
 
-  if (parsed.timings) acc.timings = parsed.timings;
+  if (parsed.timings) acc.timings = { ...acc.timings, ...parsed.timings };
   if (parsed.usage) {
     acc.usage = parsed.usage;
   }
@@ -508,6 +510,7 @@ export class LlmClient {
       acc.firstTokenAtMs !== null ? Math.max(1, endedAt - acc.firstTokenAtMs) : totalMs;
     const { predicted_per_second: speed, cache_n: cached, draft_n: offered, draft_n_accepted: accepted } =
       acc.timings ?? {};
+    const prefill = acc.timings?.prompt_per_second;
     const windows = acc.timings?.decode_windows;
     const tokens = acc.timings?.decode_window_tokens;
     const engineSpeed = typeof speed === "number" && Number.isFinite(speed) && speed > 0;
@@ -529,6 +532,7 @@ export class LlmClient {
         totalMs,
         decodeTps,
         engineSpeed,
+        ...(typeof prefill === "number" && Number.isFinite(prefill) && prefill > 0 && { prefillTps: prefill }),
         ...(typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && { cachedTokens: cached }),
         ...(typeof offered === "number" && Number.isSafeInteger(offered) && offered > 0 &&
           typeof accepted === "number" && Number.isSafeInteger(accepted) && accepted >= 0 && accepted <= offered &&

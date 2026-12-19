@@ -141,7 +141,7 @@ export const MemorySettingsPane: React.FC = () => {
         <span>{t("memory.subtitle")}</span>
         {memoryBundle && (
           <span className="mono muted">
-            ~{memoryBundle.totalTokens.toLocaleString()} tok
+            {memoryBundle.totalTokens.toLocaleString()} tok
           </span>
         )}
       </div>
@@ -192,7 +192,7 @@ export const MemorySettingsPane: React.FC = () => {
               }`}
             >
               {projectDraft.length.toLocaleString()} / {MAX_PROJECT_MEMORY_CHARS.toLocaleString()}{" "}
-              (~{estimateTokens(projectDraft)} tok)
+              ({estimateTokens(projectDraft)} tok)
             </span>
           </div>
           <textarea
@@ -235,8 +235,7 @@ export const MemorySettingsPane: React.FC = () => {
                 chatDraft.length > MAX_CHAT_MEMORY_CHARS ? "memory-over" : "muted"
               }`}
             >
-              {chatDraft.length.toLocaleString()} / {MAX_CHAT_MEMORY_CHARS.toLocaleString()} (~
-              {estimateTokens(chatDraft)} tok)
+              {chatDraft.length.toLocaleString()} / {MAX_CHAT_MEMORY_CHARS.toLocaleString()} ({estimateTokens(chatDraft)} tok)
             </span>
           </div>
           <textarea
@@ -460,8 +459,7 @@ export const MemorySettingsPane: React.FC = () => {
                 globalDraft.length > MAX_GLOBAL_MEMORY_CHARS ? "memory-over" : "muted"
               }`}
             >
-              {globalDraft.length.toLocaleString()} / {MAX_GLOBAL_MEMORY_CHARS.toLocaleString()} (~
-              {estimateTokens(globalDraft)} tok)
+              {globalDraft.length.toLocaleString()} / {MAX_GLOBAL_MEMORY_CHARS.toLocaleString()} ({estimateTokens(globalDraft)} tok)
             </span>
           </div>
           <textarea

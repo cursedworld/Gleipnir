@@ -11,14 +11,13 @@ import {
 } from "../core/settings";
 import { useAppStore } from "../store/appStore";
 import { BasaltSetupPanel } from "./BasaltSetup";
-import { InferenceSpeed } from "./InferenceSpeed";
 import { ResourceGuard } from "./ResourceGuard";
 import { HardwareMonitor } from "./HardwareMonitor";
 
 export const ModelTab: React.FC = () => {
   const { t } = useTranslation();
   const modelStatus = useAppStore((s) => s.modelStatus);
-  const strataMetrics = useAppStore((s) => s.strataMetrics);
+  const monitorMetrics = useAppStore((s) => s.monitorMetrics);
   const modelSettings = useAppStore((s) => s.settings.model);
   const models = useAppStore((s) => s.settings.models);
   const activeModelId = useAppStore((s) => s.settings.activeModelId);
@@ -443,7 +442,7 @@ export const ModelTab: React.FC = () => {
               <span className="muted">
                 · {modelSettings.kvFormat} ·{" "}
                 {(modelStatus.launchedEcoMode ?? modelSettings.ecoMode) ? t("model.profileEco") : t("model.profileFull")}
-                {strataMetrics?.engine.images
+                {monitorMetrics?.engine.images
                   ? " · Vision ✓"
                   : modelSettings.visionEnabled
                     ? " · Vision"
@@ -490,11 +489,10 @@ export const ModelTab: React.FC = () => {
           </div>
         )}
 
-        {modelSettings.provider !== "openai-compatible" && <InferenceSpeed />}
         {modelStatus.error && <div className="notice-bar notice-error">{modelStatus.error}</div>}
       </div>
 
-      {isStrata && <HardwareMonitor metrics={strataMetrics} />}
+      {modelSettings.provider !== "openai-compatible" && <HardwareMonitor metrics={monitorMetrics} />}
 
       <div className="log-collapsible">
         <button className="pane-toolbar log-toggle-btn" onClick={() => setLogsOpen((v) => !v)}>

@@ -8,7 +8,7 @@ use std::{
     fs, io,
     path::{Component, Path, PathBuf},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
@@ -49,6 +49,11 @@ pub enum Action {
     },
     Finish {
         id: String,
+    },
+    #[serde(rename = "fileStats")]
+    FileStats {
+        id: String,
+        path: String,
     },
     Changes {
         id: String,
@@ -95,6 +100,52 @@ fn excluded(name: &str) -> bool {
             | ".next"
             | ".cache"
     )
+}
+
+#[derive(Default, Serialize)]
+struct LineStats {
+    added: usize,
+    removed: usize,
+    partial: bool,
+}
+
+impl LineStats {
+    fn include(&mut self, old: &[u8], new: &[u8], deadline: Instant) {
+        let (Ok(old), Ok(new)) = (std::str::from_utf8(old), std::str::from_utf8(new)) else {
+            self.partial = true;
+            return;
+        };
+        if old.contains('\0') || new.contains('\0') {
+            self.partial = true;
+            return;
+        }
+        if old.is_empty() || new.is_empty() {
+            self.added += new.lines().count();
+            self.removed += old.lines().count();
+            return;
+        }
+        // Bound memory for generated files with millions of tiny lines.
+        if old.lines().chain(new.lines()).take(100_001).count() > 100_000 {
+            self.partial = true;
+            return;
+        }
+        let end = deadline.min(Instant::now() + Duration::from_millis(80));
+        let old = old.replace("\r\n", "\n");
+        let new = new.replace("\r\n", "\n");
+        let diff = similar::TextDiff::configure()
+            .deadline(end)
+            .diff_lines(&old, &new);
+        if Instant::now() >= end {
+            self.partial = true;
+            return;
+        }
+        for op in diff.ops() {
+            if op.tag() != similar::DiffTag::Equal {
+                self.added += op.new_range().len();
+                self.removed += op.old_range().len();
+            }
+        }
+    }
 }
 
 struct Store {
@@ -345,6 +396,24 @@ impl Store {
         Ok(json!(undo.id))
     }
 
+    fn line_stats(&self, before: &Files, after: &Files, names: &BTreeSet<String>) -> LineStats {
+        let mut stats = LineStats::default();
+        let deadline = Instant::now() + Duration::from_millis(600);
+        for path in names {
+            if Instant::now() >= deadline {
+                stats.partial = true;
+                break;
+            }
+            match (self.blob(before.get(path)), self.blob(after.get(path))) {
+                (Ok(old), Ok(new)) => {
+                    stats.include(&old.unwrap_or_default(), &new.unwrap_or_default(), deadline)
+                }
+                _ => stats.partial = true,
+            }
+        }
+        stats
+    }
+
     fn run(&self, action: Action) -> Result<Value> {
         match action {
             Action::Create {label, automatic} => {
@@ -359,6 +428,7 @@ impl Store {
                 let mut after = self.scan(true)?;
                 let names = changed(&item.before, &after);
                 let count = names.len();
+                let lines = self.line_stats(&item.before, &after, &names);
                 item.skipped = item.skipped.max(after.values().filter(|s|s.is_empty()).count());
                 if count==0 {
                     fs::remove_file(self.manifest(&id)?).map_err(|e|e.to_string())?;
@@ -369,7 +439,23 @@ impl Store {
                     self.save(&item)?;
                 }
                 self.prune()?;
-                Ok(json!({"count":count,"skipped":item.skipped}))
+                Ok(json!({"count":count,"skipped":item.skipped,"lines":lines}))
+            }
+            Action::FileStats { id, path } => {
+                let item = self.load(&id)?;
+                if item.kind != "agent" || item.after.is_some() {
+                    return Err("Not an open checkpoint".into());
+                }
+                // Compare just this file against its original, even on repeated edits.
+                let new = self.read_file(&path)?;
+                let key = item.before.get_key_value(&path).or_else(|| {
+                    item.before.iter().find(|(name, _)| name.eq_ignore_ascii_case(&path))
+                });
+                let old = self.blob(key.map(|(_, digest)| digest))?;
+                if old == new { return Ok(Value::Null); }
+                let mut lines = LineStats::default();
+                lines.include(&old.unwrap_or_default(), &new.unwrap_or_default(), Instant::now() + Duration::from_millis(80));
+                Ok(json!(lines))
             }
             Action::List => Ok(Value::Array(self.list()?.iter().map(|s|json!({
                 "id":s.id,"stamp":s.stamp,"label":s.label,"kind":s.kind,"skipped":s.skipped,
@@ -520,6 +606,10 @@ mod tests {
         fs::remove_file(p.store.root.join("deleted.bin")).unwrap();
         let result = p.store.run(Action::Finish { id: id.clone() }).unwrap();
         assert_eq!(result["count"], 3);
+        assert_eq!(
+            result["lines"],
+            json!({"added":1,"removed":1,"partial":true})
+        );
         let changes = p.changes(&id);
         let preview = p
             .store
@@ -550,6 +640,36 @@ mod tests {
         );
         assert!(!p.store.root.join("deleted.bin").exists());
         assert!(p.store.root.join("created").exists());
+    }
+
+    #[test]
+    fn live_stats_compare_to_original_and_finish_includes_indirect_edits() {
+        let p = Project::new();
+        p.write("src/a", b"a\r\nb\r\nc\r\n");
+        p.write("removed", b"one\ntwo");
+        let id = p.create(true);
+        let live = || {
+            p.store
+                .run(Action::FileStats {
+                    id: id.clone(),
+                    path: "src/a".into(),
+                })
+                .unwrap()
+        };
+        p.write("src/a", b"a\nchanged\nc\nextra\n");
+        assert_eq!(live(), json!({"added":2,"removed":1,"partial":false}));
+        p.write("src/a", b"a\r\nb\r\nc\r\n");
+        assert!(live().is_null());
+        p.write("src/a", b"a\nb\nc\nextra\n");
+        assert_eq!(live(), json!({"added":1,"removed":0,"partial":false}));
+        p.write("new", b"new\nfile\n");
+        fs::remove_file(p.store.root.join("removed")).unwrap();
+        let result = p.store.run(Action::Finish { id }).unwrap();
+        assert_eq!(result["count"], 3);
+        assert_eq!(
+            result["lines"],
+            json!({"added":3,"removed":2,"partial":false})
+        );
     }
 
     #[test]

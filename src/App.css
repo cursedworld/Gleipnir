@@ -777,6 +777,41 @@ body,
   padding-left: 12px;
 }
 
+.activity-row { min-width: 0; }
+.activity-toggle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  max-width: 100%;
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: #a1a1aa;
+  font: 14px/1.45 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.activity-label { overflow-wrap: anywhere; }
+.activity-toggle:is(:hover, :focus-visible) { color: var(--text); }
+.activity-counts {
+  display: inline-flex;
+  gap: 9px;
+  margin-left: 6px;
+  font: 13px/1.45 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.activity-added { color: var(--ok); }
+.activity-removed, .activity-error { color: var(--err); }
+.activity-toggle[aria-expanded="true"] .activity-arrow { transform: rotate(90deg); }
+.activity-details {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.activity-details > button { align-self: flex-start; }
+
 .tool-card,
 .subagent-card {
   background: #141418;
@@ -2190,7 +2225,7 @@ body,
   overflow-y: auto;
 }
 
-/* Strata Hardware Monitor dashboard */
+/* Local model hardware monitor */
 .hw-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
@@ -2208,8 +2243,8 @@ body,
   min-width: 0;
 }
 
-.hw-card-model {
-  grid-column: span 2;
+.hw-card-wide {
+  grid-column: 1 / -1;
 }
 
 .hw-card-head {
@@ -3304,14 +3339,4 @@ body,
 .basalt-actions .muted { line-height: 1.5; }
 .basalt-actions progress { width: 100%; }
 .basalt-path { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
-.speed-values {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px 10px;
-  font-family: var(--mono);
-  margin: 7px 0;
-}
-.speed-values strong { color: var(--ok); }
-.speed-values meter { width: 100%; height: 8px; }
-.speed-result { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 7px; }
 .basalt-box .muted { margin-top: 5px; line-height: 1.4; }

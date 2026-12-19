@@ -105,7 +105,15 @@ describe("Multi-step E2E workflow (real NodeBridge + real Python unittest)", () 
     } as unknown as LlmClient;
 
     try {
+      let commands = 0;
+      const failures: string[] = [];
+      const writes: string[] = [];
       const res = await runAgent({
+        onEvent: event => {
+          if (event.type === "command-started") commands++;
+          if (event.type === "tool-result" && event.isError) failures.push(event.callId);
+          if (event.type === "file-written") writes.push(path.basename(event.path));
+        },
         bridge,
         llm: fakeLlm,
         baseUrl: "http://127.0.0.1:8088/v1",
@@ -135,6 +143,9 @@ describe("Multi-step E2E workflow (real NodeBridge + real Python unittest)", () 
       expect(secondRun?.content).toContain("Exit code: 0");
       expect(secondRun?.content).toContain("OK");
 
+      expect(commands).toBe(2);
+      expect(failures).toEqual(["c3"]);
+      expect(writes).toEqual(["calc.py", "test_calc.py", "calc.py"]);
       expect(res.stepsUsed).toBe(5);
       expect(fs.readFileSync(path.join(workspace, "calc.py"), "utf8")).toContain("raise ValueError");
     } finally {

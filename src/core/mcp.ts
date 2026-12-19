@@ -628,8 +628,9 @@ export function createMcpDirectTools(hub: McpHub, maxDirectTools = 40): AgentToo
       readOnly: false,
       planAllowed: false,
       parameters: sanitizeMcpSchema(item.inputSchema),
-      async execute(args) {
+      async execute(args, ctx) {
         const rich = await hub.callToolRich(server, remoteTool, args);
+        ctx.emitEvent?.({ type: "mcp-used", server });
         return rich.images && rich.images.length > 0 ? rich : rich.text;
       },
     });
@@ -655,7 +656,7 @@ export function createCallMcpTool(hub: McpHub): AgentTool {
       },
       required: ["ServerName", "ToolName", "Arguments"],
     },
-    async execute(args) {
+    async execute(args, ctx) {
       const serverName = String(args.ServerName ?? "").trim();
       const toolName = String(args.ToolName ?? "").trim();
       const toolArgs =
@@ -666,6 +667,7 @@ export function createCallMcpTool(hub: McpHub): AgentTool {
         return "Error: ServerName and ToolName are required.";
       }
       const rich = await hub.callToolRich(serverName, toolName, toolArgs);
+      ctx.emitEvent?.({ type: "mcp-used", server: serverName });
       return rich.images && rich.images.length > 0 ? rich : rich.text;
     },
   };

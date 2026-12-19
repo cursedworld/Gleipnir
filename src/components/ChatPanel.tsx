@@ -3,6 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
+import { groupTimeline } from "../core/activity";
+import { ActivityRow } from "./ActivityRow";
 import { findSafeCompactionSplit } from "../core/context";
 import { computeContextBreakdown } from "../core/contextBreakdown";
 import type { ChatAttachment, UiTimelineItem } from "../core/conversations";
@@ -247,6 +249,12 @@ const SubagentCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "subagent" 
   },
 );
 
+const openChanges = (id: string) => useAppStore.getState().showCheckpoint(id);
+
+function actionCard(item: Extract<UiTimelineItem, { kind: "tool" | "subagent" }>) {
+  return item.kind === "tool" ? <ToolCard key={item.id} item={item} /> : <SubagentCard key={item.id} item={item} />;
+}
+
 const TimelineItemRow: React.FC<{
   item: UiTimelineItem;
   showSpeedInHeader: boolean;
@@ -298,7 +306,7 @@ const TimelineItemRow: React.FC<{
         <MarkdownView content={item.content} />
         {showSpeedInHeader && item.metrics && item.metrics.decodeTps > 0 && (
           <div className="msg-metrics">
-            <span>⚡ {item.metrics.engineSpeed ? "" : "≈"}{item.metrics.decodeTps} tok/s</span>
+            <span>⚡ {item.metrics.decodeTps} tok/s</span>
             <span>· {item.metrics.completionTokens} tok</span>
             {item.metrics.cachedTokens != null && <span>· KV {item.metrics.cachedTokens.toLocaleString()} tok</span>}
             {item.metrics.draftAcceptedPercent != null && <span>· Draft ✓ {item.metrics.draftAcceptedPercent}%</span>}
@@ -396,7 +404,7 @@ const LiveSpeedBadge: React.FC = () => {
 
   return (
     <span className={`tps-badge ${isRunning && liveTps > 0 ? "live" : ""}`}>
-      ⚡ {isRunning && liveTps > 0 ? "≈" : ""}{displayedTps} tok/s
+      ⚡ {displayedTps} tok/s
     </span>
   );
 };
@@ -419,7 +427,7 @@ const StreamingBubble: React.FC<{ onGrow: () => void }> = ({ onGrow }) => {
       <MarkdownView content={streamingText} enableMermaid={false} />
       {showSpeedInHeader && liveTps > 0 && (
         <div className="msg-metrics live">
-          <span>⚡ ≈{liveTps} tok/s</span>
+          <span>⚡ {liveTps} tok/s</span>
           <span>· {liveGeneratedTokens} tok</span>
           <span>· {t("chat.generating")}...</span>
         </div>
@@ -902,6 +910,7 @@ export const ChatPanel: React.FC = () => {
     [proceedPlan],
   );
 
+  const timeline = useMemo(() => groupTimeline(activeConversation.uiItems), [activeConversation.uiItems]);
   const isEmpty = activeConversation.uiItems.length === 0;
   const recovery = !isRunning && activeConversation.recovery;
 
@@ -938,7 +947,9 @@ export const ChatPanel: React.FC = () => {
             </div>
           )}
 
-          {activeConversation.uiItems.map((item) => (
+          {timeline.map((item) => item.kind === "activity" ? (
+            <ActivityRow key={item.id} group={item} onReview={openChanges} renderCard={actionCard} />
+          ) : (
             <TimelineItemRow
               key={item.id}
               item={item}

@@ -73,7 +73,9 @@ describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
         },
       } as unknown as LlmClient;
 
+      const used: string[] = [];
       const agentRes = await runAgent({
+        onEvent: event => { if (event.type === "mcp-used") used.push(event.server); },
         bridge,
         llm: fakeLlm,
         baseUrl: "http://127.0.0.1:8088/v1",
@@ -88,6 +90,7 @@ describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
       });
 
       const toolMsg = agentRes.messages.find((m) => m.role === "tool" && m.tool_call_id === "mcp_1");
+      expect(used).toEqual(["echo_srv"]);
       expect(toolMsg?.content).toBe("тест");
       expect(agentRes.finalText).toBe("MCP echo returned: тест");
     } finally {

@@ -56,18 +56,6 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Basalt setup and switching", () => {
-  it("does not launch or send requests for a stopped model benchmark", async () => {
-    const start = vi.spyOn(ModelManager.prototype, "start").mockResolvedValue(ready);
-    const current = get().settings;
-    useAppStore.setState({
-      settings: { ...current, model: { ...current.model, provider: "basalt" } },
-      modelStatus: { ...ready, state: "stopped", modelId: null },
-    });
-    await get().runBenchmark();
-    expect(start).not.toHaveBeenCalled();
-    expect(bridge.fetch).not.toHaveBeenCalled();
-  });
-
   it("registers a completed Q5 pack just once, without auto-start or switching", async () => {
     const setup = vi.spyOn(bridge, "basaltSetup").mockResolvedValue({
       exe: "E:/Ada/bin/basalt.exe", pack: "E:/Ada/models/Qwen4.basalt",
@@ -202,8 +190,9 @@ describe("chat lifecycle with offline SSE fixtures", () => {
         expect(files.has("C:/ws/one")).toBe(false);
         return { id: "test-id", skipped: 0 };
       }
+      if (payload.action.kind === "fileStats") return { added: 1, removed: 0, partial: false };
       expect(files.get("C:/ws/two")).toBe("ok");
-      return { count: 2, skipped: 0 };
+      return { count: 2, skipped: 0, lines: { added: 2, removed: 0, partial: false } };
     });
     vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
     try {
@@ -214,9 +203,11 @@ describe("chat lifecycle with offline SSE fixtures", () => {
           call("write_file", { Path: "two", Content: "ok" })))
         .mockRejectedValueOnce(new Error("offline"));
       await get().sendMessage("write two files");
-      expect(invoke.mock.calls.filter(([cmd]) => cmd === "checkpoint").map(([, p]) => p.action.kind)).toEqual(["create", "finish"]);
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "checkpoint").map(([, p]) => p.action.kind)).toEqual(["create", "fileStats", "fileStats", "finish"]);
       expect(get().checkpointId).toBe("test-id");
-      expect(get().activeConversation.uiItems.slice(-1)[0]).toMatchObject({ checkpointId: "test-id" });
+      expect(get().activeConversation.uiItems.filter(item => item.kind === "user")[1]).toMatchObject({
+        activity: { changes: { count: 2, checkpointId: "test-id", lines: { added: 2, removed: 0 } } },
+      });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -228,7 +219,8 @@ describe("chat lifecycle with offline SSE fixtures", () => {
       if (cmd === "project_index") return { hits: [{ path: "src/widget.ts", symbols: [{ name: "Widget", line: 1 }] }] };
       switch (payload.action.kind) {
         case "create": return { id: "edit" };
-        case "finish": return { count: 1, skipped: 0 };
+        case "fileStats": return { added: 1, removed: 0, partial: false };
+        case "finish": return { count: 1, skipped: 0, lines: { added: 1, removed: 1, partial: false } };
         case "changes": return [{ path: "widget.ts", status: "ready", type: "modified" }];
         case "preview": return { before: "old", after: "const widget = 1" };
         default: throw new Error(cmd);
@@ -261,6 +253,9 @@ describe("chat lifecycle with offline SSE fixtures", () => {
       }
       await get().selectChat(id);
       expect(get().activeConversation.recovery).toBeUndefined();
+      expect(get().activeConversation.uiItems[0]).toMatchObject({
+        activity: { changes: { count: 1, checkpointId: "edit", lines: { added: 1, removed: 1 } } },
+      });
       expect(get().activeConversation.uiItems.some(i => i.kind === "review" && i.report.feedback === "Review feedback"))
         .toBe(mode === "review");
       expect(get().reviewing).toBe(false);

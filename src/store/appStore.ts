@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
-import { benchmark, type BenchResult } from "../core/benchmark";
 import { selfReview } from "../core/selfReview";
+import { trackEdits, type TurnActivity } from "../core/activity";
 import { checkpoints } from "../core/checkpoints";
 import { criticalMemory, vramThreshold, type Resources } from "../core/resourceGuard";
 import { create, type StoreApi } from "zustand";
@@ -41,6 +41,7 @@ import {
   type McpServerConfigEntry,
 } from "../core/mcpConfig";
 import { DEFAULT_MODEL_CONFIG, ModelManager, type ModelStatusSnapshot } from "../core/model";
+import { recordResponse, sampleHardware, startBasaltMonitor } from "../core/basaltMetrics";
 import { fetchStrataMetrics, type StrataMetricsSnapshot } from "../core/strataMetrics";
 import {
   applyProfileToModelSettings,
@@ -213,11 +214,9 @@ interface AppStoreState {
   }>;
   mcpPromptSection: string;
   modelStatus: ModelStatusSnapshot;
-  strataMetrics: StrataMetricsSnapshot | null;
+  monitorMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
   performanceSamples: LlmMetrics[];
-  bench: { step: number | null; results: BenchResult[]; error?: string };
-  runBenchmark: () => Promise<void>;
   liveTps: number;
   liveGeneratedTokens: number;
   lastContextTokens: number;
@@ -377,8 +376,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     probing = true;
     try {
       const resources = await bridge.systemResources();
-      set({ resources });
-      const { modelStatus, settings } = get();
+      const { modelStatus, settings, monitorMetrics } = get();
+      const monitor = settings.model.provider === "basalt" && modelStatus.state === "ready"
+        ? monitorMetrics ?? startBasaltMonitor(modelStatus.modelId, modelStatus.launchedMaxContext ?? settings.model.maxContext)
+        : null;
+      set(monitor ? { resources, monitorMetrics: sampleHardware(monitor, resources) } : { resources });
       const owned = modelStatus.launchedMaxContext !== null &&
         (modelStatus.state === "ready" || modelStatus.state === "starting");
       const gpu = settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
@@ -411,35 +413,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     launchedMaxContext: null,
     launchedEcoMode: null,
   },
-  strataMetrics: null,
+  monitorMetrics: null,
   lastTps: 0,
   performanceSamples: [],
-  bench: { step: null, results: [] },
-  runBenchmark: async () => {
-    const { settings, modelStatus, pendingRestartForContext, setup } = get();
-    if (setup.running || pendingRestartForContext || modelStatus.state !== "ready" ||
-        !modelStatus.modelId || settings.model.provider === "openai-compatible") return;
-    const id = modelStatus.modelId;
-    const name = settings.models.find(m => m.id === settings.activeModelId)?.name ?? id;
-    await withRunLock(get, set, async controller => {
-      modelManager.setBusy(true);
-      set(s => ({ bench: { results: s.bench.results, step: 0 } }));
-      const timeout = setTimeout(() => controller.abort("timeout"), 300000);
-      try {
-        const speed = await benchmark(llm, settings.model.baseUrl, id, controller.signal,
-          step => set(s => ({ bench: { ...s.bench, step } })));
-        const plan = modelStatus.basaltPlan;
-        const label = plan ? `${name} · ${plan.kv} ×${plan.spec}${plan["route-tail-skip"] ? " Turbo" : ""}` : name;
-        set(s => ({ bench: { step: null, results: [{ name: label, speed }, ...s.bench.results].slice(0, 4) } }));
-      } catch (e) {
-        const error = controller.signal.aborted
-          ? i18n.t(controller.signal.reason === "timeout" ? "basalt.timeout" : "basalt.cancelled") : String(e);
-        set(s => ({ bench: { step: null, results: s.bench.results, error } }));
-      } finally {
-        clearTimeout(timeout);
-      }
-    });
-  },
   liveTps: 0,
   liveGeneratedTokens: 0,
   lastContextTokens: 0,
@@ -471,9 +447,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     modelManager.subscribe((status) => {
       if (status.state !== "ready") {
-        set({ modelStatus: status, strataMetrics: null, performanceSamples: [], lastTps: 0 });
+        set({ modelStatus: status, monitorMetrics: null, performanceSamples: [], lastTps: 0 });
       } else {
-        set({ modelStatus: status });
+        const { settings, monitorMetrics, resources } = get();
+        if (settings.model.provider === "basalt" && !monitorMetrics) {
+          const monitor = startBasaltMonitor(status.modelId, status.launchedMaxContext ?? settings.model.maxContext);
+          set({ modelStatus: status, monitorMetrics: resources ? sampleHardware(monitor, resources) : monitor });
+          void get().refreshResources();
+        } else {
+          set({ modelStatus: status });
+        }
       }
     });
     modelManager.startPolling(3000);
@@ -481,7 +464,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!metricsIntervalId) {
       setInterval(() => {
         const s = get();
-        if ((s.rightPanelOpen && s.rightTab === "model") || s.modelStatus.launchedMaxContext !== null) {
+        if ((s.rightPanelOpen && s.rightTab === "model") || s.modelStatus.launchedMaxContext !== null ||
+            (s.modelStatus.state === "ready" && s.settings.model.provider === "basalt" && s.settings.ui.showGpuInHeader)) {
           void s.refreshResources();
         }
       }, 4000);
@@ -852,6 +836,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       id: makeId("user"),
       kind: "user",
       continuation: continuation || !!planItemId,
+      activity: { commands: 0, servers: [] },
       content: text,
       attachments: savedAttachments.length > 0 ? savedAttachments : undefined,
       createdAt: Date.now(),
@@ -945,6 +930,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let visionNoticeEmitted = false;
     let reportedError = false;
 
+    const updateActivity = (patch: (current: TurnActivity) => TurnActivity) => {
+      set(({ activeConversation }) => ({
+        activeConversation: {
+          ...activeConversation,
+          uiItems: activeConversation.uiItems.map(item =>
+            item.id === userItem.id && item.kind === "user" && item.activity
+              ? { ...item, activity: patch(item.activity) } : item),
+        },
+      }));
+    };
+    let edits: ReturnType<typeof trackEdits> | undefined;
     const handleEvent = (ev: AgentEvent) => {
       switch (ev.type) {
         case "text-delta":
@@ -985,6 +981,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ],
             },
           }));
+          break;
+        case "command-started":
+          updateActivity(a => ({ ...a, commands: a.commands + 1 }));
+          break;
+        case "mcp-used":
+          updateActivity(a => a.servers.includes(ev.server) ? a : { ...a, servers: [...a.servers, ev.server] });
+          break;
+        case "file-written":
+          void edits?.written(ev.path);
           break;
         case "tool-start":
           set((s) => ({
@@ -1081,6 +1086,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           break;
         case "subagent-event": {
           const subEv = ev.event;
+          if (subEv.type === "file-written" || subEv.type === "command-started" || subEv.type === "mcp-used") {
+            handleEvent(subEv);
+          }
           if (subEv.type === "tool-start" || subEv.type === "tool-result") {
             set((s) => ({
               activeConversation: {
@@ -1169,6 +1177,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         case "usage":
           set(s => ({
             lastTps: ev.metrics.decodeTps,
+            monitorMetrics: s.settings.model.provider === "basalt" && s.monitorMetrics
+              ? recordResponse(s.monitorMetrics, ev.usage, ev.metrics) : s.monitorMetrics,
             performanceSamples: [...s.performanceSamples, ev.metrics].slice(-12),
             lastContextTokens: ev.estimatedContextTokens,
           }));
@@ -1242,7 +1252,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let reviewId: string | undefined;
     modelManager.setBusy(true);
     try {
-      if (settings.model.provider === "strata" && !get().strataMetrics) {
+      if (settings.model.provider === "strata" && !get().monitorMetrics) {
         await get().refreshStrataMetrics();
       }
       const result = await runAgent({
@@ -1283,12 +1293,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         reasoningBudgetTokens: settings.model.reasoningBudgetTokens,
         modelSupportsVision:
           settings.model.provider === "strata"
-            ? (get().strataMetrics?.engine.images ?? false)
+            ? (get().monitorMetrics?.engine.images ?? false)
             : settings.model.provider === "basalt" ? settings.model.visionEnabled : undefined,
         visionTokensPerImage: settings.model.visionMaxTokens || 512,
         signal: controller.signal,
         beforeFirstMutation: async () => {
-          if (history) checkpointId = (await history.create(titleSeed, true)).id;
+          if (!history) return;
+          const { id } = await history.create(titleSeed, true);
+          checkpointId = id;
+          edits = trackEdits(conv0.workspacePath, path => history.fileStats(id, path),
+            changes => updateActivity(a => ({ ...a, changes })));
         },
         onCheckpoint: async (messages, pendingTool) => {
           const chat: ConversationData = {
@@ -1324,24 +1338,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         handleEvent({ type: "error", message: String(error) });
       }
     }
+    edits?.close();
     if (history && checkpointId) {
       try {
-        const { count, skipped } = await history.finish(checkpointId);
+        const { count, skipped, lines } = await history.finish(checkpointId);
+        updateActivity(a => ({ ...a, changes: count ? { count, lines, checkpointId } : undefined }));
         if (!count) checkpointId = undefined;
         else if (completed && settings.selfReview && effectiveMode !== "plan") reviewId = checkpointId;
         if (count || skipped) {
           set((s) => ({
             checkpointId: count ? checkpointId : s.checkpointId,
             checkpointRevision: s.checkpointRevision + 1,
-            activeConversation: {
+            activeConversation: skipped ? {
               ...s.activeConversation,
               uiItems: [...s.activeConversation.uiItems, {
-                kind: "notice", id: makeId("changes"),
-                text: i18n.t("changes.summary", { n: count }) +
-                  (skipped ? " · " + i18n.t("changes.skipped", { n: skipped }) : ""),
-                checkpointId: count ? checkpointId : undefined,
+                kind: "notice", id: makeId("changes"), text: i18n.t("changes.skipped", { n: skipped }),
               }],
-            },
+            } : s.activeConversation,
           }));
         }
       } catch (error) {
@@ -1573,7 +1586,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       settings: next,
       performanceSamples: [], lastTps: 0,
       pendingRestartForContext: false,
-      strataMetrics: null,
+      monitorMetrics: null,
     });
     await modelManager.checkNow({ forceImmediate: true });
   },
@@ -1632,7 +1645,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       settings: next,
       pendingRestartForContext: false,
-      strataMetrics: wasActive ? null : get().strataMetrics,
+      monitorMetrics: wasActive ? null : get().monitorMetrics,
     });
     if (wasActive) {
       await modelManager.checkNow({ forceImmediate: true });
@@ -1649,8 +1662,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   stopModel: async () => {
-    if (get().bench.step != null) get().stopAgent();
-    set({ pendingRestartForContext: false, strataMetrics: null });
+    set({ pendingRestartForContext: false, monitorMetrics: null });
     await modelManager.stop();
   },
 
@@ -1666,21 +1678,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   getModelLogTail: (lines = 120) => modelManager.logTail(lines),
 
   refreshStrataMetrics: async () => {
-    if (
-      get().modelStatus.state !== "ready" ||
-      get().settings.model.provider !== "strata"
-    ) {
-      if (get().strataMetrics !== null) {
-        set({ strataMetrics: null });
-      }
-      return;
-    }
+    const { modelStatus, settings } = get();
+    if (modelStatus.state !== "ready" || settings.model.provider !== "strata") return;
     if (metricsInFlight) return;
     metricsInFlight = true;
     try {
       const snap = await fetchStrataMetrics(bridge, get().settings.model.baseUrl);
-      if (snap) {
-        set({ strataMetrics: snap });
+      if (snap && get().modelStatus.state === "ready" && get().settings.model.provider === "strata" &&
+          get().settings.model.baseUrl === settings.model.baseUrl) {
+        set({ monitorMetrics: snap });
       }
     } finally {
       metricsInFlight = false;

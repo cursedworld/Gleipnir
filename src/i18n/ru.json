@@ -80,7 +80,7 @@
     "scrollToBottom": "Вниз"
   },
   "context": {
-    "selection": "Последний запрос · файлов из индекса {{files}} · сэкономлено ≈{{saved}} токенов",
+    "selection": "Последний запрос · файлов из индекса {{files}} · сэкономлено {{saved}} токенов",
     "title": "Контекст",
     "used": "занято",
     "autoCompactAt": "Автокомпакт при",
@@ -150,6 +150,23 @@
     "linked": "Резерв · {{size}}",
     "fixed": "Фиксированный порог",
     "eco": "При запуске включится Eco. Резерв VRAM — {{size}}."
+  },
+  "activity": {
+    "files_one": "изменён {{count}} файл",
+    "files_few": "изменено {{count}} файла",
+    "files_many": "изменено {{count}} файлов",
+    "files_other": "изменено {{count}} файла",
+    "commands_one": "запущена {{count}} команда",
+    "commands_few": "запущено {{count}} команды",
+    "commands_many": "запущено {{count}} команд",
+    "commands_other": "запущено {{count}} команды",
+    "servers": "использован {{names}}",
+    "actions_one": "{{count}} действие",
+    "actions_few": "{{count}} действия",
+    "actions_many": "{{count}} действий",
+    "actions_other": "{{count}} действия",
+    "incomplete": "частично",
+    "partial": "В счётчик строк вошли только текстовые файлы, для которых удалось вычислить разницу."
   },
   "changes": {
     "title": "Снимки проекта",
@@ -291,16 +308,9 @@
     "errorUrlRequired": "Укажите URL сервера"
   },
   "basalt": {
-    "monitor": "Скорость генерации",
-    "test": "Бенчмарк",
     "recent": "Медиана · запросов агента {{count}}",
     "perWindow": "ток/проход",
     "accepted": "Принято",
-    "ready": "Бенчмарк доступен после запуска модели и применения настроек.",
-    "explain": "Прогрев и 3 запроса кода до 256 токенов. Без истории и инструментов. Сравнивается медиана.",
-    "warm": "Прогрев…",
-    "timeout": "Бенчмарк остановлен через 5 минут.",
-    "cancelled": "Бенчмарк остановлен.",
     "elastic": "Авто",
     "fastRouting": "Turbo · пропускать наименее значимых экспертов вне GPU. Может снизить точность ответов.",
     "setup": "Установка Basalt-Ada и импорт",
@@ -340,7 +350,7 @@
     "kvFormat": "Формат KV-кэша",
     "customVramReserve": "Резерв VRAM (МиБ, пусто = авто)",
     "autoCompactEnabled": "Автокомпакт контекста",
-    "autoCompactPercent": "Порог автокомпакта: {{pct}}% (≈ {{tokens}} токенов)",
+    "autoCompactPercent": "Порог автокомпакта: {{pct}}% ({{tokens}} токенов)",
     "temperature": "Temperature",
     "topP": "Top P",
     "topK": "Top K (1–64)",

@@ -8,6 +8,9 @@ export interface AssistantTurnMetrics extends Pick<LlmMetrics,
 }
 
 export type AgentEvent =
+  | { type: "command-started" }
+  | { type: "mcp-used"; server: string }
+  | { type: "file-written"; path: string }
   | { type: "text-delta"; delta: string }
   | { type: "reasoning-delta"; delta: string }
   | {

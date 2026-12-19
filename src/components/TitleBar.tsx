@@ -18,7 +18,7 @@ export const TitleBar: React.FC = () => {
   const modelStatus = useAppStore((s) => s.modelStatus);
   const models = useAppStore((s) => s.settings.models);
   const activeModelId = useAppStore((s) => s.settings.activeModelId);
-  const strataMetrics = useAppStore((s) => s.strataMetrics);
+  const monitorMetrics = useAppStore((s) => s.monitorMetrics);
   const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
   const showGpuInHeader = useAppStore((s) => s.settings.ui.showGpuInHeader);
   const lastTps = useAppStore((s) => s.lastTps);
@@ -127,29 +127,29 @@ export const TitleBar: React.FC = () => {
             className={`speed-pill ${isRunning && liveTps > 0 ? "live" : ""}`}
             title={t("model.speed")}
           >
-            ⚡ {isRunning && liveTps > 0 ? "≈" : ""}{displayedTps} tok/s
+            ⚡ {displayedTps} tok/s
             {isRunning && liveGeneratedTokens > 0 ? ` · ${liveGeneratedTokens} tok` : ""}
           </span>
         )}
 
         {showGpuInHeader &&
           modelStatus.state === "ready" &&
-          strataMetrics &&
-          strataMetrics.hardware.gpuMemUsedBytes !== null && (
+          monitorMetrics &&
+          monitorMetrics.hardware.gpuMemUsedBytes !== null && (
             <button
               type="button"
               className="gpu-pill"
               onClick={() => openRightTab("model")}
-              title={strataMetrics.hardware.gpuName ?? t("tabs.model")}
+              title={monitorMetrics.hardware.gpuName ?? t("tabs.model")}
             >
               <span>
-                VRAM {(strataMetrics.hardware.gpuMemUsedBytes / 1024 ** 3).toFixed(1)}
-                {strataMetrics.hardware.gpuMemTotalBytes
-                  ? `/${Math.round(strataMetrics.hardware.gpuMemTotalBytes / 1024 ** 3)}G`
+                VRAM {(monitorMetrics.hardware.gpuMemUsedBytes / 1024 ** 3).toFixed(1)}
+                {monitorMetrics.hardware.gpuMemTotalBytes
+                  ? `/${Math.round(monitorMetrics.hardware.gpuMemTotalBytes / 1024 ** 3)}G`
                   : "G"}
               </span>
-              {strataMetrics.hardware.gpuTemp !== null && (
-                <span>· {Math.round(strataMetrics.hardware.gpuTemp)}°C</span>
+              {monitorMetrics.hardware.gpuTemp !== null && (
+                <span>· {Math.round(monitorMetrics.hardware.gpuTemp)}°C</span>
               )}
             </button>
           )}

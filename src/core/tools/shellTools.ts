@@ -57,6 +57,7 @@ export function createShellTools(): AgentTool[] {
 
       try {
         targetTaskId = await ctx.bridge.shellStart(commandLine, cwd);
+        ctx.emitEvent?.({ type: "command-started" });
         // Check if it already exited before listener registered targetTaskId
         const immediate = await ctx.bridge.shellStatus(targetTaskId);
         if (!immediate.running) {

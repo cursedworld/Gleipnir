@@ -16,6 +16,18 @@ export interface Change {
   type: "added" | "deleted" | "modified";
 }
 
+export interface LineStats {
+  added: number;
+  removed: number;
+  partial: boolean;
+}
+
+export interface ChangeSummary {
+  count: number;
+  lines: LineStats;
+  checkpointId?: string;
+}
+
 export interface Preview {
   before: string;
   after: string;
@@ -28,7 +40,8 @@ export function checkpoints(workspace: string) {
     list: () => run<Checkpoint[]>("list"),
     create: (label: string, automatic = false) =>
       run<{id: string; skipped: number}>("create", { label, automatic }),
-    finish: (id: string) => run<{count: number; skipped: number}>("finish", { id }),
+    fileStats: (id: string, path: string) => run<LineStats | null>("fileStats", { id, path }),
+    finish: (id: string) => run<ChangeSummary & { skipped: number }>("finish", { id }),
     changes: (id: string) => run<Change[]>("changes", { id }),
     preview: (id: string, { path, expected }: Change) =>
       run<Preview | null>("preview", { id, path, expected }),

@@ -80,7 +80,7 @@
     "scrollToBottom": "Bottom"
   },
   "context": {
-    "selection": "Last request · {{files}} indexed files · ≈{{saved}} tokens saved",
+    "selection": "Last request · {{files}} indexed files · {{saved}} tokens saved",
     "title": "Context",
     "used": "used",
     "autoCompactAt": "Auto-compact at",
@@ -150,6 +150,17 @@
     "linked": "Reserve · {{size}}",
     "fixed": "Fixed threshold",
     "eco": "Eco will start with a VRAM reserve of {{size}}."
+  },
+  "activity": {
+    "files_one": "edited {{count}} file",
+    "files_other": "edited {{count}} files",
+    "commands_one": "ran {{count}} command",
+    "commands_other": "ran {{count}} commands",
+    "servers": "used {{names}}",
+    "actions_one": "{{count}} action",
+    "actions_other": "{{count}} actions",
+    "incomplete": "partial",
+    "partial": "Line counts cover only text files for which a diff could be computed."
   },
   "changes": {
     "title": "Project checkpoints",
@@ -291,16 +302,9 @@
     "errorUrlRequired": "Server URL is required"
   },
   "basalt": {
-    "monitor": "Generation speed",
-    "test": "Benchmark",
     "recent": "Median · {{count}} agent requests",
     "perWindow": "tok/window",
     "accepted": "Accepted",
-    "ready": "Start the model and apply pending settings to benchmark.",
-    "explain": "Warm-up and 3 code requests up to 256 tokens each. No history or tools. Results show the median.",
-    "warm": "Warming up…",
-    "timeout": "Benchmark timed out after 5 minutes.",
-    "cancelled": "Benchmark stopped.",
     "elastic": "Auto",
     "fastRouting": "Turbo · skip low-ranked experts outside the GPU. May reduce accuracy.",
     "setup": "Basalt-Ada setup and import",
@@ -340,7 +344,7 @@
     "kvFormat": "KV cache format",
     "customVramReserve": "Custom VRAM reserve (MiB, empty = auto)",
     "autoCompactEnabled": "Auto-compact context",
-    "autoCompactPercent": "Auto-compact threshold: {{pct}}% (≈ {{tokens}} tokens)",
+    "autoCompactPercent": "Auto-compact threshold: {{pct}}% ({{tokens}} tokens)",
     "temperature": "Temperature",
     "topP": "Top P",
     "topK": "Top K (1–64)",

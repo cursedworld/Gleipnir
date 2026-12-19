@@ -1,7 +1,16 @@
 export interface Resources {
-  // All values are in MiB. Null means no usable GPU counter.
+  cpuPct?: number | null;
+  diskReadMb?: number | null;
+  diskWriteMb?: number | null;
+  gpuUtil?: number | null;
+  gpuTemp?: number | null;
+  gpuPower?: number | null;
+  gpuPowerLimit?: number | null;
+  pcieGen?: number | null;
+  pcieWidth?: number | null;
   gpuName?: string | null;
   computeCapability?: string | null;
+  // Memory in MiB. Null means no usable GPU counter.
   ramFree: number;
   ramTotal: number;
   vramFree: number | null;

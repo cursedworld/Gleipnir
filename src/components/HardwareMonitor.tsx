@@ -1,5 +1,7 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
+import { useAppStore } from "../store/appStore";
+import { speedSummary } from "../core/speedSummary";
 import { formatContextPreset } from "../core/settings";
 import type { StrataMetricsSnapshot } from "../core/strataMetrics";
 
@@ -11,7 +13,8 @@ const Sparkline: React.FC<{
   tone?: SparkTone;
 }> = ({ values, max, tone = "ok" }) => {
   const clean = values.filter((v) => Number.isFinite(v));
-  const series = clean.length >= 2 ? clean : clean.length === 1 ? [clean[0], clean[0]] : [0, 0];
+  if (!clean.length) return null;
+  const series = clean.length >= 2 ? clean : [clean[0], clean[0]];
 
   const width = 200;
   const height = 34;
@@ -63,6 +66,10 @@ function fmtCompactTokens(n: number): string {
 export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }> = ({ metrics }) => {
   const { t } = useTranslation();
 
+  const samples = useAppStore(s => s.performanceSamples);
+  const speed = React.useMemo(() => speedSummary(samples), [samples]);
+  const liveTps = useAppStore(s => s.settings.model.provider === "basalt" && s.isRunning ? s.liveTps : 0);
+
   if (!metrics) {
     return (
       <div className="hw-offline-card">
@@ -73,7 +80,7 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
 
   const { engine, live, totals, hardware: hw, history } = metrics;
 
-  const decodeNowOrAvg = live.state === "generating" && live.tokS !== null ? live.tokS : totals.avgDecodeTps;
+  const decodeNowOrAvg = liveTps || (live.state === "generating" && live.tokS !== null ? live.tokS : totals.avgDecodeTps);
   const prefillNowOrAvg =
     live.state !== "idle" && live.prefillTokSMean !== null
       ? live.prefillTokSMean
@@ -105,7 +112,7 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
   return (
     <div className="hw-grid">
       {/* 1. Model summary card */}
-      <div className="hw-card hw-card-model">
+      <div className="hw-card hw-card-wide">
         <div className="hw-card-head">
           <span className="hw-icon">ⓘ</span>
           <span>{t("monitor.model")}</span>
@@ -139,6 +146,20 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
             <span>{t("monitor.promptReused")}</span>
             <span className="mono">{totals.promptReusedPct !== null ? `${totals.promptReusedPct}%` : "—"}</span>
           </div>
+          {speed.tps != null && <div className="hw-kv-row">
+            <span>{t("basalt.recent", { count: samples.length })}</span>
+            <span className="mono">{speed.tps.toFixed(1)} t/s</span>
+          </div>}
+          {speed.ttft != null && <div className="hw-kv-row">
+            <span>TTFT</span><span className="mono">{(speed.ttft / 1000).toFixed(2)} s</span>
+          </div>}
+          {speed.acceptance != null && <div className="hw-kv-row">
+            <span>Draft · {t("basalt.accepted")}</span>
+            <span className="mono">{speed.accepted}/{speed.offered} ({speed.acceptance}%)</span>
+          </div>}
+          {speed.tokensPerWindow != null && <div className="hw-kv-row">
+            <span>{t("basalt.perWindow")}</span><span className="mono">{speed.tokensPerWindow.toFixed(2)}</span>
+          </div>}
           <div className="hw-kv-row">
             <span>{t("monitor.since")}</span>
             <span className="mono">
@@ -149,7 +170,7 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
       </div>
 
       {/* 2. Speed card (Decode + Prefill) */}
-      <div className="hw-card">
+      <div className="hw-card hw-card-wide">
         <div className="hw-card-head">
           <span className="hw-icon">◔</span>
           <span>{t("monitor.speed")}</span>
@@ -161,7 +182,7 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
               <span className="hw-unit"> t/s</span>
             </div>
             <div className="hw-sub">
-              {live.state === "generating" ? t("monitor.decodeNow") : t("monitor.decodeAvgLabel")}
+              {liveTps > 0 || live.state === "generating" ? t("monitor.decodeNow") : t("monitor.decodeAvgLabel")}
             </div>
             {totals.minDecodeTps !== null && totals.maxDecodeTps !== null && (
               <div className="hw-mini">
@@ -332,7 +353,7 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
       </div>
 
       {/* 11. Prompt Cache */}
-      <div className="hw-card">
+      <div className="hw-card hw-card-wide">
         <div className="hw-card-head">
           <span className="hw-icon">♻</span>
           <span>{t("monitor.promptCache")}</span>
@@ -342,7 +363,7 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
           <span className="hw-unit"> %</span>
         </div>
         <div className="hw-sub truncate">
-          {totals.promptTokens > 0
+          {totals.promptTokens > 0 && totals.promptReusedPct !== null
             ? t("monitor.cacheStats", {
                 reused: fmtCompactTokens(totals.reused),
                 prompt: fmtCompactTokens(totals.promptTokens),

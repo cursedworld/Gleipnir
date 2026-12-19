@@ -1,3 +1,4 @@
+import type { TurnActivity } from "./activity";
 import type { ReviewReport } from "./selfReview";
 import type { HostBridge } from "./bridge";
 import { pruneOldImagesInMessages } from "./context";
@@ -21,6 +22,7 @@ export type UiTimelineItem =
       id: string;
       kind: "user";
       continuation?: boolean;
+      activity?: TurnActivity;
       content: string;
       attachments?: ChatAttachment[];
       createdAt: number;

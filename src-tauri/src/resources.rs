@@ -9,6 +9,15 @@ pub struct Resources {
     vram_total: Option<u64>,
     gpu_name: Option<String>,
     compute_capability: Option<String>,
+    gpu_util: Option<f64>,
+    gpu_temp: Option<f64>,
+    gpu_power: Option<f64>,
+    gpu_power_limit: Option<f64>,
+    pcie_gen: Option<u8>,
+    pcie_width: Option<u8>,
+    cpu_pct: Option<f64>,
+    disk_read_mb: Option<f64>,
+    disk_write_mb: Option<f64>,
 }
 
 #[cfg(windows)]
@@ -33,6 +42,12 @@ struct Gpu {
     total: u64,
     name: String,
     capability: Option<String>,
+    util: Option<f64>,
+    temp: Option<f64>,
+    power: Option<f64>,
+    limit: Option<f64>,
+    pcie_gen: Option<u8>,
+    pcie_width: Option<u8>,
 }
 
 fn parse_gpu(text: &str) -> Option<Gpu> {
@@ -45,6 +60,12 @@ fn parse_gpu(text: &str) -> Option<Gpu> {
             .next()
             .filter(|v| v.parse::<f32>().is_ok())
             .map(String::from),
+        util: cols.next().and_then(|v| v.parse().ok()),
+        temp: cols.next().and_then(|v| v.parse().ok()),
+        power: cols.next().and_then(|v| v.parse().ok()),
+        limit: cols.next().and_then(|v| v.parse().ok()),
+        pcie_gen: cols.next().and_then(|v| v.parse().ok()),
+        pcie_width: cols.next().and_then(|v| v.parse().ok()),
     })
 }
 
@@ -65,12 +86,92 @@ async fn query_gpu(fields: &str) -> Option<Gpu> {
     parse_gpu(text)
 }
 
+#[cfg(windows)]
+fn system_rates() -> [Option<f64>; 3] {
+    use std::ptr::{null, null_mut};
+    use std::sync::{LazyLock, Mutex};
+    use windows_sys::Win32::System::Performance::*;
+
+    struct Query(PDH_HQUERY, [PDH_HCOUNTER; 3]);
+    // PDH handles belong to this process. The mutex serializes all access.
+    unsafe impl Send for Query {}
+    impl Drop for Query {
+        fn drop(&mut self) {
+            unsafe {
+                PdhCloseQuery(self.0);
+            }
+        }
+    }
+    // Rate counters require two samples. Keep one query across regular RAM polls.
+    static QUERY: LazyLock<Mutex<Option<Query>>> = LazyLock::new(|| {
+        let mut query = null_mut();
+        if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 {
+            return Mutex::new(None);
+        }
+        let counters = [
+            r"\Processor(_Total)\% Processor Time",
+            r"\PhysicalDisk(_Total)\Disk Read Bytes/sec",
+            r"\PhysicalDisk(_Total)\Disk Write Bytes/sec",
+        ]
+        .map(|path| {
+            let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
+            let mut counter = null_mut();
+            if unsafe { PdhAddEnglishCounterW(query, wide.as_ptr(), 0, &mut counter) } == 0 {
+                counter
+            } else {
+                null_mut()
+            }
+        });
+        Mutex::new(Some(Query(query, counters)))
+    });
+    let Ok(lock) = QUERY.try_lock() else {
+        return [None; 3];
+    };
+    let Some(query) = lock.as_ref() else {
+        return [None; 3];
+    };
+    if unsafe { PdhCollectQueryData(query.0) } != 0 {
+        return [None; 3];
+    }
+    query.1.map(|counter| {
+        let mut value = PDH_FMT_COUNTERVALUE::default();
+        if counter.is_null()
+            || unsafe {
+                PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, null_mut(), &mut value)
+            } != 0
+            || value.CStatus > 1
+        {
+            return None;
+        }
+        // PDH_FMT_DOUBLE selects the doubleValue field of the union.
+        Some(unsafe { value.Anonymous.doubleValue })
+    })
+}
+
 #[tauri::command]
 pub async fn system_resources() -> Result<Resources, String> {
-    let gpu = match query_gpu("--query-gpu=memory.free,memory.total,name,compute_cap").await {
+    // Optional rate counters must not block the memory guard on a slow PDH provider.
+    #[cfg(windows)]
+    let rates = tokio::task::spawn_blocking(system_rates);
+    let basic = "--query-gpu=memory.free,memory.total,name";
+    let fields = format!(
+        "{basic},compute_cap,utilization.gpu,temperature.gpu,power.draw,power.limit,pcie.link.gen.current,pcie.link.width.current"
+    );
+    let gpu = match query_gpu(&fields).await {
         Some(info) => Some(info),
-        None => query_gpu("--query-gpu=memory.free,memory.total,name").await,
+        None => match query_gpu(&format!("{basic},compute_cap")).await {
+            Some(info) => Some(info),
+            None => query_gpu(basic).await,
+        },
     };
+    #[cfg(windows)]
+    let [cpu_pct, read, write] = tokio::time::timeout(std::time::Duration::from_millis(100), rates)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let [cpu_pct, read, write]: [Option<f64>; 3] = [None; 3];
     let (ram_free, ram_total) = ram()?;
     Ok(Resources {
         ram_free,
@@ -78,6 +179,15 @@ pub async fn system_resources() -> Result<Resources, String> {
         vram_free: gpu.as_ref().map(|p| p.free),
         vram_total: gpu.as_ref().map(|p| p.total),
         gpu_name: gpu.as_ref().map(|p| p.name.clone()),
+        gpu_util: gpu.as_ref().and_then(|p| p.util),
+        gpu_temp: gpu.as_ref().and_then(|p| p.temp),
+        gpu_power: gpu.as_ref().and_then(|p| p.power),
+        gpu_power_limit: gpu.as_ref().and_then(|p| p.limit),
+        pcie_gen: gpu.as_ref().and_then(|p| p.pcie_gen),
+        pcie_width: gpu.as_ref().and_then(|p| p.pcie_width),
+        cpu_pct,
+        disk_read_mb: read.map(|v| v / 1048576.0),
+        disk_write_mb: write.map(|v| v / 1048576.0),
         compute_capability: gpu.and_then(|p| p.capability),
     })
 }
@@ -90,6 +200,15 @@ mod tests {
         let gpu = parse_gpu("10564, 12282, NVIDIA GeForce RTX 4070 SUPER, 8.9").unwrap();
         assert_eq!((gpu.free, gpu.total), (10564, 12282));
         assert_eq!(gpu.capability.as_deref(), Some("8.9"));
+        let extended = parse_gpu("10, 20, GPU, 8.9, 95, 51.75, N/A, 220.00, 4, 16").unwrap();
+        assert_eq!(
+            (extended.util, extended.temp, extended.power),
+            (Some(95.0), Some(51.75), None)
+        );
+        assert_eq!(
+            (extended.limit, extended.pcie_width),
+            (Some(220.0), Some(16))
+        );
         assert!(parse_gpu("10, 20, GPU").unwrap().capability.is_none());
         assert!(parse_gpu("N/A, 20, unknown, 8.9").is_none());
     }
