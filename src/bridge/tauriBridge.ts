@@ -1,8 +1,10 @@
 import { homeDir } from "@tauri-apps/api/path";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import type {
+  BasaltInstallation,
+  BasaltSetup,
   DirEntry,
   FileStat,
   HostBridge,
@@ -140,6 +142,16 @@ export class TauriBridge implements HostBridge {
 
   async onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn> {
     return listen<McpExitEvent>("mcp-exit", (e) => cb(e.payload));
+  }
+
+  basaltSetup(options: BasaltSetup, onProgress: (line: string) => void): Promise<BasaltInstallation> {
+    const progress = new Channel<string>();
+    progress.onmessage = onProgress;
+    return invoke("basalt_setup", { ...options, progress });
+  }
+
+  basaltCancel(): Promise<void> {
+    return invoke("basalt_cancel");
   }
 
   systemResources(): Promise<import("../core/resourceGuard").Resources> {

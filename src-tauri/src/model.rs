@@ -14,7 +14,7 @@ use crate::shell::kill_process_tree;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
 #[cfg(windows)]
-fn track_process(child: &tokio::process::Child) -> std::io::Result<OwnedHandle> {
+pub(crate) fn track_process(child: &tokio::process::Child) -> std::io::Result<OwnedHandle> {
     use windows_sys::Win32::System::JobObjects::*;
     let process = child
         .raw_handle()

@@ -1,3 +1,4 @@
+mod basalt;
 mod checkpoints;
 mod project_index;
 mod resources;
@@ -26,11 +27,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
+        .manage(basalt::Setup::default())
         .manage(shell::ShellManager::default())
         .manage(mcp::McpManager::default())
         .manage(model::ModelManager::default())
         .invoke_handler(tauri::generate_handler![
             get_app_data_dir,
+            basalt::basalt_setup,
+            basalt::basalt_cancel,
             project_index::project_index,
             checkpoints::checkpoint,
             resources::system_resources,

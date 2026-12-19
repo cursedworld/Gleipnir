@@ -59,7 +59,20 @@ export interface McpExitEvent {
 
 export type UnlistenFn = () => void;
 
+export interface BasaltSetup {
+  root: string;
+  action: "install" | "pack" | "convert";
+  gguf?: string;
+  donor?: string;
+}
+export interface BasaltInstallation {
+  exe: string;
+  pack: string | null;
+}
+
 export interface HostBridge {
+  basaltSetup?(options: BasaltSetup, progress: (line: string) => void): Promise<BasaltInstallation>;
+  basaltCancel?(): Promise<void>;
   getAppDataDir(): Promise<string>;
   getHomeDir?(): Promise<string>;
 
