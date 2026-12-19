@@ -444,22 +444,13 @@ export const SettingsModal: React.FC = () => {
 
                 <label className="form-field">
                   <span>{t("settings.specTokens")}</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="8"
-                    className="text-input"
-                    value={draft.model.specTokens}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        model: {
-                          ...draft.model,
-                          specTokens: Math.max(0, Math.min(8, Number(e.target.value) || 0)),
-                        },
-                      })
-                    }
-                  />
+                  <select className="text-input" value={draft.model.specTokens}
+                    onChange={(e) => setDraft({
+                      ...draft, model: { ...draft.model, specTokens: Number(e.target.value) },
+                    })}>
+                    <option value={0}>{t("settings.draftAuto")}</option>
+                    {[2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}
+                  </select>
                 </label>
               </div>
 
@@ -472,11 +463,12 @@ export const SettingsModal: React.FC = () => {
                     min="0"
                     max="1"
                     className="text-input"
-                    value={draft.model.draftConf}
+                    placeholder={t("settings.draftAuto")}
+                    value={draft.model.draftConf < 0 ? "" : draft.model.draftConf}
                     onChange={(e) =>
                       setDraft({
                         ...draft,
-                        model: { ...draft.model, draftConf: Number(e.target.value) },
+                        model: { ...draft.model, draftConf: e.target.value === "" ? -1 : Number(e.target.value) },
                       })
                     }
                   />

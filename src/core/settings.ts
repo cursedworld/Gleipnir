@@ -10,7 +10,7 @@ export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
 
-export const CURRENT_SETTINGS_VERSION = 3;
+export const CURRENT_SETTINGS_VERSION = 4;
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
@@ -88,8 +88,8 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
       minP: 0,
       thinkingEffort: "high",
       reasoningBudgetTokens: 0,
-      draftConf: 0.35,
-      specTokens: 2,
+      draftConf: -1,
+      specTokens: 0,
       idleUnloadS: 0,
       lazyLoad: false,
       fitMaxTokens: true,
@@ -426,8 +426,8 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     maxSteps: 120,
     thinkingEffort: "off",
     reasoningBudgetTokens: 0,
-    draftConf: 0.35,
-    specTokens: 2,
+    draftConf: -1,
+    specTokens: 0,
     idleUnloadS: 0,
     lazyLoad: false,
     fitMaxTokens: true,
@@ -555,6 +555,17 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
             thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, mergedModel.thinkingEffort),
           }))
         : [profileFromModelSettings("model_default", "Qwen4-35B-A3B (Strata)", mergedModel)];
+
+    // Prior default 2 was a plain GGUF placeholder ignored by DFlash2.
+    // Leave manually tuned windows and confidence values intact.
+    if (prevVersion < 4) {
+      for (const profile of rawModels) {
+        if (profile.provider === "strata" && /qwen4/i.test(profile.scriptPath)) {
+          if (profile.specTokens === 2) profile.specTokens = 0;
+          if (profile.draftConf === 0.35) profile.draftConf = -1;
+        }
+      }
+    }
 
     const activeModelId =
       parsed.activeModelId && rawModels.some((m) => m.id === parsed.activeModelId)

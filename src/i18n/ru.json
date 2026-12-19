@@ -323,6 +323,7 @@
     "thinkingEffort": "Уровень размышлений (Thinking)",
     "reasoningBudget": "Лимит токенов размышлений (0 = без лимита)",
     "specTokens": "Спекулятивных токенов (--spec)",
+    "draftAuto": "Авто · DFlash2",
     "draftConf": "Порог драфтера (--draft-conf)",
     "idleUnloadS": "Автовыгрузка при простое (сек, 0 = выкл.)",
     "engineSilenceS": "Таймаут тишины движка (сек)",

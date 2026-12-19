@@ -10,6 +10,7 @@ import {
   CONTEXT_PRESETS,
   formatContextPreset,
   getDefaultSettings,
+  loadSettings,
   syncActiveModelSettings,
 } from "../settings";
 
@@ -35,7 +36,8 @@ function makeMockBridge() {
       "--spec",
       "2",
     ],
-    user_args: ["--draft-conf", "0.35"],
+    drafting: "dflash2",
+    user_args: ["--draft-conf", "0.35", "--spec", "3", "--custom", "value"],
   });
   files.set(sourceProfilePath, originalJson);
 
@@ -164,6 +166,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(flagValue(args, "--expert-cache")).toBe("auto");
     expect(flagValue(args, "--vram-reserve-mib")).toBe("896");
     expect(flagValue(args, "--spec")).toBe("4");
+    expect(active.user_args).toEqual(["--custom", "value", "--spec", "4", "--draft-conf", "0.45"]);
     expect(flagValue(active.user_args as string[], "--draft-conf")).toBe("0.45");
     expect(active.sampling).toEqual({ temperature: 0.7, top_p: 0.9, top_k: 40, min_p: 0.05 });
     expect(active.effort).toBe("low");
@@ -177,6 +180,23 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(active.api_monitor).toBe(true);
 
     // Original file completely untouched
+    expect(files.get(sourceProfilePath)).toBe(originalJson);
+  });
+
+  it("lets Strata select a window and confidence for the current GPU on legacy defaults", async () => {
+    const { bridge, files, sourceProfilePath, originalJson } = makeMockBridge();
+    const dir = await bridge.getAppDataDir();
+    const legacy = { ...getDefaultSettings(dir).models[0], specTokens: 2, draftConf: 0.35 };
+    files.set(dir + "\\settings.json", JSON.stringify({ settingsVersion: 3, models: [
+      legacy, { ...legacy, id: "manual", specTokens: 8, draftConf: 0.6 },
+    ] }));
+    const settings = await loadSettings(bridge);
+    expect(settings.model).toMatchObject({ specTokens: 0, draftConf: -1 });
+    expect(settings.models[1]).toMatchObject({ specTokens: 8, draftConf: 0.6 });
+    await prepareStrataLauncher(bridge, "D:\\test-models\\Qwen4\\Start Qwen4.cmd", settings.model);
+    const active = JSON.parse(files.get(dir + "\\profiles\\qwen4-active.json")!);
+    expect(active.user_args).toEqual(["--custom", "value"]);
+    expect(flagValue(active.args, "--spec")).toBe("2");
     expect(files.get(sourceProfilePath)).toBe(originalJson);
   });
 

@@ -323,6 +323,7 @@
     "thinkingEffort": "Thinking effort",
     "reasoningBudget": "Reasoning token budget (0 = unlimited)",
     "specTokens": "Speculative draft tokens (--spec)",
+    "draftAuto": "Auto · DFlash2",
     "draftConf": "Drafter confidence (--draft-conf)",
     "idleUnloadS": "Idle unload timeout (sec, 0 = never)",
     "engineSilenceS": "Engine silence timeout (sec)",

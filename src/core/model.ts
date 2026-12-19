@@ -228,24 +228,35 @@ export async function prepareStrataLauncher(
     "--conversation-cache-mib",
     String(plan.conversationCacheMib),
   );
-  if (typeof opts.specTokens === "number" && opts.specTokens >= 1) {
-    activeArgs = upsertCliFlag(activeArgs, "--spec", String(Math.floor(opts.specTokens)));
+  const dflash = String(profile.drafting).toLowerCase() === "dflash2";
+  let userArgs = Array.isArray(profile.user_args) ? profile.user_args.map(String) : [];
+  // Strata rebuilds its DFlash2 flags on launch. Only user_args pins the
+  // window and confidence. Keep the original plain GGUF window for fallback.
+  const clearFlag = (flag: string) => {
+    userArgs = userArgs.filter((arg, i, args) =>
+      arg !== flag && !arg.startsWith(flag + "=") && !(args[i - 1] === flag && !arg.startsWith("--")));
+  };
+  if (opts.specTokens !== undefined) {
+    clearFlag("--spec");
+    const window = Math.min(8, Math.floor(opts.specTokens));
+    if (window >= (dflash ? 2 : 1)) {
+      activeArgs = upsertCliFlag(activeArgs, "--spec", String(window));
+      if (dflash) userArgs.push("--spec", String(window));
+    }
   }
-  if (!activeArgs.includes("--kv-grow")) {
-    activeArgs.push("--kv-grow");
-  }
+  if (!activeArgs.includes("--kv-grow")) activeArgs.push("--kv-grow");
 
+  if (opts.draftConf !== undefined) {
+    clearFlag("--draft-conf");
+    if (opts.draftConf >= 0 && opts.draftConf <= 1) {
+      userArgs.push("--draft-conf", String(opts.draftConf));
+    }
+  }
   const activeProfile: Record<string, unknown> = {
     ...profile,
     args: activeArgs,
+    user_args: userArgs,
   };
-
-  if (typeof opts.draftConf === "number" && Number.isFinite(opts.draftConf)) {
-    const existingUserArgs = Array.isArray(profile.user_args)
-      ? (profile.user_args as string[]).map(String)
-      : [];
-    activeProfile.user_args = upsertCliFlag(existingUserArgs, "--draft-conf", String(opts.draftConf));
-  }
 
   const sampling: Record<string, number> = {};
   if (typeof opts.temperature === "number") sampling.temperature = opts.temperature;
