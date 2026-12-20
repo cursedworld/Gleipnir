@@ -22,7 +22,7 @@ import { ToolLoopGuard } from "./loopGuard";
 import type { ExecutionPolicy, ThinkingEffort } from "./settings";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { prepareCall, readBatch } from "./toolDispatch";
-import { buildToolList } from "./tools/registry";
+import { buildToolList, toolCatalog } from "./tools/registry";
 import {
   normalizeToolOutput,
   toToolDefinition,
@@ -163,6 +163,7 @@ export interface RunAgentOptions {
   skillsSection?: string;
   smartContext?: boolean;
   hooks?: Hooks;
+  task?: string;
   projectContext?: string;
   discoveryHints?: string;
   environment?: string;
@@ -228,9 +229,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     extraTools: opts.extraTools,
     filter: effectiveFilter,
   });
-  const toolMap = new Map<string, AgentTool>(tools.map((t) => [t.name, t]));
-  const toolDefs = tools.map(toToolDefinition);
-  const toolSchemaTokens = toolDefs.length > 0 ? estimateTokens(JSON.stringify(toolDefs)) : 0;
+  const catalog = toolCatalog(tools, opts.smartContext === false ? undefined : opts.task);
+  let toolDefs = catalog.map(toToolDefinition);
+  let toolSchemaTokens = toolDefs.length ? estimateTokens(JSON.stringify(toolDefs)) : 0;
+  const toolMap = new Map<string, AgentTool>(catalog.map((t) => [t.name, t]));
 
   const composeSystemPrompt = (memSection?: string): string =>
     opts.systemPromptOverride ??
@@ -424,12 +426,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         ? opts.visionTokensPerImage
         : DEFAULT_VISION_TOKENS_PER_IMAGE;
 
-    const select = opts.smartContext === false
+    const selector = () => opts.smartContext === false
       ? (msgs: ChatMessage[]) => ({
           messages: msgs, saved: 0, files: 0,
           used: estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens,
         })
-      : createContextSelector(maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "", opts.discoveryHints);
+      : createContextSelector(maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "", opts.discoveryHints, opts.workspacePath);
+    let select = selector();
 
     let anchoredServerPromptTokens: number | null = null;
     let anchoredHeuristicAtPrompt = 0;
@@ -449,6 +452,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         break;
       }
       stepsUsed = step + 1;
+      if (catalog.length !== toolDefs.length) {
+        for (const tool of catalog) toolMap.set(tool.name,tool);
+        toolDefs = catalog.map(toToolDefinition);
+        toolSchemaTokens = estimateTokens(JSON.stringify(toolDefs));
+        select = selector();
+      }
 
       // Retire the previous streaming peak when the projected request shrinks.
       const projected = select(messages);
@@ -605,7 +614,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           const feedback = await verify(toolCtx, stepsUsed + 1 < maxSteps,
             async () => { await opts.onCheckpoint?.([...messages], "verification"); });
           if (feedback && !opts.signal?.aborted) {
-            messages.push({ role: "user", content: feedback });
+            messages.push({ role: "user", name: "gleipnir_feedback", content: feedback });
             await opts.onCheckpoint?.([...messages]);
             continue;
           }

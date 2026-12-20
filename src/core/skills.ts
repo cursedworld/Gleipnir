@@ -265,6 +265,15 @@ export function searchSkills(
   return scored.slice(0, limit).map((s) => s.skill);
 }
 
+export function taskSkills(skills: SkillEntry[], task: string, maxContext: number, smart: boolean) {
+  const budget = skillBudget(maxContext, smart);
+  if (!smart || !task.trim()) return formatSkillsForPrompt(skills, budget, task);
+  const query = task.slice(0,2000).replace(/(?:^|\s)(?:the|and|this|that|with|для|как|или|это|мне|при)(?=\s|$)/gi, " ");
+  const matches = searchSkills(skills,query,8);
+  const selected = formatSkillsForPrompt(matches,budget,query);
+  return { ...selected, omittedCount: skills.filter(s=>s.enabled).length - selected.included.length };
+}
+
 export function createSkillSearchTool(getSkills: () => SkillEntry[]): AgentTool {
   return {
     name: "skill_search",

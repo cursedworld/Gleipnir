@@ -1,11 +1,12 @@
+import { createMemoryTools } from "./tools/memoryTools";
 import { createCodeTools } from "./tools/codeTools";
 import { createIndexTool, createMapTool } from "./projectIndex";
 import { createCallMcpTool, createMcpDirectTools, planMcp, type McpEntry } from "./mcp";
 import { estimateMessageTokens } from "./context";
 import { estimateTokens, type ChatMessage } from "./llm";
-import { createSkillSearchTool, formatSkillsForPrompt, skillBudget, type SkillEntry } from "./skills";
+import { createSkillSearchTool, taskSkills, type SkillEntry } from "./skills";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
-import { buildToolList } from "./tools/registry";
+import { buildToolList, toolCatalog } from "./tools/registry";
 import { toToolDefinition, type AgentTool } from "./tools/types";
 import { createWebTools } from "./tools/webTools";
 
@@ -84,7 +85,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const systemPromptTokens = estimateTokens(basePrompt);
 
   const smart = input.smartContext !== false;
-  const formattedSkills = formatSkillsForPrompt(input.skills, skillBudget(maxContext, smart), smart ? "" : input.task);
+  const formattedSkills = taskSkills(input.skills,input.task ?? "",maxContext,smart);
   const skillsTokens = formattedSkills.text
     ? estimateTokens(`${SKILLS_HEADER}${formattedSkills.text}`)
     : 0;
@@ -97,14 +98,17 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     : 0;
 
   const extraSystemTools: AgentTool[] = [createSkillSearchTool(() => input.skills)];
+  extraSystemTools.push(...createMemoryTools({
+    getChatPinned: () => "", setChatPinned: () => {}, autoLearnEnabled: false, onMemoryChanged: async () => {},
+  }));
   if (input.workspacePath) extraSystemTools.push(createIndexTool(), createMapTool(), ...createCodeTools());
   if (input.webSearchEnabled) {
     extraSystemTools.push(...createWebTools());
   }
-  const systemToolDefs = buildToolList({
+  const systemToolDefs = toolCatalog(buildToolList({
     mode: input.mode,
     extraTools: extraSystemTools,
-  }).map(toToolDefinition);
+  }), smart ? input.task : undefined).map(toToolDefinition);
   const systemToolsTokens =
     systemToolDefs.length > 0 ? estimateTokens(JSON.stringify(systemToolDefs)) : 0;
 

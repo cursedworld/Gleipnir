@@ -64,8 +64,7 @@ import {
 } from "../core/settings";
 import {
   createSkillSearchTool,
-  formatSkillsForPrompt,
-  skillBudget,
+  taskSkills,
   searchSkills,
   getSkillRootsForWorkspace,
   loadSkills,
@@ -898,8 +897,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().reloadSkills(true),
     ]);
     const skills = get().skills;
-    const skillsPrompt = formatSkillsForPrompt(skills,
-      skillBudget(settings.model.maxContext, settings.smartContext), settings.smartContext ? "" : task);
+    const skillsPrompt = taskSkills(skills,task,settings.model.maxContext,settings.smartContext);
     set({ memoryBundle: initialMemory });
 
     const extraTools = [
@@ -1337,6 +1335,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         skillsSection: skillsPrompt.text,
         smartContext: settings.smartContext,
         hooks: settings.hooks,
+        task,
         projectContext,
         discoveryHints: hints.join("\n").slice(0, 500),
         environment,

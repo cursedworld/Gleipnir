@@ -903,3 +903,41 @@ describe("agent loop approval deny", () => {
     expect(parts.some((p) => p.type === "image_url")).toBe(true);
   });
 });
+
+describe("adaptive tooling and stale context", () => {
+  it("reclaims an obsolete read only after a successful write, including on a live cache hit", () => {
+    const msgs: ChatMessage[] = [{role:"user",content:"fix it"}];
+    const select = createContextSelector(32000, 50, 512, "", "", "E:/ws");
+    function add(id:string, name:string, path:string, output:string) {
+      msgs.push({role:"assistant",content:"",tool_calls:[{id,type:"function",function:{
+        name, arguments: JSON.stringify({Path:path}),
+      }}]}, {role:"tool",tool_call_id:id,content:output});
+    }
+    add("1","read_file","src/a.ts","File: a.ts\nold text");
+    select(msgs);
+    add("2","edit_file","src/a.ts","Error editing a.ts");
+    expect(select(msgs).messages[2].content).toContain("old text");
+    add("3","edit_file","E:/WS/src/a.ts","Applied 1 edit(s) to file");
+    expect(select(msgs).messages[2].content).toContain("Outdated");
+    expect(msgs[2].content).toContain("old text");
+    msgs.push({role:"user",content:"next"});
+    expect(createContextSelector(32000,50,512,"","","E:/ws")(msgs).messages[2].content).toContain("Outdated");
+  });
+
+  it("loads a missing schema without widening permissions or executing anything", async () => {
+    const {llm,seenCalls} = createScriptedLlm([
+      {toolCalls:[{id:"1",name:"load_tools",argumentsRaw:'{"Names":"write_artifact"}'}]},
+      {toolCalls:[{id:"2",name:"load_tools",argumentsRaw:'{"Names":"write_file"}'}]},
+      {content:"ok"},
+    ]);
+    const {bridge,files} = createMemoryBridge();
+    const result = await runAgent({bridge,llm,model:"fake",baseUrl:"http://test",workspacePath:"E:/ws",
+      artifactsDir:"E:/tmp",conversationId:"1",mode:"plan",task:"hi",messages:[{role:"user",content:"hi"}]});
+    const names = seenCalls.map(c => c.tools?.map(t => t.function.name));
+    expect(names[0]).not.toContain("write_artifact");
+    expect(names[1]).toContain("write_artifact");
+    expect(names[2]).not.toContain("write_file");
+    expect(result.messages.some(m=>String(m.content).includes("Unknown or unavailable tool"))).toBe(true);
+    expect(files.size).toBe(0);
+  });
+});
