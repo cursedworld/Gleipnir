@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import type { DraftStatus } from "../core/bridge";
-import { BASALT_PACK, BASALT_ROOT, SWIFT_PACK, basenameOfPath, samePack } from "../core/settings";
+import { BASALT_PACK, BASALT_ROOT, SWIFT_PACK, basenameOfPath, samePack, installedEngines } from "../core/settings";
 import { useAppStore } from "../store/appStore";
 
 export function useDraftStatus(pack?: string) {
@@ -28,6 +28,9 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const prepare = useAppStore(s => s.setupBasalt);
   const bridge = useAppStore(s => s.bridge);
   const selected = useAppStore(s => s.settings.model.basaltModelPath);
+  const profile = useAppStore(s => s.settings.models.find(m => m.id === s.settings.activeModelId));
+  const change = useAppStore(s => s.updateModelProfile);
+  const [engines, setEngines] = useState<Awaited<ReturnType<typeof installedEngines>>>([]);
   const [chosenRoot, setRoot] = useState<string>();
   const [choice, setChoice] = useState<"q5" | "swift">();
   const activeSwift = samePack(basenameOfPath(selected ?? ""), SWIFT_PACK);
@@ -35,6 +38,14 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const root = chosenRoot ?? selected?.replace(/\//g, "\\").match(/^(.*\\Basalt-Ada)\\models\\/i)?.[1] ?? BASALT_ROOT;
   const filename = variant === "swift" ? SWIFT_PACK : BASALT_PACK;
   const status = useDraftStatus(`${root}\\models\\${filename}`);
+  useEffect(() => {
+    let active = true;
+    setEngines([]);
+    if (profile?.provider === "basalt" && !setup.running)
+      void installedEngines(bridge, root).then(list => { if (active) setEngines(list); });
+    return () => { active = false; };
+  }, [bridge, root, setup.running, profile?.provider]);
+  const current = engines.find(e => samePack(profile?.scriptPath, e.exe));
   useEffect(() => {
     setChoice(undefined);
     setRoot(undefined);
@@ -55,6 +66,18 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
     <summary>{t("basalt.setup")}{setup.running && " …"}</summary>
     <div className="basalt-actions">
       <div className="muted">{t("basalt.need")}</div>
+      {profile?.provider === "basalt" && engines.length > 0 && <label className="form-field">
+        <span>{t("basalt.engine")}</span>
+        <select className="text-input" disabled={disabled} value={current?.exe ?? ""}
+          onChange={event => {
+            const engine = engines.find(e => e.exe === event.target.value);
+            if (engine) void change({...profile, scriptPath:engine.exe});
+          }}>
+          {!current && <option value="">{profile.scriptPath}</option>}
+          {engines.map(e => <option key={e.exe} value={e.exe}>{e.name}</option>)}
+        </select>
+        <small className="muted">{t("basalt.engineInfo")}</small>
+      </label>}
       <button className="btn btn-secondary btn-xs basalt-path" disabled={disabled}
         title={t("basalt.folder")} onClick={() => void choose()}>{root} …</button>
       <select className="text-input" aria-label={t("basalt.variant")} value={variant}

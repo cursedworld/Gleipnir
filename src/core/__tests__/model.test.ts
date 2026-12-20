@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HostBridge } from "../bridge";
+import { ADA_BINARY, basaltConfig } from "../basalt";
 import {
   computeVramPlan,
   ModelManager,
@@ -7,7 +8,7 @@ import {
   prepareStrataLauncher,
 } from "../model";
 import {
-  BASALT_ROOT, BASALT_RELEASE, BASALT_PACK, SWIFT_PACK,
+  BASALT_ROOT, BASALT_RELEASE, BASALT_PACK, SWIFT_PACK, installedEngines,
   CONTEXT_PRESETS,
   formatContextPreset,
   getDefaultSettings,
@@ -584,6 +585,32 @@ describe("Basalt-Ada Qwen4", () => {
     expect(eco).not.toHaveProperty("conversation-cache-mib");
     Object.assign(memory, { computeCapability: "8.6" });
     expect((await new ModelManager(bridge, config).start()).error).toContain("SM 8.9");
+  });
+
+  it("keeps official and previous engines available alongside the tuned Ada build", async () => {
+    const {bridge,files,calls} = fixture();
+    for (const release of [BASALT_RELEASE,"basalt-v0.9.0-ada.1-windows-x64"]) {
+      const root = BASALT_ROOT + "\\" + release;
+      for (const part of [".gleipnir-installed","bin\\basalt.exe",".venv\\Scripts\\python.exe"])
+        files.set(root + "\\" + part, "");
+    }
+    const tuned = BASALT_ROOT + "\\" + BASALT_RELEASE + "\\bin\\" + ADA_BINARY;
+    files.set(tuned,"");
+    const engines = await installedEngines(bridge,BASALT_ROOT);
+    expect(engines.map(e => e.exe)).toEqual([expect.stringContaining(BASALT_RELEASE),tuned,expect.stringContaining("0.9.0")]);
+    expect(calls).toEqual([]);
+  });
+
+  it("limits expert transfers independently from the KV reserve and keeps speculation off when requested", () => {
+    const {config,memory} = fixture();
+    const run = (free: number, specTokens = 8) => basaltConfig({...config,scriptPath:"E:/bin/"+ADA_BINARY,specTokens},
+      {...memory,vramFree:free},"profile",false).models[0];
+    expect(run(10100)).toMatchObject({"adapt-swaps":32,spec:8,"vram-reserve-mib":768});
+    expect(run(7600)).toMatchObject({"adapt-swaps":16,spec:6});
+    expect(run(4900,0)).toMatchObject({"adapt-swaps":8,spec:0,"suffix-draft":0});
+    expect(run(4900,2).spec).toBe(2);
+    expect(() => run(10100,NaN)).toThrow("spec");
+    expect(basaltConfig(config,memory,"profile",false).models[0]).not.toHaveProperty("adapt-swaps");
   });
 
   it("refuses unsafe or incompatible launches before spawning anything", async () => {

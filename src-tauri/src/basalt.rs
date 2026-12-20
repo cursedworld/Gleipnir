@@ -172,6 +172,16 @@ async fn run(
     if matches!(action, Action::Pack | Action::Draft | Action::Restore) {
         cmd.env("GLEIPNIR_DRAFT_CODE", include_str!("basalt_draft.py"));
     }
+    cmd.env_remove("GLEIPNIR_ADA_SOURCE")
+        .env_remove("GLEIPNIR_ADA_SHA256");
+    if let Some(digest) = option_env!("GLEIPNIR_ADA_SHA256") {
+        let payload = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("ada")
+            .join("basalt-gleipnir-sm89-014.exe");
+        cmd.env("GLEIPNIR_ADA_SOURCE", payload)
+            .env("GLEIPNIR_ADA_SHA256", digest);
+    }
     let mut child = cmd
         .kill_on_drop(true)
         .args([

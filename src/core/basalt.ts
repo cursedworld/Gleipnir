@@ -1,6 +1,11 @@
 import type { ModelConfig } from "./model";
 import { vramReserve, type Resources } from "./resourceGuard";
 
+export const ADA_BINARY = "basalt-gleipnir-sm89-014.exe";
+export function isTunedAda(path: string) {
+  return path.replace(/\\/g, "/").toLowerCase().endsWith("/" + ADA_BINARY);
+}
+
 // Server config v2, one Qwen4-35B-A3B pack. The engine verifies all proposals
 // (including prompt lookups) and manages the adaptive expert tier itself.
 export function basaltConfig(
@@ -39,10 +44,17 @@ export function basaltConfig(
     memory.vramTotal != null && memory.vramTotal <= 16384 && spare >= 8192 + hostMiB;
   // Basalt's native policy chooses a window per verify pass within this ceiling.
   // Leave room for expert routing on low-headroom cards, preserving Off.
+  const tuned = isTunedAda(config.scriptPath);
   const requested = config.specTokens ?? 8;
-  const ceiling = eco ? 4 : available > 0 && available < 7168 ? 6 : 8;
+  if (!Number.isSafeInteger(requested) || requested < 0) throw new Error("Basalt-Ada: invalid spec");
+  const constrained = eco || available < 5120;
+  const ceiling = constrained ? 4 : available < 7168 ? 6 : 8;
   const spec = requested === 0 ? 0 : Math.min(ceiling, Math.max(2, Math.floor(requested)));
-  const cache = !eco && spare - (stream ? hostMiB : 0) >= 12288 ? 256 : 0;
+  const freeHost = spare - (stream ? hostMiB : 0);
+  const cache = !eco && freeHost >= 12288 ? 256 : 0;
+  // The hot expert tier still uses the engine's measured fit. Bound host
+  // staging and PCIe churn separately, including long-context KV spill.
+  const swaps = constrained || freeHost < 6144 ? 8 : freeHost < 10240 || available < 7168 ? 16 : 32;
   return {
     version: 2,
     server: { host: "127.0.0.1", port: Number(endpoint.port), ...(config.lazyLoad && { lazy: true }) },
@@ -53,6 +65,7 @@ export function basaltConfig(
       ...(stream && { "kv-resident": hotTokens }),
       ...(cache && { "conversation-cache-mib": cache }),
       "adapt-every": 1,
+      ...(tuned && { "adapt-swaps": swaps }),
       ...(config.fastRouting && { "route-tail-skip": true }),
       "ram-reserve-mib": ramReserve,
       "vram-reserve-mib": reserve,

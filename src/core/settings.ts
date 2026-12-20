@@ -1,6 +1,7 @@
 import packs from "../../src-tauri/src/basalt_packs.json";
 import type { HostBridge } from "./bridge";
 import { DEFAULT_MODEL_CONFIG } from "./model";
+import { ADA_BINARY } from "./basalt";
 
 export type ApprovalPolicy = "ask" | "auto";
 export type ExecutionPolicy = "review" | "auto" | "turbo";
@@ -555,7 +556,25 @@ function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): Thinki
 }
 
 export const BASALT_ROOT = "D:\\test-models\\Basalt-Ada";
-export const BASALT_RELEASE = "basalt-v0.9.0-ada.1-windows-x64";
+export const BASALT_RELEASE = "basalt-v0.10.0-ada.1-windows-x64";
+const LEGACY_RELEASE = "basalt-v0.9.0-ada.1-windows-x64";
+
+export async function installedEngines(bridge: HostBridge, root: string) {
+  const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
+  const engines: { name: string; exe: string }[] = [];
+  for (const release of [BASALT_RELEASE, LEGACY_RELEASE]) {
+    const dir = joinPath(root, release);
+    if (!await exists(joinPath(dir, ".gleipnir-installed")) ||
+        !await exists(joinPath(dir, ".venv", "Scripts", "python.exe"))) continue;
+    const exe = joinPath(dir, "bin", "basalt.exe");
+    if (!await exists(exe)) continue;
+    engines.push({ name: release === BASALT_RELEASE ? "Basalt-Ada 0.10.0" : "Basalt-Ada 0.9.0", exe });
+    const ada = joinPath(dir, "bin", ADA_BINARY);
+    if (release === BASALT_RELEASE && await exists(ada))
+      engines.push({name: "Gleipnir CUDA · 4070 SUPER · SM 8.9", exe: ada});
+  }
+  return engines;
+}
 export const BASALT_PACK = packs.q5.file;
 export const SWIFT_PACK = packs.swift.file;
 
@@ -596,12 +615,10 @@ export function basaltProfile(exe: string, pack: string, current: AppSettings["m
 // Discover this PC's prepared pack once. Never start a newly discovered model
 // automatically or keep re-adding a profile after the user deletes it.
 async function discoverBasalt(bridge: HostBridge, settings: AppSettings, discoverStock = true): Promise<AppSettings> {
-  const dir = joinPath(BASALT_ROOT, BASALT_RELEASE);
-  const exe = joinPath(dir, "bin", "basalt.exe");
+  const exe = (await installedEngines(bridge, BASALT_ROOT))[0]?.exe;
   const pack = joinPath(BASALT_ROOT, "models", BASALT_PACK);
   const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
-  if (!await exists(joinPath(dir, ".gleipnir-installed")) || !await exists(exe) ||
-      !await exists(joinPath(dir, ".venv", "Scripts", "python.exe"))) return settings;
+  if (!exe) return settings;
   const models = settings.models.slice();
   const installed = async (path: string) => {
     if (!bridge.basaltDraftStatus) {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { computeVramPlan } from "../core/model";
+import { isTunedAda } from "../core/basalt";
 import {
   CONTEXT_PRESETS,
   formatContextPreset,
@@ -477,13 +478,14 @@ export const ModelTab: React.FC = () => {
             <div className="vram-plan-title">{t("models.endpoint")}</div>
             <div className="vram-plan-text">
               {modelSettings.provider === "basalt" && <div>
-                Basalt-Ada · {modelStatus.basaltPlan?.kv ?? modelSettings.kvFormat}
+                {isTunedAda(modelSettings.scriptPath) ? "Gleipnir CUDA · SM 8.9" : "Basalt-Ada"} · {modelStatus.basaltPlan?.kv ?? modelSettings.kvFormat}
                 {" · "}DFlash2 ×{draftTokens}
                 {draftStatus === "draft" && draftTokens >= 2 && " · Draft Vocabulary 24k"}
                 {modelStatus.basaltPlan && <div>
                   KV · {modelStatus.basaltPlan["kv-resident"] ?? t("basalt.elastic")} ·
                   {" "}{t("guard.reserve")} {modelStatus.basaltPlan["vram-reserve-mib"]} MiB
                   {modelStatus.basaltPlan["route-tail-skip"] && " · Turbo"}
+                  {modelStatus.basaltPlan["adapt-swaps"] && ` · MoE ×${modelStatus.basaltPlan["adapt-swaps"]}`}
                 </div>}
               </div>}
               {modelSettings.baseUrl}
