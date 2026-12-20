@@ -552,7 +552,14 @@ impl Index {
             self.refresh_links();
         }
         let mut terms = Vec::new();
-        let input = query.chars().take(4096).collect::<String>().to_lowercase();
+        let input = query
+            .trim()
+            .chars()
+            .take(4096)
+            .collect::<String>()
+            .replace('\\', "/")
+            .to_lowercase();
+        let input = input.strip_prefix("./").unwrap_or(&input);
         for term in input.split(|c: char| !c.is_alphanumeric() && c != '_') {
             if term.chars().count() < 2
                 || matches!(
@@ -633,17 +640,18 @@ impl Index {
             partial |= file.truncated;
             symbols += file.symbols.len();
             let links = self.graph.get(path);
-            if terms.is_empty() && (!query.trim().is_empty() || links.is_none()) {
+            let lower = &file.lower_path;
+            // A literal path can consist entirely of ignored terms (src/a.ts).
+            if terms.is_empty() && lower != input && (!input.is_empty() || links.is_none()) {
                 continue;
             }
-            let lower = &file.lower_path;
             let stem = Path::new(lower)
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy();
             let mut score = if query.trim().is_empty() {
                 links.map_or(0, |l| (l.imported_by.len() * 2 + l.imports.len()) as i32)
-            } else if lower == &input {
+            } else if lower == input {
                 10000
             } else {
                 0
@@ -797,6 +805,22 @@ mod tests {
         assert_eq!(result.hits[1].links.imports, ["calc.ts"]);
         fs::remove_file(root.join("calc.ts")).unwrap();
         assert!(index.query(&root, "", false).unwrap().hits.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn map_links_with_short_or_ignored_names_are_navigable() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/a.ts"), "import './b';").unwrap();
+        fs::write(root.join("src/b.ts"), "export const b = 1;").unwrap();
+        let mut index = Index::default();
+        let result = index.query(&root, r".\src\a.ts", false).unwrap();
+        assert_eq!(result.hits.len(), 1);
+        let link = &result.hits[0].links.imports[0];
+        let target = index.query(&root, link, false).unwrap();
+        assert_eq!(target.hits[0].path, "src/b.ts");
+        assert_eq!(target.hits[0].links.imported_by, ["src/a.ts"]);
         fs::remove_dir_all(root).unwrap();
     }
 
