@@ -1,0 +1,284 @@
+diff --git a/include/basalt/spec/draft_policy.hpp b/include/basalt/spec/draft_policy.hpp
+index ed5264d3..390b3397 100644
+--- a/include/basalt/spec/draft_policy.hpp
++++ b/include/basalt/spec/draft_policy.hpp
+@@ -57,6 +57,7 @@ public:
+ 
+     /// A drafter with stated chances: the window (1 + up to `n` drafts) with the most expected tokens per ms.
+     int window(const float* chance, int n) const;
++    bool ada_ready() const { return timed_ && priced_ >= 12; }
+     /// Whether window(chance, n) can hold draft `j` (from 0) when only the chances of drafts 0..j are known: the later
+     /// ones are taken at the best rate a stated chance can have. False means every window of those drafts leaves draft j
+     /// out, so a drafter that makes its drafts in turn can stop before it.
+@@ -103,6 +104,7 @@ private:
+     double scale_ = 0.0;                                   // round ms = scale x base(size)
+     std::array<double, kMaxT + 1> base_{}, base_n_{};      // by window size; rounds behind it
+     std::array<long, kMaxT + 1> seen_{};                   // the round each size was last measured
++    int priced_ = 0;
+     long round_ = 0;
+     std::array<double, kMaxT + 1> mtp_tok_{}, mtp_n_{};    // tokens committed by MTP windows of that size
+     std::array<double, kBuckets> ok_{}, bad_{};            // lookup drafts accepted / windows cut short, decayed
+diff --git a/src/kernels/cuda/native_mmvq.cu b/src/kernels/cuda/native_mmvq.cu
+index b825a6e9..b42a8384 100644
+--- a/src/kernels/cuda/native_mmvq.cu
++++ b/src/kernels/cuda/native_mmvq.cu
+@@ -32,6 +32,7 @@
+ #include "basalt/kernels/iq_kernels.hpp"
+ #include "basalt/kernels/pdl.hpp"
+ #include "native_mmvq_wide.hpp"
++#include "ada_q5_tiles.hpp"
+ 
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+@@ -110,6 +111,9 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
+     validate_pointer(y);
+     validate_stream(stream);
+     if (ncols > 1) {
++        // Narrow exact MMVQ on the 56-SM Ada: use only measured winners.
++        if (g_multi_exact && ncols >= 4 && ncols <= 8 && ada_q5_tile(n_in, n_out, ncols) &&
++            detail::launch_kquant_wide(13, weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;
+         launch_multi<Q5KTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+         launch_check();
+         return;
+diff --git a/src/kernels/cuda/native_mmvq_wide_kquant.cu b/src/kernels/cuda/native_mmvq_wide_kquant.cu
+index 3252a381..1ef7b4bc 100644
+--- a/src/kernels/cuda/native_mmvq_wide_kquant.cu
++++ b/src/kernels/cuda/native_mmvq_wide_kquant.cu
+@@ -189,7 +189,7 @@ __device__ __forceinline__ void decode_q45_scales(const uint8_t* __restrict__ sc
+     m1 = int((a1 >> 8) & 0xffu);
+ }
+ 
+-template <bool IsQ5K, int NTILES>
++template <bool IsQ5K, int NTILES, int FixedK = 0>
+ __global__ void __launch_bounds__(256, NTILES <= 2 ? 2 : 1)
+ native_q45k_mma_wide_kernel(const std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4KBlock>* __restrict__ w,
+                             const WideQ81Block* __restrict__ x, float* __restrict__ y,
+@@ -211,11 +211,15 @@ native_q45k_mma_wide_kernel(const std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4
+     const int row0 = int(blockIdx.x) * 16;
+     const int c0 = int(blockIdx.y) * (8 * NTILES);
+     const int nc = min(8 * NTILES, ncols - c0);
+-    const int nb = n_in / detail::kWideQK;
+-    const int x_stride = n_in / detail::kWideQ8K;
++    const int nb = (FixedK ? FixedK : n_in) / detail::kWideQK;
++    const int x_stride = (FixedK ? FixedK : n_in) / detail::kWideQ8K;
+     const Block* wa = w + std::size_t(min(row0 + g, n_out - 1)) * nb;
+     const Block* wb = w + std::size_t(min(row0 + g + 8, n_out - 1)) * nb;
+ 
++    // A solo Q5 verify tile can keep the four ordered partial sums per
++    // fragment in registers. Only the cross-warp reduction needs shared memory.
++    static_assert(!FixedK || (NTILES == 1 && IsQ5K));
++    float sums[4][4]{};
+ #pragma unroll
+     for (int yy = 0; yy < 4; ++yy) {
+         float acc[NTILES][4][4];
+@@ -334,7 +338,10 @@ native_q45k_mma_wide_kernel(const std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4
+                 for (int f = 0; f < 4; ++f) {
+                     const int slot = (nt * 4 + f) * 32 + lane;
+                     const int idx = L * SLOTS + slot;
+-                    s_part[idx] = yy == 0 ? acc[nt][q][f] : s_part[idx] + acc[nt][q][f];
++                    if constexpr (FixedK) {
++                        sums[q][f] = yy == 0 ? acc[0][q][f] : __fadd_rn(sums[q][f], acc[0][q][f]);
++                        if (yy == 3) s_part[idx] = sums[q][f];
++                    } else s_part[idx] = yy == 0 ? acc[nt][q][f] : s_part[idx] + acc[nt][q][f];
+                 }
+             }
+         }
+@@ -410,6 +417,21 @@ bool launch_q45k(const void* weights, const void* x_q8_1, float* y, int n_in, in
+     const unsigned gy32 = unsigned((ncols + 31) / 32);
+     const unsigned gy16 = unsigned((ncols + 15) / 16);
+     const unsigned gy8 = unsigned((ncols + 7) / 8);
++    if constexpr (IsQ5K) {
++        if (ncols <= 8) {
++            if (sms != 56) return false;
++            auto solo = [&]<int K>() {
++                launch_pdl(native_q45k_mma_wide_kernel<true, 1, K>, dim3(gx), dim3(256),
++                           wide_part_smem_bytes<1>(), s, w, x, y, n_in, n_out, ncols);
++                wide_launch_check();
++                return true;
++            };
++            if (n_in == 512) return solo.operator()<512>();
++            if (n_in == 2048) return solo.operator()<2048>();
++            if (n_in == 4096) return solo.operator()<4096>();
++            return false;
++        }
++    }
+     if (cap >= 2 && ncols > 16 && gy32 <= 65535u && std::size_t(gx) * gy32 >= std::size_t(sms)) {
+         launch_pdl(native_q45k_mma_wide_kernel<IsQ5K, 4>, dim3(gx, gy32), dim3(256), wide_part_smem_bytes<4>(), s,
+                    w, x, y, n_in, n_out, ncols);
+diff --git a/src/models/qwen4exp/serve/session.hpp b/src/models/qwen4exp/serve/session.hpp
+index 14841dc8..65f0db48 100644
+--- a/src/models/qwen4exp/serve/session.hpp
++++ b/src/models/qwen4exp/serve/session.hpp
+@@ -42,7 +42,9 @@ public:
+     int batch_capacity() const override;
+     int round_rows(int slots) const override;
+     int window_rows_class(int rows) const override;
+-    bool timed_windows() const override { return false; }
++    // The single-user Ada build learns actual verify + draft costs. Preserve
++    // the original deterministic policy for reproducible requests and other drafters.
++    bool timed_windows() const override { return e_.df_on && !e_.o.reproducible; }
+     bool measured_rounds() const override { return false; }   // one group a round (batch_groups): no split from measured times
+     bool full_draft_windows(int) const override { return true; }
+     std::pair<int, int> routed_experts() const override;
+diff --git a/src/models/qwen4exp/serve/tiers.cpp b/src/models/qwen4exp/serve/tiers.cpp
+index c925f298..885045c5 100644
+--- a/src/models/qwen4exp/serve/tiers.cpp
++++ b/src/models/qwen4exp/serve/tiers.cpp
+@@ -3,6 +3,7 @@
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "engine.hpp"
+ #include "basalt/core/progress.hpp"
++#include "basalt/platform/memory.hpp"
+ 
+ namespace basalt::models::qwen4exp::serve {
+ 
+@@ -210,6 +211,17 @@ bool Engine::rank_swaps(const SwapRankInput& input, bool across, size_t base, si
+     return swap_ranker_.by_layer(input, promote_load, cap, saturation, swaps);
+ }
+ 
++// A saturated round normally quadruples the hot set refill, which can
++// monopolize PCIe during the next verify. Bound the extra traffic in bytes
++// while preserving the requested base, the ranking and the reserved slots.
++static size_t refill_cap(size_t base, bool saturated, bool limit) {
++    if (!saturated) return base;
++    const size_t boost = base * (size_t)kSatBoost;
++    if (!limit) return boost;
++    const size_t bytes = (size_t)basalt::kernels::cpu::expert_layout().max_blob;
++    return bytes ? std::clamp((size_t)(64u << 20) / bytes, base, boost) : boost;
++}
++
+ // When the next round_begin starts a round, its ranking is made here, while the host waits on the lone slot's
+ // drafts; xq_round takes it if its arguments and the tables it read are unchanged by then.
+ void Engine::rank_ahead() {
+@@ -219,7 +231,7 @@ void Engine::rank_ahead() {
+     const size_t base = (size_t) o.adapt_swaps;
+     ahead_across_ = xq_across;
+     ahead_base_ = base;
+-    ahead_cap_ = xq_saturated ? base * (size_t) kSatBoost : base;
++    ahead_cap_ = refill_cap(base, xq_saturated, !multi_gpu && !o.reproducible);
+     ahead_satn_ = base * (size_t) kSatRatio;
+     ahead_in_.take(input);
+     ahead_sat_ = rank_swaps(input, ahead_across_, base, ahead_cap_, ahead_satn_, ahead_swaps_);
+@@ -353,7 +365,13 @@ bool Engine::ensure_adapt_stage() {
+             return false;
+         }
+     }
++    // Pinned staging cannot be paged out. Keep the desktop reserve even
++    // when the driver could satisfy a larger allocation.
++    const uint64_t free = basalt::platform::available_memory();
++    const uint64_t floor = ((uint64_t)o.ram_reserve_mib + 256) << 20;
++    const size_t limit = free > floor ? std::min<uint64_t>((free - floor) / 8, 32ull << 20) : 0;
+     for (int n : {kAdaptStageSlots, 16, 8, 4, 2}) {
++        if (stride > limit / (size_t)n) continue;
+         void* p = nullptr;
+         if (cudaHostAlloc(&p, (size_t) n * stride, cudaHostAllocPortable) == cudaSuccess && p != nullptr) {
+             adapt_stage_ = (uint8_t*) p;
+@@ -404,7 +422,7 @@ bool Engine::xq_round(bool defer_copies) {
+     const bool timing = basalt::core::diagnostics().decode_timing;
+     // The base share goes first, then the peer, then the extra swaps of a saturated round.
+     const size_t base = (size_t) o.adapt_swaps;
+-    const size_t cap = xq_saturated ? base * (size_t) kSatBoost : base;
++    const size_t cap = refill_cap(base, xq_saturated, !multi_gpu && !o.reproducible);
+     const size_t saturation = base * (size_t) kSatRatio;
+     const SwapRankInput input = rank_input();
+     if (ahead_ready_ && ahead_across_ == xq_across && ahead_base_ == base && ahead_cap_ == cap &&
+@@ -514,6 +532,26 @@ bool Engine::xq_round(bool defer_copies) {
+                                (size_t) swaps[i].layer * g.n_expert + swaps[i].in)) continue;
+         if (!plan(swaps[i])) { rollback_xq(); return false; }
+     }
++    // Read ahead only confirmed incoming, file-backed experts during the
++    // eviction phase. Leave CUDA slot ownership and the existing copy fences
++    // untouched. Skip resident experts, peers and low-memory rounds.
++    if (defer_copies && !multi_gpu && !o.reproducible && !src.complement_ready() && !xq.empty()) {
++        std::pair<int32_t,int32_t> incoming[8];
++        int count = 0;
++        size_t budget = 8u << 20;
++        for (const XSwap& x : xq) {
++            int fd;
++            uint64_t offset;
++            if (x.p2p || !srcp->file_extent(x.layer, x.in, fd, offset)) continue;
++            const size_t bytes = (size_t)lay.blob_size(x.layer, x.in);
++            if (bytes > budget) break;
++            budget -= bytes;
++            incoming[count++] = {(int32_t)x.layer, (int32_t)x.in};
++            if (count == 8) break;
++        }
++        if (count && basalt::platform::available_memory() > ((uint64_t)o.ram_reserve_mib + 1024) * 1048576ull)
++            srcp->advise_pairs(incoming, count);
++    }
+     xq_swapped += (int64_t) xq.size();
+     xq_noplace += (int64_t) n_noplace;
+     if ((n_noplace || n_novictim || n_nomargin) && basalt::core::diagnostics().decode_timing)
+diff --git a/src/program/serve/slot_window.cpp b/src/program/serve/slot_window.cpp
+index 88db0f1c..56bfbce2 100644
+--- a/src/program/serve/slot_window.cpp
++++ b/src/program/serve/slot_window.cpp
+@@ -47,6 +47,13 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
+     const int own = s.own_window(sl.dprob, sl.n_dr);
+     const bool is_tree = sl.n_dr > 0 && sl.dprob[0] > 1.5f;
+     w.T = std::max(1, std::min(is_tree ? sl.n_dr + 1 : own > 0 ? own : w.confident ? sl.n_dr + 1 : bpolicy->window(sl.dprob, sl.n_dr), most));
++    // Only a lone slot supplies costs comparable to single-window decoding.
++    // Keep upstream's confidence policy for warmup and never trim a tree.
++    if (most >= 2 && lone_round && own > 0 && !is_tree && sl.n_dr > 0 && s.timed_windows() &&
++        bpolicy->ada_ready()) {
++        const int priced = bpolicy->window(sl.dprob, std::min(sl.n_dr, most - 1));
++        w.T = std::clamp(priced, std::max(1, w.T - 2), std::min(most, w.T + 1));
++    }
+     w.from_sfx = false;
+     w.from_grammar = false;
+     w.n_neural = 0;
+diff --git a/src/spec/draft_policy.cpp b/src/spec/draft_policy.cpp
+index 91b596b9..afdeb519 100644
+--- a/src/spec/draft_policy.cpp
++++ b/src/spec/draft_policy.cpp
+@@ -253,7 +253,11 @@ void DraftPolicy::observe_cost(int t, double round_ms) {
+     t = std::clamp(t, 1, kMaxT);
+     ++round_;
+     if (!timed_) round_ms = shape_[t];
++    // A page fault or a pause by the desktop should not veto a width for
++    // dozens of rounds. Repeated cost changes still move the running estimate.
++    else if (ada_ready() && round_ms > 0) round_ms = std::min(round_ms, 2.0 * cost_ms(t));
+     if (round_ms > 0) {
++        if (timed_ && priced_ < 12) ++priced_;
+         if (scale_ <= 0) scale_ = round_ms / shape_[t];          // the first round sets the scale
+         if (!recent(t)) {                                        // new, or measured too long ago: start over from
+             base_[t] = base(t);                                  // what the other sizes imply
+diff --git a/tests/kernels/mmvq_wide_parity.cpp b/tests/kernels/mmvq_wide_parity.cpp
+index 2d850255..89bcc636 100644
+--- a/tests/kernels/mmvq_wide_parity.cpp
++++ b/tests/kernels/mmvq_wide_parity.cpp
+@@ -481,6 +481,11 @@ int main(int argc, char** argv) {
+         failures += fmt_fail;
+     }
+ 
++    for (Shape h : {Shape{2048,512}, {512,2048}, {2048,2048}, {2048,4096}, {4096,2048}, {2048,8192}, {2048,65536}})
++        for (int n = 4; n <= 8; ++n) {
++            if (!compare_case(FORMATS[2],h.n_in,h.n_out,n,4,4,4,false,s)) ++failures;
++            ++checked;
++        }
+     if (!test_graph_capture(s)) ++failures;
+     if (!test_width_invariance_and_control(s)) ++failures;
+     if (!test_invalid_args(s)) ++failures;
+diff --git a/tests/spec/draft_policy_test.cpp b/tests/spec/draft_policy_test.cpp
+index 4ce1d196..97a7736b 100644
+--- a/tests/spec/draft_policy_test.cpp
++++ b/tests/spec/draft_policy_test.cpp
+@@ -299,6 +299,18 @@ int run_draft_policy_test() {
+             finite_after = finite_after && std::isfinite(full.cost_ms(t)) && full.cost_ms(t) > 0.0;
+         check(finite_after, "observe_cost(17, 40.0) keeps every cost finite and positive");
+     }
++    {
++        DraftPolicy p(8), fixed(8, 0.03, false);
++        for (int i=0; i<20; ++i) {
++            p.observe_cost(4, 0);
++            fixed.observe_cost(4, 10);
++        }
++        check(!p.ada_ready() && !fixed.ada_ready(), "cold and deterministic rounds do not train Ada pricing");
++        for (int i=0; i<12; ++i) p.observe_cost(4, 10);
++        check(p.ada_ready(), "Ada pricing requires twelve timed rounds");
++        p.observe_cost(4, 2000);
++        check(p.cost_ms(4) < 20, "a desktop pause cannot dominate the rolling verify cost");
++    }
+     std::printf(g_fail ? "FAIL\n" : "PASS\n");
+     return g_fail ? 1 : 0;
+ }

@@ -20,6 +20,20 @@ function fixture(files: Record<string, Preview | null>) {
 }
 
 describe("read-only Self-Review", () => {
+  it("catches empty selections, wrong order and duplicate precedence without assuming names or a scene", () => {
+    const review = new DataReview("Only enabled items, no duplicates");
+    review.observe("input.json", JSON.stringify([
+      {id:"a",enabled:false,bytes:6},{id:"b",enabled:true,bytes:0},
+      {id:"a",enabled:true,bytes:4},{id:"a",enabled:true,bytes:5},
+    ]));
+    const check = (items: unknown[]) => review.check(new Map([
+      ["result.json",JSON.stringify(items)],["metrics.json",'{"count":2,"bytes":4}'],
+    ]));
+    expect(check([])[0].kind).toBe("selection");
+    expect(check([{key:"a",size:4},{key:"b",size:0}])[0].detail).toBe("[0].key");
+    expect(check([{key:"b",size:0},{key:"a",size:4}])).toEqual([]);
+    expect(check([{key:"b",size:0},{key:"a",size:5}])[0].detail).toContain("5 → 4");
+  });
   it("filters before deduplication and recalculates dependent totals directly from source", async () => {
     const data = new DataReview("Выполни задания из TASK.md");
     observeInput(data, "D:/project/TASK.md", "Без повторов. Учитывай только включённые записи.");

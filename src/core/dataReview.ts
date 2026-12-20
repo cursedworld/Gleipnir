@@ -35,7 +35,8 @@ export class DataReview {
     if (!Array.isArray(data) || !data.length || data.length > 4096 ||
         !data.every(r => object(r) && typeof r.id === "string" && r.id.length > 0 &&
           typeof r.enabled === "boolean" && bytes(r.bytes) &&
-          (r.scene === undefined || typeof r.scene === "string"))) return;
+          (r.scene === undefined || typeof r.scene === "string") &&
+          (r.scene === undefined) === (data[0].scene === undefined))) return;
     this.catalogs.set(key, data.map(({ id, enabled, bytes, scene }) => ({ id, enabled, bytes, scene })));
   }
 
@@ -46,7 +47,7 @@ export class DataReview {
     const [[source, rows]] = this.catalogs;
     if ([...files.keys()].some(p => source.endsWith("/" + normalize(p)) || source === normalize(p))) return [];
     const entries = [...files].map(([path, text]) => ({ path, data: parse(text) }));
-    const outputs = entries.filter(({ data }) => Array.isArray(data) && data.length &&
+    const outputs = entries.filter(({ data }) => Array.isArray(data) &&
       data.every(r => object(r) && typeof r.key === "string" && bytes(r.size)));
     if (outputs.length !== 1) return [];
     const { path, data } = outputs[0];
@@ -61,9 +62,13 @@ export class DataReview {
       const key = row.id.toLowerCase();
       if (!expected.has(key)) expected.set(key, row.bytes);
     }
-    const prefix = actual[0].key.slice(0, actual[0].key.lastIndexOf("/") + 1);
+    const first = actual[0]?.key ?? "";
+    const prefix = first.slice(0, first.lastIndexOf("/") + 1);
     const keys = [...expected.keys()].map(id => prefix + id);
-    if (!actual.some(r => expected.has(r.key.slice(prefix.length)) && r.key.startsWith(prefix))) return [];
+    const stats = siblings.filter(({ data }) => object(data) && "count" in data && "bytes" in data);
+    const sourceIds = new Set(rows.map(r => r.id.toLowerCase()));
+    if (actual.length ? !actual.some(r => sourceIds.has(r.key.slice(prefix.length)) && r.key.startsWith(prefix))
+        : stats.length !== 1) return [];
     const issues: DataIssue[] = [];
     const values = [...expected.values()];
     const index = actual.findIndex((item, i) => item.key !== keys[i] || item.size !== values[i]);
@@ -71,11 +76,10 @@ export class DataReview {
       const i = index < 0 ? actual.length : index;
       issues.push({ path, kind: "selection", detail: actual[i]?.key === keys[i] && i < keys.length
         ? `[${i}].size = ${actual[i].size} → ${values[i]}`
-        : `[${i}] · count = ${actual.length} → ${keys.length}` });
+        : actual.length === keys.length ? `[${i}].key` : `[${i}] · count = ${actual.length} → ${keys.length}` });
     }
     // Recompute from the eligible input, even when the output agrees with its own summary.
     const total = values.reduce((a,b) => a + b, 0);
-    const stats = siblings.filter(({ data }) => object(data) && "count" in data && "bytes" in data);
     if (stats.length === 1 && bytes(total)) {
       const { path, data } = stats[0];
       if (object(data) && (data.count !== keys.length || data.bytes !== total)) {
