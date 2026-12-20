@@ -1,3 +1,4 @@
+import { projectHooks, type Hooks } from "./hooks";
 import { createVerifier, type Verification } from "./verification";
 import type { HostBridge } from "./bridge";
 import {
@@ -161,6 +162,7 @@ export interface RunAgentOptions {
   systemPromptOverride?: string;
   skillsSection?: string;
   smartContext?: boolean;
+  hooks?: Hooks;
   projectContext?: string;
   discoveryHints?: string;
   environment?: string;
@@ -258,6 +260,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let subagentSeq = 0;
   const verify = opts.verification && !opts.isSubagent && opts.mode !== "plan"
     ? createVerifier(opts.verification, opts.baseUrl) : undefined;
+  const hooks = projectHooks(opts.bridge, opts.workspacePath, opts.hooks);
   const loopGuard = new ToolLoopGuard();
   const dispatched = new Set<string>();
   let hitLoop = false;
@@ -308,6 +311,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             isSubagent: true,
             maxSteps: Math.min(20, maxSteps),
             smartContext: opts.smartContext,
+            hooks: opts.hooks,
             maxContext,
             temperature: opts.temperature,
             topP: opts.topP,
@@ -681,6 +685,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             try {
               if (!result && opts.signal?.aborted) throw new Error("Cancelled before execution.");
               if (result?.status === "rejected") throw result.reason;
+              await hooks(tc.name, normalizedArgs.Path, "before");
+              opts.signal?.throwIfAborted();
               const rawResult = result ? result.value : await tool.execute(normalizedArgs, toolCtx);
               const norm = normalizeToolOutput(rawResult);
               output = truncateToolResult(norm.text, toolResultCap);
@@ -694,6 +700,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
                 isError = /^(?:Error editing |User denied )/.test(output);
               } else if (tc.name === "call_mcp_tool" || tc.name.startsWith("mcp__")) {
                 isError = output.startsWith("MCP tool error:");
+              } else if (!tool.readOnly || tc.name === "ask_question") {
+                isError = /^(?:Error:|Auto-learning is disabled)/.test(output);
+              }
+              if (!isError) {
+                const note = await hooks(tc.name, normalizedArgs.Path, "after");
+                output += note;
+                if (note.includes("possible syntax error")) isError = true;
               }
             } catch (err) {
               output = `Error executing '${tc.name}': ${err instanceof Error ? err.message : String(err)}`;

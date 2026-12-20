@@ -313,7 +313,7 @@ export function formatMemoryForPrompt(parts: {
   }
 
   if (parts.compatContent && parts.compatContent.trim()) {
-    const compatName = parts.compatPath?.split(/[\\/]/).pop() || "CLAUDE.md";
+    const compatName = parts.compatContent.includes("## AGENTS.md") ? "AGENTS.md + CLAUDE.md" : parts.compatPath?.split(/[\\/]/).pop() || "CLAUDE.md";
     blocks.push(
       `### Imported Project Rules (${compatName})\n${truncateWithMarker(parts.compatContent, MAX_IMPORTED_COMPAT_CHARS)}`,
     );
@@ -367,7 +367,7 @@ export async function saveMemoryText(
   content: string,
 ): Promise<void> {
   if (!filePath.trim()) return;
-  await bridge.fsWriteText(filePath, content, true, false);
+  await bridge.fsWriteText(filePath, content, true, false, true);
 }
 
 export async function loadMemoryBundle(
@@ -387,23 +387,22 @@ export async function loadMemoryBundle(
       return "";
     }
   };
-  const [globalContent, globalLessonsRaw, projectContent, projectLessonsRaw] = await Promise.all([
+  const rules = bridge.projectRules && workspacePath
+    ? await bridge.projectRules(workspacePath, "").catch(error => { readErrors.push(String(error)); return []; })
+    : undefined;
+  const rootText = (path: string) => rules
+    ? rules.find(([name]) => path.endsWith(name))?.[1] ?? "" : readOptionalText(path);
+  const [globalContent, globalLessonsRaw, projectContent, projectLessonsRaw, compat] = await Promise.all([
     readOptionalText(paths.globalPath),
     readOptionalText(paths.globalLessonsPath),
-    readOptionalText(paths.projectPath),
+    rootText(paths.projectPath),
     readOptionalText(paths.projectLessonsPath),
+    Promise.all(paths.compatCandidates.map(async path => ({ path, text: await rootText(path) }))),
   ]);
-
-  let compatPath: string | null = null;
-  let compatContent = "";
-  for (const candidate of paths.compatCandidates) {
-    const txt = await readOptionalText(candidate);
-    if (txt.trim()) {
-      compatPath = candidate;
-      compatContent = txt;
-      break;
-    }
-  }
+  const imported = compat.filter(item => item.text.trim());
+  const compatPath = imported[0]?.path ?? null;
+  const compatContent = imported.length < 2 ? imported[0]?.text ?? "" :
+    imported.map(({path,text}) => `## ${path.split(/[\\/]/).pop()}\n${truncateWithMarker(text, 1200)}`).join("\n");
 
   const globalLessons = parseLessonsMarkdown(globalLessonsRaw, "global");
   const projectLessons = parseLessonsMarkdown(projectLessonsRaw, "project");
@@ -435,7 +434,7 @@ export async function loadMemoryBundle(
     const bounded = truncateWithMarker(compatContent, MAX_IMPORTED_COMPAT_CHARS);
     files.push({
       id: "compat",
-      label: compatPath.split(/[\\/]/).pop() || "CLAUDE.md",
+      label: imported.length > 1 ? "AGENTS.md + CLAUDE.md" : compatPath.split(/[\\/]/).pop() || "CLAUDE.md",
       scope: "compat",
       path: compatPath,
       chars: bounded.length,

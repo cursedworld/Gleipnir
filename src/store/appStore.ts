@@ -1,3 +1,4 @@
+import { openExperience } from "../core/experience";
 import { createCodeTools } from "../core/tools/codeTools";
 import { isTauri } from "@tauri-apps/api/core";
 import { createMapTool, createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
@@ -887,11 +888,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     options.onAccepted?.();
     const settings = get().settings;
-    const [initialMemory, report] = await Promise.all([
+    const [initialMemory, report, experience] = await Promise.all([
       loadMemoryBundle(bridge, convUpdated.workspacePath, convUpdated.pinnedMemory ?? ""),
       history && settings.smartContext && task
         ? projectIndex(convUpdated.workspacePath, task.slice(0, 4096)).catch(() => undefined)
         : undefined,
+      history && settings.memory.autoLearnEnabled && effectiveMode !== "plan"
+        ? openExperience(bridge, convUpdated.workspacePath).catch(() => undefined) : undefined,
       get().reloadSkills(true),
     ]);
     const skills = get().skills;
@@ -975,6 +978,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     let edits: ReturnType<typeof trackEdits> | undefined;
     const handleEvent = (ev: AgentEvent) => {
+      experience?.observe(ev);
       switch (ev.type) {
         case "text-delta":
           if (timing && timing.textMs === undefined && ev.delta.trim()) {
@@ -1332,11 +1336,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         messages: nextMessages,
         skillsSection: skillsPrompt.text,
         smartContext: settings.smartContext,
+        hooks: settings.hooks,
         projectContext,
         discoveryHints: hints.join("\n").slice(0, 500),
         environment,
         mcpSection: mcpSection || undefined,
-        memorySection: initialMemory.promptSection || undefined,
+        memorySection: [initialMemory.promptSection, experience?.prompt].filter(Boolean).join("\n") || undefined,
         autoLearnEnabled: settings.memory.autoLearnEnabled,
         getMemorySection: async () => {
           const fresh = await loadMemoryBundle(
@@ -1345,7 +1350,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             get().activeConversation.pinnedMemory ?? "",
           );
           set({ memoryBundle: fresh });
-          return fresh.promptSection;
+          return [fresh.promptSection, experience?.prompt].filter(Boolean).join("\n");
         },
         extraTools,
         maxSteps: settings.model.maxSteps,
@@ -1447,6 +1452,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     await saveConversation(bridge, finalConv);
     set({ activeConversation: finalConv });
+    if (completed && experience && get().settings.memory.autoLearnEnabled) {
+      await experience.save().catch(() => handleEvent({ type: "error", message: i18n.t("experience.error") }));
+    }
     // Persist the completed run first. Cancelling or losing the optional review
     // must never mark already finished work for replay.
     if (history && reviewId && !controller.signal.aborted) {

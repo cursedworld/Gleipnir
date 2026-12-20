@@ -887,6 +887,14 @@ export const SettingsModal: React.FC = () => {
                 />
                 <span>{t("review.setting")}</span>
               </label>
+              <div className="settings-group-title">{t("hooks.title")}</div>
+              {(["requireRead", "checkSyntax"] as const).map(key => (
+                <label className="checkbox-row" key={key}>
+                  <input type="checkbox" checked={draft.hooks[key]}
+                    onChange={e => setDraft({ ...draft, hooks: { ...draft.hooks, [key]: e.target.checked } })} />
+                  <span>{t(`hooks.${key}`)}</span>
+                </label>
+              ))}
               <label className="form-field">
                 <span>{t("verification.setting")}</span>
                 <select className="text-input" value={draft.verification}

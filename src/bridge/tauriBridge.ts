@@ -22,6 +22,14 @@ import type {
 export class TauriBridge implements HostBridge {
   getHomeDir = homeDir;
 
+  projectRules(workspace: string, path: string) {
+    return invoke<[string,string][]>("project_rules", { workspace, path });
+  }
+
+  syntaxIssue(workspace: string, path: string) {
+    return invoke<number | null>("syntax_issue", { workspace, path });
+  }
+
   getAppDataDir(): Promise<string> {
     return invoke<string>("get_app_data_dir");
   }

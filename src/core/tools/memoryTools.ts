@@ -37,7 +37,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
     description:
       "Save a concise, durable rule, user preference, or verified mistake->fix lesson to persistent non-compacted memory. Never save temporary logs or guesses.",
     readOnly: false,
-    planAllowed: true,
+    planAllowed: false,
     parameters: {
       type: "object",
       properties: {
@@ -126,7 +126,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
     description:
       "Remove outdated, incorrect, or superseded lines from persistent memory or learned lessons.",
     readOnly: false,
-    planAllowed: true,
+    planAllowed: false,
     parameters: {
       type: "object",
       properties: {

@@ -122,6 +122,23 @@
     "max": "Max",
     "maxDesc": "Maximum reasoning depth for hard tasks."
   },
+  "experience": {
+    "info": "Auto-learning remembers recovery categories per project. Counters contain no command text, code or prompts.",
+    "title": "Project recoveries",
+    "clear": "Clear project counters",
+    "error": "Could not read or save recovery counts.",
+    "symbol": "Declaration edit",
+    "edit": "Text replacement",
+    "syntax": "Syntax",
+    "lsp": "Search after LSP failure",
+    "arguments": "Tool arguments",
+    "check": "Project verification"
+  },
+  "hooks": {
+    "title": "File editing hooks",
+    "requireRead": "Require a read before each direct edit of an existing file",
+    "checkSyntax": "Check syntax with Tree-sitter after saving"
+  },
   "verification": {
     "setting": "Automatic verification",
     "off": "Off",

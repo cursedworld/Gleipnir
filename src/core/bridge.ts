@@ -78,6 +78,8 @@ export interface HostBridge {
   basaltCancel?(): Promise<void>;
   basaltDraftStatus?(pack: string): Promise<DraftStatus>;
   getAppDataDir(): Promise<string>;
+  projectRules?(workspace: string, path: string): Promise<[string,string][]>;
+  syntaxIssue?(workspace: string, path: string): Promise<number | null>;
   getHomeDir?(): Promise<string>;
 
   fsReadText(path: string, startLine?: number, endLine?: number): Promise<ReadTextResult>;

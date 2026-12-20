@@ -40,6 +40,8 @@ pub fn run() {
             project_index::project_index,
             checkpoints::checkpoint,
             code::code_symbol,
+            code::project_rules,
+            code::syntax_issue,
             lsp::lsp_query,
             lsp::lsp_cancel,
             resources::system_resources,

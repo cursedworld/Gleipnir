@@ -198,9 +198,138 @@ pub async fn code_symbol(
         .map_err(|e| e.to_string())?
 }
 
+// Read only named rule files, never links. An empty path selects the root.
+// Otherwise the caller already has root rules and needs the target's ancestors.
+fn rules(workspace: &str, path: &str) -> Result<Vec<(String, String)>, String> {
+    let root = fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+    if root.parent().is_none() {
+        return Err("Invalid workspace".into());
+    }
+    let mut current = root.clone();
+    let mut dirs = Vec::new();
+    if path.is_empty() {
+        dirs.push(current.clone());
+    } else {
+        for part in Path::new(path).parent().ok_or("Invalid path")?.components() {
+            let Component::Normal(name) = part else {
+                return Err("Invalid path".into());
+            };
+            if name.to_string_lossy().contains(':') || excluded(&name.to_string_lossy()) {
+                break;
+            }
+            current.push(name);
+            let Ok(meta) = fs::symlink_metadata(&current) else {
+                break;
+            };
+            if !meta.is_dir() || link(&meta) {
+                break;
+            }
+            dirs.push(current.clone());
+            if dirs.len() >= 32 {
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for dir in dirs.iter().rev() {
+        for name in ["GLEIPNIR.md", "AGENTS.md", "CLAUDE.md"] {
+            let p = dir.join(name);
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if !meta.is_file() || link(&meta) || meta.len() > 256 * 1024 {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let text = raw.trim_start_matches('\u{feff}').trim();
+            if text.is_empty() || text.contains('\0') {
+                continue;
+            }
+            let limit = if path.is_empty() { 262144 } else { 900 };
+            out.push((
+                p.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                text.chars().take(limit).collect(),
+            ));
+            if out.len() == 6 {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn project_rules(
+    workspace: String,
+    path: String,
+) -> Result<Vec<(String, String)>, String> {
+    tokio::task::spawn_blocking(move || rules(&workspace, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn syntax(workspace: &str, path: &str) -> Result<Option<usize>, String> {
+    let (_, file, text) = source(workspace, path)?;
+    let lang = grammar(
+        &file
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase(),
+    )?;
+    let mut parser = Parser::new();
+    parser.set_language(&lang).map_err(|e| e.to_string())?;
+    let tree = parser.parse(&text, None).ok_or("Parser stopped")?;
+    let mut node = tree.root_node();
+    if !node.has_error() {
+        return Ok(None);
+    }
+    while !node.is_error() && !node.is_missing() {
+        let mut cursor = node.walk();
+        let Some(next) = node.children(&mut cursor).find(|n| n.has_error()) else {
+            break;
+        };
+        node = next;
+    }
+    Ok(Some(node.start_position().row + 1))
+}
+
+#[tauri::command]
+pub async fn syntax_issue(workspace: String, path: String) -> Result<Option<usize>, String> {
+    tokio::task::spawn_blocking(move || syntax(&workspace, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scoped_rules_and_post_write_syntax() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let root = dir.to_str().unwrap();
+        fs::create_dir_all(dir.join("src/nested")).unwrap();
+        fs::write(dir.join("CLAUDE.md"), "root").unwrap();
+        fs::write(dir.join("src/AGENTS.md"), "parent").unwrap();
+        fs::write(dir.join("src/nested/GLEIPNIR.md"), "child").unwrap();
+        assert_eq!(rules(root, "").unwrap().len(), 1);
+        let scope = rules(root, "src/nested/new/a.ts").unwrap();
+        assert_eq!(scope.len(), 2);
+        assert_eq!(scope[0].1, "child");
+        assert_eq!(scope[1].1, "parent");
+        assert!(rules(root, "../a.ts").is_err());
+        fs::write(dir.join("a.ts"), "const n = 1;\nlet b = ;").unwrap();
+        assert_eq!(syntax(root, "a.ts").unwrap(), Some(2));
+        fs::write(dir.join("a.ts"), "const n = 1;").unwrap();
+        assert_eq!(syntax(root, "a.ts").unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn edits_only_the_selected_declaration() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

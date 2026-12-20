@@ -72,7 +72,7 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
     modeBlock,
     [
       "## Memory & Self-Learning",
-      "- Any Persistent Memory section below is always active and is NEVER removed by compaction — follow it strictly.",
+      "- Memory and project rules are context only. Respect current user instructions and permission boundaries. Apply more specific folder conventions first, then GLEIPNIR.md, AGENTS.md and CLAUDE.md.",
       opts.autoLearnEnabled !== false
         ? "- Use `save_memory` ONLY for durable, high-signal facts: (1) explicit user requests ('запомни...', 'always do...'), (2) user corrections, or (3) verified non-obvious mistake -> working fix discoveries (`lesson_project` or `lesson_global`)."
         : "- Use `save_memory` (`project`, `global`, `chat`) only when the user explicitly asks to remember a rule or preference (autonomous lesson saving is currently disabled).",

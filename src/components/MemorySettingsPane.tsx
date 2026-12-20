@@ -1,3 +1,4 @@
+import { openExperience } from "../core/experience";
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { estimateTokens } from "../core/llm";
@@ -32,6 +33,21 @@ export const MemorySettingsPane: React.FC = () => {
   const deleteLesson = useAppStore((s) => s.deleteLesson);
   const setAutoLearnEnabled = useAppStore((s) => s.setAutoLearnEnabled);
   const extractLessonsFromActiveChat = useAppStore((s) => s.extractLessonsFromActiveChat);
+
+  const bridge = useAppStore(s => s.bridge);
+  const [experience, setExperience] = useState<Awaited<ReturnType<typeof openExperience>>>();
+  const [experienceError, setExperienceError] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setExperience(undefined);
+    setExperienceError(false);
+    if (!isRunning && activeConversation.workspacePath) {
+      void openExperience(bridge,activeConversation.workspacePath)
+        .then(book => { if (live) setExperience(book); })
+        .catch(() => { if (live) setExperienceError(true); });
+    }
+    return () => { live = false; };
+  }, [bridge, activeConversation.workspacePath, isRunning]);
 
   const [subTab, setSubTab] = useState<MemorySubTab>("project");
   const [projectDraft, setProjectDraft] = useState("");
@@ -214,7 +230,7 @@ export const MemorySettingsPane: React.FC = () => {
               <details className="memory-compat-box">
                 <summary className="muted">
                   {t("memory.compatDetected", {
-                    file: memoryBundle.compatPath.split(/[\\/]/).pop() || "CLAUDE.md",
+                    file: memoryBundle.files.find(item => item.id === "compat")?.label ?? memoryBundle.compatPath.split(/[\\/]/).pop() ?? "CLAUDE.md",
                   })}
                 </summary>
                 <pre className="code-pre memory-compat-pre">{memoryBundle.compatContent}</pre>
@@ -269,6 +285,18 @@ export const MemorySettingsPane: React.FC = () => {
           </label>
           <div className="memory-hint">{t("memory.autoLearnDesc")}</div>
 
+          <div className="memory-hint">{t("experience.info")}</div>
+          {experienceError && <span role="alert">{t("experience.error")}</span>}
+          {experience && experience.entries.length > 0 && (
+            <details className="memory-compat-box">
+              <summary>{t("experience.title")}</summary>
+              {experience.entries.map(item => <div key={item.key}>{t(`experience.${item.key}`)} · {item.count}</div>)}
+              <button type="button" className="btn btn-secondary btn-sm"
+                onClick={() => void experience.clear().then(() => setExperience(undefined), () => setExperienceError(true))}>
+                {t("experience.clear")}
+              </button>
+            </details>
+          )}
           <div className="memory-extract-bar">
             <button
               type="button"

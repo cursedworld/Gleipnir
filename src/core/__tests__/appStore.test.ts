@@ -31,6 +31,8 @@ beforeEach(() => {
     activeConversation: createEmptyConversation("C:/ws"),
   });
   vi.spyOn(ModelManager.prototype, "checkNow").mockResolvedValue(ready);
+  vi.spyOn(bridge, "projectRules").mockResolvedValue([]);
+  vi.spyOn(bridge, "syntaxIssue").mockResolvedValue(null);
   vi.spyOn(bridge, "getAppDataDir").mockResolvedValue("C:/mock");
   vi.spyOn(bridge, "fsStat").mockImplementation(async (path) => ({
     exists: files.has(path) || path === "C:/mock/conversations",
@@ -191,6 +193,10 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     await get().sendMessage("missing");
     expect(files.get("C:/ws/test.txt")).toBe("keep");
     vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(call("write_file", { ...args, Content: "" })));
+    await get().sendMessage("try to clear without reading");
+    expect(files.get("C:/ws/test.txt")).toBe("keep");
+    vi.mocked(bridge.fetch).mockResolvedValueOnce(sse(call("read_file", { Path: "test.txt" })))
+      .mockResolvedValueOnce(sse(call("write_file", { ...args, Content: "" })));
     await get().sendMessage("clear");
     expect(files.get("C:/ws/test.txt")).toBe("");
   });

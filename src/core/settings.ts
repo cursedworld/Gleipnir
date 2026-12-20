@@ -295,6 +295,7 @@ export interface AppSettings {
   language: UiLanguage;
   webSearchEnabled: boolean;
   smartContext: boolean;
+  hooks: import("./hooks").Hooks;
   selfReview: boolean;
   verification: import("./verification").VerificationMode;
   lastWorkspace: string;
@@ -520,6 +521,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     language: "ru",
     webSearchEnabled: true,
     smartContext: true,
+    hooks: { requireRead: true, checkSyntax: true },
     selfReview: true,
     verification: "repair",
     lastWorkspace: "D:\\sample-project",
@@ -723,6 +725,10 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       lastWorkspace: lastWs,
       projects,
       executionPolicy: inferredPolicy,
+      hooks: {
+        requireRead: parsed.hooks?.requireRead !== false,
+        checkSyntax: parsed.hooks?.checkSyntax !== false,
+      },
       verification: parsed.verification === "off" || parsed.verification === "check" ? parsed.verification : defaults.verification,
       requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
       model: mergedModel,

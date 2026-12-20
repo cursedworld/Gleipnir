@@ -1,3 +1,5 @@
+import { openExperience } from "../experience";
+import { projectHooks } from "../hooks";
 import { describe, expect, it, vi } from "vitest";
 import type { HostBridge } from "../bridge";
 import { compactMessagesIfNeeded } from "../context";
@@ -83,6 +85,16 @@ function createInMemoryBridge(initialFiles: Record<string, string> = {}): {
 }
 
 describe("persistent 3-tier memory & safe self-learning", () => {
+  it("loads both root convention files and bounds the import", async () => {
+    const {bridge} = createInMemoryBridge({
+      "E:/ws/AGENTS.md": "Use pnpm", "E:/ws/CLAUDE.md": "A".repeat(5000),
+    });
+    const bundle = await loadMemoryBundle(bridge, "E:/ws");
+    expect(bundle.promptSection).toContain("Use pnpm");
+    expect(bundle.promptSection).toContain("CLAUDE.md");
+    expect(bundle.compatContent.length).toBeLessThan(2500);
+  });
+
   it("never rewrites a memory file after a read failure", async () => {
     const path = "E:/ws/GLEIPNIR.md";
     const { bridge, files } = createInMemoryBridge({ [path]: "old rules" });
@@ -319,4 +331,37 @@ describe("persistent 3-tier memory & safe self-learning", () => {
     expect(String(compacted.messages[0].content)).toContain("CRITICAL RULE: Never delete prod.db");
     expect(String(compacted.messages[0].content)).toContain("CHAT PIN: Use dark theme only");
   });
+});
+
+it("isolates project experience and only stores categories after recovery", async () => {
+  const {bridge,files} = createInMemoryBridge();
+  const book = await openExperience(bridge, "E:/WS");
+  const act = (isError: boolean) => {
+    book.observe({type:"tool-start",callId:"1",name:"edit_file",argumentsRaw:'{"Path":"private.txt"}'});
+    book.observe({type:"tool-result",callId:"1",name:"edit_file",output:"private data",isError});
+  };
+  act(true);
+  await book.save();
+  expect(files.size).toBe(0);
+  act(false);
+  await book.save();
+  expect([...files.values()]).toEqual(['{"edit":1}']);
+  const reopened = await openExperience(bridge, "e:\\ws\\");
+  expect(reopened.prompt).toContain("read_file");
+  expect((await openExperience(bridge, "E:/other")).entries).toEqual([]);
+  await reopened.clear();
+  expect(files.size).toBe(0);
+});
+
+it("checks existing files and applies subtree rules before mutation", async () => {
+  const {bridge} = createInMemoryBridge({"E:/ws/src/a.ts":"const a = 1;"});
+  bridge.projectRules = async () => [["src/AGENTS.md","use tabs"]];
+  bridge.syntaxIssue = async () => 4;
+  const hooks = projectHooks(bridge,"E:/ws",{requireRead:true,checkSyntax:true});
+  await expect(hooks("write_file","src/a.ts","before")).rejects.toThrow("use tabs");
+  await expect(hooks("edit_file","src/a.ts","before")).rejects.toThrow("Read this existing");
+  await hooks("read_file","src/a.ts","after");
+  expect(await hooks("edit_file","src/a.ts","before")).toBe("");
+  expect(await hooks("edit_file","src/a.ts","after")).toContain("line 4");
+  await expect(hooks("edit_file","src/a.ts","before")).rejects.toThrow("Read this existing");
 });
