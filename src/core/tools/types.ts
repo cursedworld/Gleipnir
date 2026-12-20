@@ -30,6 +30,7 @@ export interface ArtifactInfo {
 }
 
 export interface ToolContext {
+  observeRead?: (path: string, text: string) => void;
   bridge: HostBridge;
   workspacePath: string;
   artifactsDir: string;

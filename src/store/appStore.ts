@@ -1,4 +1,5 @@
-import { criticChanges } from "../core/selfReview";
+import { criticChanges, observeInput, reviewData } from "../core/selfReview";
+import { DataReview } from "../core/dataReview";
 import { openExperience } from "../core/experience";
 import { createCodeTools } from "../core/tools/codeTools";
 import { isTauri } from "@tauri-apps/api/core";
@@ -1339,6 +1340,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let interrupted = false;
     let completed = false;
     let reviewId: string | undefined;
+    const data = settings.selfReview && history && effectiveMode !== "plan" ? new DataReview(task) : undefined;
     modelManager.setBusy(true);
     try {
       if (settings.model.provider === "strata" && !get().monitorMetrics) {
@@ -1359,6 +1361,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         hooks: settings.hooks,
         continuing: continuation || !!planItemId,
         intelligence: settings.model.thinkingEffort,
+        dataReview: data && history ? {
+          observe: (path, text) => observeInput(data, path, text),
+          check: async () => checkpointId ? reviewData(history, checkpointId, data, controller.signal) : [],
+        } : undefined,
         criticContext: async () => history && checkpointId
           ? criticChanges(history, checkpointId, controller.signal) : undefined,
         language: settings.language,
@@ -1487,7 +1493,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ reviewing: true, streamingText: "", liveTps: 0 });
       try {
         const report = await selfReview({
-          history, id: reviewId, task,
+          history, id: reviewId, task, data,
           llm, model: status.modelId, baseUrl: settings.model.baseUrl,
           language: settings.language, signal: controller.signal,
         });

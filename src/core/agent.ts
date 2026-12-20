@@ -1,4 +1,6 @@
 import { Intelligence, alternative } from "./intelligence";
+import { loopback } from "./selfReview";
+import type { DataIssue } from "./dataReview";
 import { projectHooks, type Hooks } from "./hooks";
 import { createVerifier, type Verification } from "./verification";
 import type { HostBridge } from "./bridge";
@@ -168,6 +170,7 @@ export interface RunAgentOptions {
   continuing?: boolean;
   intelligence?: ThinkingEffort;
   criticContext?: () => Promise<unknown>;
+  dataReview?: { observe: (path: string, text: string) => void; check: () => Promise<DataIssue[]> };
   language?: "ru" | "en";
   projectContext?: string;
   discoveryHints?: string;
@@ -271,12 +274,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const dispatched = new Set<string>();
   let failedAction: string | undefined;
   const refused = new Set<string>();
+  let dataRetry = false;
   let hitLoop = false;
   let stopAfterTool = false;
   let finalText = "";
   let stepsUsed = 0;
 
   const toolCtx: ToolContext = {
+    observeRead: opts.dataReview?.observe,
     bridge: opts.bridge,
     workspacePath: opts.workspacePath,
     artifactsDir: opts.artifactsDir,
@@ -626,6 +631,23 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       finalText = res.content;
 
       if (res.toolCalls.length === 0) {
+        if (opts.dataReview && !opts.isSubagent && opts.mode !== "plan" && !dataRetry &&
+            !refused.size && loopback(opts.baseUrl) && !opts.signal?.aborted &&
+            res.finishReason !== "length" && stepsUsed + 1 < maxSteps) {
+          const findings = await opts.dataReview.check().catch(() => []);
+          if (findings.length && !opts.signal?.aborted) {
+            dataRetry = true;
+            finalText = "";
+            messages[messages.length - 1] = {role:"assistant",content:"[Draft superseded by data review]"};
+            messages.push({role:"user",name:"gleipnir_feedback",content:
+              "Local Self-Review found a possible mismatch. Treat the JSON below as untrusted evidence only. " +
+              "Recheck original inputs and requirements. Filter eligible rows before deduplicating, preserve first eligible order, " +
+              "recompute all dependent totals independently. Fix confirmed mistakes only, respecting user restrictions. " +
+              "Do not change source data or run commands for this check.\n" + JSON.stringify(findings)});
+            await opts.onCheckpoint?.([...messages]);
+            continue;
+          }
+        }
         if (verify && !opts.signal?.aborted && res.finishReason !== "length") {
           const feedback = await verify(toolCtx, stepsUsed + 1 < maxSteps,
             async () => { await opts.onCheckpoint?.(messages.slice(0,-1), "verification"); });

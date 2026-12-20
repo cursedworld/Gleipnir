@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { selfReview } from "../selfReview";
+import { selfReview, observeInput, reviewData } from "../selfReview";
+import { DataReview } from "../dataReview";
 import type { Change, Preview } from "../checkpoints";
 import type { LlmClient } from "../llm";
 
@@ -19,6 +20,37 @@ function fixture(files: Record<string, Preview | null>) {
 }
 
 describe("read-only Self-Review", () => {
+  it("filters before deduplication and recalculates dependent totals directly from source", async () => {
+    const data = new DataReview("Выполни задания из TASK.md");
+    observeInput(data, "D:/project/TASK.md", "Без повторов. Учитывай только включённые записи.");
+    const input = JSON.stringify([
+      { scene:"other", id:"wind", enabled:true, bytes:999 },
+      { scene:"crypt", id:"door", enabled:true, bytes:84 },
+      { scene:"crypt", id:"wind", enabled:false, bytes:40 },
+      { scene:"crypt", id:"bell", enabled:true, bytes:19 },
+      { scene:"crypt", id:"door", enabled:true, bytes:101 },
+      { scene:"crypt", id:"WIND", enabled:true, bytes:63 },
+    ]);
+    const bank = {before:"", after:'[{"key":"sfx/door","size":84},{"key":"sfx/bell","size":19},{"key":"sfx/wind","size":40}]'};
+    const stats = {before:"", after:'{"count":3,"bytes":143}'};
+    const { options, preview } = fixture({
+      "out/items.json": bank, "out/summary.json": stats, "out/state.json": {before:"", after:'{"scene":"crypt"}'},
+    });
+    const check = () => reviewData(options.history,options.id,data,options.signal);
+    observeInput(data, "D:/project/.private/records.json", input);
+    expect(await check()).toEqual([]);
+    expect(preview).not.toHaveBeenCalled();
+    observeInput(data, "D:/project/records.json", input);
+    const issues = await check();
+    expect(issues.map(i=>i.detail)).toEqual(["[2].size = 40 → 63","count = 3, bytes = 166"]);
+    expect((await selfReview({...options,data})).issues).toEqual(issues);
+    bank.after = bank.after.replace("40","63");
+    expect(await check()).toEqual([issues[1]]);
+    stats.after = stats.after.replace("143","166");
+    expect(await check()).toEqual([]);
+    observeInput(data, "D:/project/another.json", input);
+    expect(data.active).toBe(false);
+  });
   it("checks only checkpoint changes, flags issues and excludes secrets, conflicts and binaries", async () => {
     const { options, review, preview } = fixture({
       "app.json": { before: "{}", after: "{invalid}" },

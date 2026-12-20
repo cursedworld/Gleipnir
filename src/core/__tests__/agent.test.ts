@@ -501,6 +501,25 @@ describe("ordered tool batches", () => {
 });
 
 describe("repetition guard", () => {
+  it("allows one data correction only on a local endpoint without starting a shell", async () => {
+    for (const local of [true,false]) {
+      const {bridge,shellCalls} = createMemoryBridge({"E:\\ws\\source.json":"[]"});
+      const {llm,seenCalls} = createScriptedLlm([
+        {toolCalls:[{id:"a",name:"read_file",argumentsRaw:'{"Path":"source.json"}'}]},
+        {content:"first answer"}, {content:"checked again"},
+      ]);
+      let read = "";
+      const result = await runAgent({llm,bridge,model:"fake",conversationId:"review",intelligence:"off",
+        baseUrl:local ? "http://127.0.0.1:8080/v1":"https://remote.test/v1",
+        workspacePath:"E:\\ws",artifactsDir:"E:\\art",messages:[],mode:"auto",
+        dataReview:{ observe:(_,text)=>{ read=text; }, check:async()=>[{path:"items.json",kind:"selection",detail:"check"}] },
+      });
+      expect(read).toBe("[]");
+      expect(seenCalls).toHaveLength(local ? 3 : 2);
+      expect(result.messages[result.messages.length-1]?.content).toBe(local ? "checked again":"first answer");
+      expect(shellCalls).toEqual([]);
+    }
+  });
   function fixture(turns: Array<Array<{ name: string; argumentsRaw: string }>>) {
     const { bridge, files, shellCalls } = createMemoryBridge();
     const { llm, seenCalls } = createScriptedLlm(turns.map((calls) => ({

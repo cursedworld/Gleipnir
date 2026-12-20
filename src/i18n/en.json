@@ -176,6 +176,8 @@
     "local": "No eligible excerpts for the model.",
     "conflict": "New merge conflict markers",
     "secret": "Possible exposed key or password",
+    "selection": "Check filtering, order and record sizes",
+    "aggregate": "Expected from input records",
     "empty": "File is now empty",
     "json": "Invalid JSON"
   },

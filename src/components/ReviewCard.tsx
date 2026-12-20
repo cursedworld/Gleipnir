@@ -22,8 +22,8 @@ export function ReviewCard({ report, onReview }: { report: ReviewReport; onRevie
           </button>
         </div>
         {warnings > 0 && (
-          <ul>{report.issues.map(({ path, kind }) => (
-            <li key={path + kind}><code>{path}</code> · {t(`review.${kind}`)}</li>
+          <ul>{report.issues.map(({ path, kind, detail }) => (
+            <li key={path + kind}><code>{path}</code> · {t(`review.${kind}`)} {detail}</li>
           ))}</ul>
         )}
         {report.status === "complete"
