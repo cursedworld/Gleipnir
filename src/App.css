@@ -2146,6 +2146,9 @@ body,
 }
 
 .index-search button { margin-bottom: 6px; }
+.lsp-select { width: 56px; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 5px; font-size: 11px; }
+.lsp-report { font: 12px/1.5 var(--mono); overflow: auto; max-height: 180px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-elev); padding: 8px; }
+.lsp-report button { float: right; }
 .map-entry { padding: 6px; border-bottom: 1px solid var(--border); }
 .map-entry button { border: none; background: transparent; color: var(--text); cursor: pointer; text-align: left; display: block; overflow-wrap: anywhere; font-size: 12px; }
 .map-entry button:hover { color: var(--accent); }

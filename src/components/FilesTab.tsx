@@ -1,3 +1,4 @@
+import { lsp, operations } from "../core/tools/codeTools";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import Editor from "@monaco-editor/react";
@@ -120,6 +121,32 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
     }, 250);
     return () => { current = false; window.clearTimeout(timer); };
   }, [workspacePath, query, revision]);
+  const position = useRef<() => { lineNumber: number; column: number } | null>(undefined);
+  const [report, setReport] = useState("");
+  const [checking, setChecking] = useState(false);
+  const lookup = useRef<AbortController>(undefined);
+  useEffect(() => {
+    setReport("");
+    setChecking(false);
+    return () => lookup.current?.abort();
+  }, [file, revision]);
+  async function queryLanguage(operation: typeof operations[number]) {
+    if (!file || checking || dirty) return;
+    const controller = new AbortController();
+    lookup.current = controller;
+    const cursor = position.current?.();
+    const relative = file.path.replace(/\\/g, "/").slice(workspacePath.replace(/[\\/]+$/, "").length + 1);
+    setChecking(true);
+    setReport("");
+    try {
+      const result = await lsp(workspacePath, relative, operation, cursor?.lineNumber, cursor?.column, controller.signal);
+      if (!controller.signal.aborted) setReport(result);
+    } catch (err) {
+      if (!controller.signal.aborted) setReport(String(err));
+    } finally {
+      if (!controller.signal.aborted) setChecking(false);
+    }
+  }
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const { width: treeWidth, dragging, onMouseDown, reset } = useHorizontalResize({
@@ -277,6 +304,12 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
                 {selectedPath.split(/[\\/]/).pop()} {dirty ? "●" : ""}
               </span>
               <div className="toolbar-right">
+                {checking ? <button className="icon-btn" onClick={() => { lookup.current?.abort(); setChecking(false); }}>LSP ×</button> :
+                  <select className="lsp-select" value="" aria-label="LSP" title={t("files.lspHint")}
+                    disabled={dirty || saving} onChange={e => void queryLanguage(e.target.value as typeof operations[number])}>
+                    <option disabled value="">LSP</option>
+                    {operations.map(op => <option key={op} value={op}>{t(`files.${op}`)}</option>)}
+                  </select>}
                 <button
                   className="icon-btn"
                   title={t("app.refresh")}
@@ -300,6 +333,9 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
                 {statusMsg}
               </div>
             )}
+            {report && <div className="lsp-report" role="status">
+              <button className="icon-btn" onClick={() => setReport("")}>×</button>{report}
+            </div>}
             <div className="monaco-wrap">
               <Editor
                 height="100%"
@@ -307,6 +343,7 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
                 language={detectLanguage(selectedPath)}
                 key={selectedPath}
                 onMount={(editor) => {
+                  position.current = () => editor.getPosition();
                   reveal.current = (line) => {
                     editor.setPosition({ lineNumber: line, column: 1 });
                     editor.revealLineInCenter(line);

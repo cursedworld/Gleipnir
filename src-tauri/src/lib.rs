@@ -1,6 +1,7 @@
 mod basalt;
 mod checkpoints;
 mod code;
+mod lsp;
 pub mod fs;
 pub mod mcp;
 pub mod model;
@@ -39,6 +40,8 @@ pub fn run() {
             project_index::project_index,
             checkpoints::checkpoint,
             code::code_symbol,
+            lsp::lsp_query,
+            lsp::lsp_cancel,
             resources::system_resources,
             fs::fs_read_text,
             fs::fs_write_text,

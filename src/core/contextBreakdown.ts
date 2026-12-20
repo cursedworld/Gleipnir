@@ -1,3 +1,5 @@
+import { createCodeTools } from "./tools/codeTools";
+import { createIndexTool, createMapTool } from "./projectIndex";
 import { createCallMcpTool, createMcpDirectTools, planMcp, type McpEntry } from "./mcp";
 import { estimateMessageTokens } from "./context";
 import { estimateTokens, type ChatMessage } from "./llm";
@@ -95,6 +97,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     : 0;
 
   const extraSystemTools: AgentTool[] = [createSkillSearchTool(() => input.skills)];
+  if (input.workspacePath) extraSystemTools.push(createIndexTool(), createMapTool(), ...createCodeTools());
   if (input.webSearchEnabled) {
     extraSystemTools.push(...createWebTools());
   }

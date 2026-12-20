@@ -41,6 +41,7 @@ const RESEARCH_TOOL_NAMES = new Set([
   "read_file",
   "project_search",
   "inspect_symbol",
+  "lsp",
   "repository_map",
   "list_dir",
   "find_files",
