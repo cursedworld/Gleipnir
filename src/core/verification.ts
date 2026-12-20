@@ -103,6 +103,7 @@ async function runCheck(ctx: ToolContext, check: Check) {
 export function createVerifier(config: Verification, baseUrl: string) {
   let attempts = 0;
   let revision = "";
+  let passed = false;
   const errors = new Set<string>();
   let originalChecks: Check[] | undefined;
   return async (ctx: ToolContext, canRetry: boolean, before: () => Promise<void>) => {
@@ -114,8 +115,10 @@ export function createVerifier(config: Verification, baseUrl: string) {
       const changed = await config.changed();
       if (!changed.length && !attempts) return;
       const next = JSON.stringify(changed.map(c => [c.path, c.expected]));
+      if (revision === next && passed) return;
       if (revision === next || !changed.length) { notify("unchanged"); return; }
       revision = next;
+      passed = false;
       const discovered = await detectChecks(ctx.bridge, ctx.workspacePath, changed.map(c => c.path));
       // A repair must not be able to make its failing check disappear.
       const checks = [...(originalChecks ?? [])];
@@ -149,6 +152,7 @@ export function createVerifier(config: Verification, baseUrl: string) {
           "If unrelated or unsafe to fix, explain the blocker. Checks will run again after edits.\n" +
           JSON.stringify(output);
       }
+      passed = true;
       notify("passed", checks.length);
     } catch {
       if (!ctx.signal?.aborted) notify("unavailable");

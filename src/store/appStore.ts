@@ -1,3 +1,4 @@
+import { criticChanges } from "../core/selfReview";
 import { openExperience } from "../core/experience";
 import { createCodeTools } from "../core/tools/codeTools";
 import { isTauri } from "@tauri-apps/api/core";
@@ -232,6 +233,7 @@ interface AppStoreState {
   liveGeneratedTokens: number;
   lastContextTokens: number;
   reviewing: boolean;
+  phase: import("../core/intelligence").Phase | null;
   isCompacting: { beforeTokens: number; reason: "auto" | "manual" } | null;
   pendingRestartForContext: boolean;
 
@@ -364,7 +366,7 @@ async function withRunLock(
     abortController = null;
     set({
       isRunning: false, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
-      reviewing: false, isCompacting: null, pendingApproval: null, pendingQuestion: null,
+      reviewing: false, phase: null, isCompacting: null, pendingApproval: null, pendingQuestion: null,
     });
   }
 }
@@ -433,6 +435,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   lastContextTokens: 0,
   isCompacting: null,
   reviewing: false,
+  phase: null,
   pendingRestartForContext: false,
 
   leftSidebarOpen: true,
@@ -842,7 +845,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ? [...conv0.uiItems].reverse().find((i) =>
             (i.kind === "user" && !i.continuation) || (i.kind === "plan" && i.approved))
         : undefined;
-    const task = source?.kind === "plan" ? source.plan
+    const original = source?.kind === "plan" ? conv0.uiItems.slice(0,conv0.uiItems.indexOf(source))
+      .reverse().find(i=>i.kind === "user" && !i.continuation) : undefined;
+    const task = source?.kind === "plan"
+      ? (original?.kind === "user" ? original.content + "\n[Approved plan]\n" : "") + source.plan
       : source?.kind === "user" ? source.content : text || savedAttachments.map((a) => a.name).join(" ");
     const userItem: UiTimelineItem = {
       id: makeId("user"),
@@ -866,6 +872,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const convUpdated: ConversationData = {
       ...conv0,
       mode: effectiveMode,
+      steps: continuation || planItemId ? conv0.steps : [],
       recovery: {},
       title: nextTitle,
       updatedAt: Date.now(),
@@ -1228,6 +1235,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           void get().reloadMemory();
           break;
         case "usage":
+          // Advisory requests must not replace the main response's speed,
+          // first-token timing, prompt cache or remaining-context estimate.
+          if (get().phase) break;
           if (firstRequest && timing) {
             firstRequest = false;
             timing = { ...timing, firstTokenMs: ev.metrics.ttftMs ?? timing.firstTokenMs, cached: ev.metrics.cachedTokens };
@@ -1257,7 +1267,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }));
           }
           break;
+        case "intelligence":
+          set({phase:ev.phase,streamingText:"",liveTps:0,liveGeneratedTokens:0});
+          break;
+        case "quality-warning":
+          if (ev.reason === "unverified") break; // already shown with the answer
+          set(({activeConversation:chat}) => ({
+            activeConversation:{...chat,uiItems:[...chat.uiItems,{
+              kind:"notice",id:makeId("quality"),text:i18n.t(`quality.${ev.reason}`,{detail:ev.detail}),
+            }]},
+          }));
+          break;
         case "verification":
+          set({streamingText:"",liveTps:0,liveGeneratedTokens:0});
           set(({ activeConversation: chat }) => ({
             activeConversation: { ...chat, uiItems: [...chat.uiItems, {
               kind: "notice", id: makeId("verification"),
@@ -1335,6 +1357,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         skillsSection: skillsPrompt.text,
         smartContext: settings.smartContext,
         hooks: settings.hooks,
+        continuing: continuation || !!planItemId,
+        intelligence: settings.model.thinkingEffort,
+        criticContext: async () => history && checkpointId
+          ? criticChanges(history, checkpointId, controller.signal) : undefined,
+        language: settings.language,
         task,
         projectContext,
         discoveryHints: hints.join("\n").slice(0, 500),

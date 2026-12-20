@@ -452,10 +452,10 @@ export const SettingsModal: React.FC = () => {
                     }
                   >
                     <option value="auto">{t("effort.auto")}</option>
-                    <option value="off">off</option>
-                    <option value="low">low</option>
-                    <option value="high">high</option>
-                    <option value="xhigh">xhigh (max)</option>
+                    <option value="off">{t("effort.off")}</option>
+                    <option value="low">{t("effort.low")}</option>
+                    <option value="high">{t("effort.high")}</option>
+                    <option value="xhigh">{t("effort.max")}</option>
                   </select>
                 </label>
 

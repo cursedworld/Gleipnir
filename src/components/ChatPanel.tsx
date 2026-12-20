@@ -643,6 +643,7 @@ export const ChatPanel: React.FC = () => {
 
   const modelStatus = useAppStore((s) => s.modelStatus);
   const showSpeedInHeader = useAppStore((s) => s.settings.ui.showSpeedInHeader);
+  const phase = useAppStore(s=>s.phase);
   const reviewing = useAppStore((s) => s.reviewing);
   const isCompacting = useAppStore((s) => s.isCompacting);
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
@@ -957,6 +958,11 @@ export const ChatPanel: React.FC = () => {
             />
           ))}
 
+          {phase && (
+            <div role="status" className="compacting-banner">
+              <span className="spin-glyph">⟳</span> {t(`quality.${phase}`)}
+            </div>
+          )}
           {reviewing && (
             <div role="status" className="compacting-banner">
               <span className="spin-glyph">⟳</span> {t("review.running")}

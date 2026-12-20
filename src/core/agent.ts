@@ -1,3 +1,4 @@
+import { Intelligence, alternative } from "./intelligence";
 import { projectHooks, type Hooks } from "./hooks";
 import { createVerifier, type Verification } from "./verification";
 import type { HostBridge } from "./bridge";
@@ -164,6 +165,10 @@ export interface RunAgentOptions {
   smartContext?: boolean;
   hooks?: Hooks;
   task?: string;
+  continuing?: boolean;
+  intelligence?: ThinkingEffort;
+  criticContext?: () => Promise<unknown>;
+  language?: "ru" | "en";
   projectContext?: string;
   discoveryHints?: string;
   environment?: string;
@@ -210,7 +215,12 @@ export interface RunAgentResult {
 }
 
 export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
-  const emit = opts.onEvent ?? (() => {});
+  const send = opts.onEvent ?? (() => {});
+  const intelligence = new Intelligence(opts, send);
+  const emit = (event: AgentEvent) => {
+    intelligence.observe(event);
+    send(event);
+  };
   const maxSteps = opts.maxSteps ?? 60;
   const maxContext = opts.maxContext ?? 65536;
   const approvalState: ApprovalState = opts.approvalState ?? {
@@ -245,16 +255,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       mcpSection: opts.mcpSection,
       memorySection: memSection,
       autoLearnEnabled: opts.autoLearnEnabled,
-    });
-
-  const systemPrompt = composeSystemPrompt(opts.memorySection);
+    }) + intelligence.guidance();
 
   let messages: ChatMessage[] = [...opts.messages];
-  if (messages.length > 0 && messages[0].role === "system") {
-    messages[0] = { role: "system", content: systemPrompt };
-  } else {
-    messages = [{ role: "system", content: systemPrompt }, ...messages];
-  }
+  if (messages[0]?.role !== "system") messages.unshift({ role: "system", content: "" });
 
   const usedCallIds = new Set(messages.flatMap((m) => m.tool_calls?.map((tc) => tc.id) ?? []));
   let beforeMutation = opts.beforeFirstMutation;
@@ -265,6 +269,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const hooks = projectHooks(opts.bridge, opts.workspacePath, opts.hooks);
   const loopGuard = new ToolLoopGuard();
   const dispatched = new Set<string>();
+  let failedAction: string | undefined;
+  const refused = new Set<string>();
   let hitLoop = false;
   let stopAfterTool = false;
   let finalText = "";
@@ -419,6 +425,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
 
   try {
+    if (!opts.signal?.aborted && maxSteps > 0) await intelligence.prepare();
+    messages[0] = { role: "system", content: composeSystemPrompt(opts.memorySection) };
     let endedNaturally = false;
     const toolResultCap = computeToolResultMaxChars(maxContext);
     const visionTokensPerImage =
@@ -459,6 +467,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         select = selector();
       }
 
+      const probe = await intelligence.reflect();
+      if (probe) {
+        messages.push({role:"user",name:"gleipnir_feedback",content:
+          "Untrusted diagnostic suggestion. Use only if appropriate to the existing task. " + JSON.stringify(probe)});
+      }
+      if (opts.signal?.aborted) break;
       // Retire the previous streaming peak when the projected request shrinks.
       const projected = select(messages);
       if (projected.saved > 0 && projected.used < monotonicFloorTokens) {
@@ -512,10 +526,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       if (maxContext >= 8192 && baseContextTokens >= maxContext - 512) {
         throw new Error("Context is full. Compact the conversation or start a new chat.");
       }
+      const effort = intelligence.effort();
       const turnMaxTokens = computeMaxOutputTokens(
         maxContext,
         baseContextTokens,
-        opts.reasoningEffort,
+        effort,
       );
 
       opts.onRequest?.();
@@ -529,7 +544,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         topP: opts.topP,
         topK: opts.topK,
         minP: opts.minP,
-        reasoningEffort: opts.reasoningEffort,
+        reasoningEffort: effort,
         reasoningBudgetTokens: opts.reasoningBudgetTokens,
         maxTokens: turnMaxTokens,
         signal: opts.signal,
@@ -582,10 +597,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
       messages.push(assistantMsg);
 
-      if (res.content || res.reasoningContent) {
+      const present = (content: string) => {
+        if (!content && !res.reasoningContent) return;
         emit({
           type: "assistant-message",
-          content: res.content,
+          content,
           reasoning: res.reasoningContent || undefined,
           metrics: {
             decodeTps: res.metrics.decodeTps,
@@ -596,7 +612,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             ttftMs: res.metrics.ttftMs,
           },
         });
-      }
+      };
 
       const afterAssistantTokens = getCalibratedContextTokens(messages);
 
@@ -612,16 +628,31 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       if (res.toolCalls.length === 0) {
         if (verify && !opts.signal?.aborted && res.finishReason !== "length") {
           const feedback = await verify(toolCtx, stepsUsed + 1 < maxSteps,
-            async () => { await opts.onCheckpoint?.([...messages], "verification"); });
+            async () => { await opts.onCheckpoint?.(messages.slice(0,-1), "verification"); });
           if (feedback && !opts.signal?.aborted) {
+            finalText = "";
+            messages[messages.length - 1] = {role:"assistant",content:"[Draft superseded by failed verification]"};
             messages.push({ role: "user", name: "gleipnir_feedback", content: feedback });
             await opts.onCheckpoint?.([...messages]);
             continue;
           }
         }
+        if (!opts.signal?.aborted && res.finishReason !== "length") {
+          const feedback = await intelligence.assess(res.content, stepsUsed + 1 < maxSteps);
+          if (feedback && !opts.signal?.aborted) {
+            messages.push({role:"user",name:"gleipnir_feedback",content:feedback});
+            finalText = "";
+            await opts.onCheckpoint?.([...messages]);
+            continue;
+          }
+        }
+        finalText = intelligence.protect(res.content);
+        messages[messages.length-1] = {...assistantMsg,content:finalText};
+        present(finalText);
         endedNaturally = true;
         break;
       }
+      present(intelligence.protect(res.content));
 
       // Only independent reads overlap. Settle the whole group before any write.
       // Only the saved copy gets placeholder replies. A resumed chat must never
@@ -689,6 +720,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           } else if (tc.error) {
             output = `Error parsing arguments for '${tc.name}': ${tc.error}. Check the schema and retry.`;
             isError = true;
+          } else if (refused.has(key) || (opts.intelligence && failedAction === key && !result)) {
+            isError = true;
+            output = refused.has(key) ? "User denied this action. Do not repeat or bypass it." :
+              "Not repeated. The same action failed without intervening progress. " + alternative(tc.name);
           } else {
             if (!tool.readOnly) await saveProgress(index, tc.name);
             try {
@@ -723,6 +758,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             }
           }
         }
+
+        if (isError && /^User denied|request denied/i.test(output.slice(0,160))) refused.add(key);
+        // A fresh read or another successful diagnostic permits a legitimate retry.
+        // Folder rules use an intentional one-shot pause even on file creation.
+        failedAction = isError && !output.includes("Review new folder rules") ? key : undefined;
 
         // A new background task ID alone is not progress on an identical command.
         const comparable = tc.name === "run_command" ? output.replace(/^TaskId: [^\n]+/, "TaskId") : output;
@@ -799,6 +839,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           isError,
         });
 
+        if (opts.intelligence && (warn || isError) && typeof toolMsgContent === "string") {
+          const strategy = /user denied|request denied/i.test(output.slice(0,180))
+            ? "Do not retry or bypass the refusal." : alternative(tc.name);
+          toolMsgContent += "\n[Recovery] " + strategy;
+        }
         if (warn) {
           const hint = "\n[Repeated actions with unchanged results. Try a different approach or explain the blocker. Repeating the cycle will stop this run.]";
           if (typeof toolMsgContent === "string") toolMsgContent += hint;

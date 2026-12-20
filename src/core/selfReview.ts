@@ -55,6 +55,29 @@ function excerpt({ before, after }: Preview) {
   return { line, before: clip(before), after: clip(after), partial };
 }
 
+// Give the in-turn critic real, revision-checked changes, with the same
+// exclusions as Self-Review. This can run before the checkpoint is finalized.
+export async function criticChanges(history: ReviewOptions["history"], id: string, signal?: AbortSignal) {
+  const changes = await history.changes(id);
+  const files = [];
+  let remaining = 4500;
+  for (const change of changes.slice(0,12)) {
+    signal?.throwIfAborted();
+    if (change.status !== "ready" || sensitive.test(change.path)) continue;
+    const preview = await history.preview(id,change).catch(()=>null);
+    if (!preview || preview.before.length + preview.after.length > 512*1024 ||
+        credential.test(preview.before) || credential.test(preview.after)) continue;
+    const diff = excerpt(preview);
+    const file = {path:change.path.slice(-160),line:diff.line,before:diff.before.slice(0,450),after:diff.after.slice(0,650)};
+    const size = JSON.stringify(file).length;
+    if (size > remaining) continue;
+    remaining -= size;
+    files.push(file);
+    if (files.length === 5) break;
+  }
+  return {count:changes.length,excerpts:files};
+}
+
 // Read the finalized checkpoint, never execute code or accept tool calls from the reviewer.
 export async function selfReview(opts: ReviewOptions): Promise<ReviewReport> {
   const changes = await opts.history.changes(opts.id);

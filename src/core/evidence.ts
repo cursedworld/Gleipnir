@@ -1,0 +1,169 @@
+import type { AgentEvent } from "./events";
+import type { VerificationState } from "./verification";
+
+type Kind = "test" | "build" | "push" | "commit" | "lint" | "types" | "other";
+type Outcome = {
+  kind: Kind;
+  state: "ok" | "failed" | "pending" | "unknown";
+  revision: number;
+  code?: number;
+  counts?: number[];
+};
+type Job = { command: string; task?: string; original?: string; revision: number };
+
+// A zero exit from echo, a pipeline or a different task is not evidence
+// that a particular build/test passed. Only recognize direct invocations.
+function category(command: string): Kind {
+  const cmd = command.trim().toLowerCase();
+  if (/[;&|<>\r\n`]|\$\(/.test(cmd)) return "other";
+  if (/--help|--version|--list|--dry-run|--collect-only/.test(cmd)) return "other";
+  if (/^git push(?:\s|$)/.test(cmd) && !/--dry-run|\s-n\b/.test(cmd)) return "push";
+  if (/^git commit(?:\s|$)/.test(cmd)) return "commit";
+  const stripped = cmd.replace(/^(?:npm|pnpm|yarn|bun|npx)\s+(?:run\s+)?/, "");
+  if (
+    /^(?:(?:dotnet|cargo|go|bun) test|tests?(?::[\w-]+)?|(?:python(?:3)? -m )?(?:unittest|pytest)|vitest|jest)(?:\s|$)/.test(
+      stripped,
+    )
+  )
+    return "test";
+  if (/^(?:(?:dotnet|cargo|go|vite|tauri) )?build(?:\s|$)/.test(stripped)) return "build";
+  if (/^(?:type-?check|tsc|cargo check)(?:\s|$)/.test(stripped)) return "types";
+  if (/^(?:lint|eslint|ruff check)(?:\s|$)/.test(stripped)) return "lint";
+  return "other";
+}
+
+const claims: [Kind, RegExp][] = [
+  [
+    "test",
+    /(?:\btests?\s+(?:(?:all|have|are|were)\s+)*(?:passed|passing|green|successful)|\b\d+\s+(?:tests? )?passed\b|тест[а-яё]*\s+(?:все\s+)?(?:успеш|пройд|прош|зел[её]н)|(?:прошл[ои]|пройдены|прошло успешно)\s+(?:все\s+)?(?:\d+\s+)?тест)/i,
+  ],
+  [
+    "build",
+    /\bbuild (?:is |has )?(?:succeeded|passed|successful|green)|сборка (?:прошла|успеш|готов)|(?:msi|проект) (?:успешно )?собран|собрал[аи]? (?:msi|проект)/i,
+  ],
+  ["lint", /\blint(?:ing)? (?:passed|clean)|линт(?:ер)? (?:пройден|прош|успеш)/i],
+  ["types", /type-?check (?:passed|clean)|проверка типов (?:прош|успеш)/i],
+  [
+    "push",
+    /\b(?:i |changes |successfully )pushed\b|\bpush (?:successful|complete)|запушил|(?:изменения|коммиты) (?:успешно )?отправлены|пуш выполнен/i,
+  ],
+  ["commit", /\bi committed\b|\bcommit (?:created|successful)|закоммитил|коммит (?:создан|сделан)/i],
+];
+
+export class Evidence {
+  private calls = new Map<string, Job>();
+  private background = new Map<string, Job>();
+  private outcomes = new Map<string, Outcome>();
+  private revision = 0;
+  private history: string[] = [];
+  verification?: VerificationState;
+  denied = false;
+  errors = 0;
+  observe(e: AgentEvent) {
+    if (e.type === "file-written") {
+      this.revision++;
+      this.history.push("saved " + e.path.slice(-150));
+    }
+    if (e.type === "verification") {
+      this.verification = e.state;
+      if (e.state === "denied") this.denied = true;
+    }
+    if (e.type === "tool-start" && ["run_command", "manage_task"].includes(e.name)) {
+      try {
+        const a = JSON.parse(e.argumentsRaw);
+        if (e.name === "run_command" && typeof a.CommandLine === "string") {
+          this.calls.set(e.callId, { command: a.CommandLine, revision: this.revision });
+        } else if (a.Action === "status" && this.background.has(a.TaskId)) {
+          this.calls.set(e.callId, { ...this.background.get(a.TaskId)!, task: a.TaskId });
+        }
+      } catch {
+        /* malformed calls have no authority */
+      }
+    }
+    if (e.type !== "tool-result") return;
+    if (e.isError) {
+      this.errors++;
+      this.denied ||= /^User denied|request denied/i.test(e.output.slice(0, 160));
+    }
+    this.history.push(e.name + (e.isError ? " failed" : " returned"));
+    const job = this.calls.get(e.callId);
+    this.calls.delete(e.callId);
+    if (!job) return;
+    const { command, revision, task } = job;
+    const kind = category(command);
+    const running = /^TaskId: ([^\n]+)\nStatus: running/.exec(e.output);
+    if (running && !task && !e.isError) {
+      this.background.set(running[1], { ...job, original: e.callId });
+      this.outcomes.set(e.callId, { kind, state: "pending", revision });
+      return;
+    }
+    const status = /^TaskId: ([^\n]+)\nRunning: false\nExit code: (-?\d+)\n/.exec(e.output);
+    const code = task
+      ? status?.[1] === task
+        ? status[2]
+        : undefined
+      : /^Exit code: (-?\d+)(?:\n|$)/.exec(e.output)?.[1];
+    if (task && code === undefined) return;
+    if (task) this.background.delete(task);
+    if (job.original) this.outcomes.delete(job.original);
+    const counts =
+      kind === "test"
+        ? Array.from(e.output.matchAll(/(?:\bRan\s+|\bTests?\s+)?\b(\d+)\s+(?:tests?\b|passed\b)/gi), (match) =>
+            Number(match[1]),
+          ).slice(-32)
+        : undefined;
+    this.outcomes.set(e.callId, {
+      kind,
+      counts,
+      revision,
+      code: code === undefined ? undefined : Number(code),
+      state: e.isError ? "failed" : code === undefined ? "unknown" : code === "0" ? "ok" : "failed",
+    });
+  }
+
+  report() {
+    return {
+      recent: this.history.slice(-18),
+      verification: this.verification ?? "not run",
+      commands: [...this.outcomes.values()].slice(-14).map((o) => ({
+        kind: o.kind,
+        state: o.state,
+        code: o.code,
+        counts: o.counts,
+        current: o.revision === this.revision,
+      })),
+    };
+  }
+
+  unsupported(text: string) {
+    const kinds = new Set<string>();
+    const current = [...this.outcomes.values()].filter((o) => o.revision === this.revision).reverse();
+    const plain = text
+      .replace(/```[\s\S]*?(?:```|$)/g, "")
+      .replace(/[*_`]/g, "")
+      .replace(/(?:не\s+|не удалось\s+)(?:запушил|закоммитил|собрал|прошли|пройдены)/gi, "")
+      .replace(/(?:^|[.!?\n])[^.!?\n]*\?/g, "");
+    for (const [kind, pattern] of claims) {
+      if (!pattern.test(plain)) continue;
+      if (
+        current.find((o) => o.kind === kind)?.state !== "ok" ||
+        [...this.background.values()].some((job) => category(job.command) === kind)
+      )
+        kinds.add(kind);
+    }
+    for (const match of plain.matchAll(
+      /\b(\d+)\s+(?:тест[а-яё]*\s+(?:прош|пройд)|(?:tests?\s+)?passed\b)|(?:прошл[ио]|пройдены)\s+(?:все\s+)?(\d+)\s+тест/gi,
+    )) {
+      if (
+        !current
+          .find((o) => o.kind === "test" && o.state === "ok")
+          ?.counts?.includes(Number(match[1] ?? match[2]))
+      )
+        kinds.add("count");
+    }
+    for (const match of plain.matchAll(/(?:exit code|код выхода)\s*[:=]?\s*(-?\d+)/gi)) {
+      if (!current.some((o) => o.code === Number(match[1]))) kinds.add("exit");
+    }
+    return [...kinds];
+  }
+}

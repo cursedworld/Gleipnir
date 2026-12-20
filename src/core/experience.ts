@@ -13,68 +13,79 @@ const advice = {
   check: "Verification failure: isolate the first error, make a targeted fix and rerun the same check.",
 };
 type Kind = keyof typeof advice;
-type Counts = Partial<Record<Kind,number>>;
+type Counts = Partial<Record<Kind, number>>;
 const kinds = Object.keys(advice) as Kind[];
 
 async function memoryFile(bridge: HostBridge, workspace: string) {
-  const id = workspace.replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase();
-  const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id));
-  const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
+  const id = workspace.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   return resolveWorkspacePath(await bridge.getAppDataDir(), `memory/experience/${hex}.json`);
 }
 
 export async function openExperience(bridge: HostBridge, workspace: string) {
-  const file = await memoryFile(bridge,workspace);
+  const file = await memoryFile(bridge, workspace);
   const counts: Counts = {};
   const stat = await bridge.fsStat(file);
   if (stat.exists) {
     if (stat.size > 4096) throw new Error("Invalid recovery memory size");
     const saved = JSON.parse((await bridge.fsReadText(file)).content);
     for (const k of kinds) {
-      if (Number.isSafeInteger(saved?.[k]) && saved[k] > 0) counts[k] = Math.min(999,saved[k]);
+      if (Number.isSafeInteger(saved?.[k]) && saved[k] > 0) counts[k] = Math.min(999, saved[k]);
     }
   }
-  const entries = kinds.filter(k => counts[k]).sort((a,b) => counts[b]! - counts[a]!);
+  const entries = kinds.filter((k) => counts[k]).sort((a, b) => counts[b]! - counts[a]!);
   const learned = new Set<Kind>();
-  const pending = new Map<string,Kind>();
-  const keys = new Map<string,string>();
+  const pending = new Map<string, Kind>();
+  const keys = new Map<string, string>();
   return {
-    entries: entries.map(key => ({key, count: counts[key]!})),
-    prompt: entries.length ? "[Previously observed recoveries in this project]\n" +
-      entries.slice(0,4).map(k => advice[k]).join("\n") : "",
+    entries: entries.map((key) => ({ key, count: counts[key]! })),
+    prompt: entries.length
+      ? "[Previously observed recoveries in this project]\n" +
+        entries
+          .slice(0, 4)
+          .map((k) => advice[k])
+          .join("\n")
+      : "",
     observe(event: AgentEvent) {
       if (event.type === "verification") {
-        if (event.state === "retry") pending.set("verification","check");
+        if (event.state === "retry") pending.set("verification", "check");
         if (event.state === "passed" && pending.has("verification")) learned.add("check");
       }
       if (event.type === "tool-start") {
         try {
           const target = JSON.parse(event.argumentsRaw)?.Path;
           keys.set(event.callId, event.name + "|" + (typeof target === "string" ? target : ""));
-        } catch { keys.set(event.callId,event.name+"|"); }
+        } catch {
+          keys.set(event.callId, event.name + "|");
+        }
       }
       if (event.type !== "tool-result") return;
       const key = keys.get(event.callId);
       keys.delete(event.callId);
-      if (!key || /(?:user denied|request denied)/i.test(event.output.slice(0,100))) return;
+      if (!key || /(?:user denied|request denied)/i.test(event.output.slice(0, 100))) return;
       const previous = pending.get(key);
       if (!event.isError) {
         if (previous && previous !== "syntax") learned.add(previous);
         if (previous === "syntax" && event.output.endsWith("[Tree-sitter: syntax OK]")) learned.add(previous);
         pending.delete(key);
-        if (pending.has("lsp") && ["project_search","search_text"].includes(event.name) &&
-            !/no match/i.test(event.output)) learned.add("lsp");
+        if (
+          pending.has("lsp") &&
+          ["project_search", "search_text"].includes(event.name) &&
+          !/no match/i.test(event.output)
+        )
+          learned.add("lsp");
         return;
       }
-      if (event.output.startsWith("Error parsing arguments")) pending.set(key,"arguments");
-      else if (event.output.includes("[Tree-sitter: possible syntax error")) pending.set(key,"syntax");
-      else if (event.name === "edit_symbol") pending.set(key,"symbol");
-      else if (event.name === "edit_file") pending.set(key,"edit");
-      else if (event.name === "lsp") pending.set("lsp","lsp");
+      if (event.output.startsWith("Error parsing arguments")) pending.set(key, "arguments");
+      else if (event.output.includes("[Tree-sitter: possible syntax error")) pending.set(key, "syntax");
+      else if (event.name === "edit_symbol") pending.set(key, "symbol");
+      else if (event.name === "edit_file") pending.set(key, "edit");
+      else if (event.name === "lsp") pending.set("lsp", "lsp");
     },
     async save() {
       if (!learned.size) return;
-      for (const k of learned) counts[k] = Math.min(999, (counts[k] ?? 0)+1);
+      for (const k of learned) counts[k] = Math.min(999, (counts[k] ?? 0) + 1);
       await bridge.fsWriteText(file, JSON.stringify(counts), true, false, true);
       learned.clear();
     },

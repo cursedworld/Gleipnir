@@ -28,7 +28,7 @@ export function buildToolList(opts: ToolRegistryOptions): AgentTool[] {
   });
 }
 
-const optional: Record<string,RegExp> = {
+const optional: Record<string, RegExp> = {
   invoke_subagent: /agent|агент|делег|исслед|research|review|ревью|аудит/i,
   run_workflow: /workflow|параллел|parallel|агент|конвейер/i,
   search_web: /https?:|search|web|latest|online|гугл|поищи|интернет|документ|сайт|найди|новост/i,
@@ -44,29 +44,42 @@ const optional: Record<string,RegExp> = {
 // Defer only schemas. The allowlist is the already mode- and policy-filtered
 // registry. Resolving a schema never invokes its tool or changes permissions.
 export function toolCatalog(tools: AgentTool[], task?: string) {
-  const pending = new Map<string,AgentTool>();
-  const visible = tools.filter(t => {
-    const match = Object.prototype.hasOwnProperty.call(optional,t.name) && optional[t.name];
+  const pending = new Map<string, AgentTool>();
+  const visible = tools.filter((t) => {
+    const match = Object.prototype.hasOwnProperty.call(optional, t.name) && optional[t.name];
     if (!task || !match || match.test(task) || task.includes(t.name)) return true;
-    pending.set(t.name,t);
+    pending.set(t.name, t);
     return false;
   });
-  if (pending.size) visible.push({
-    name: "load_tools", planAllowed: true, readOnly: true,
-    description: "Enable optional tools for later steps in this task. Comma-separated Names. Available: " +
-      [...pending.keys()].join(", "),
-    parameters: { type:"object",properties:{Names:{type:"string"}},required:["Names"] },
-    async execute(args) {
-      const names = [...new Set(String(args.Names ?? "").split(",").map(n=>n.trim()))];
-      if (names.some(n => !pending.has(n) && !visible.some(t => t.name === n))) {
-        throw new Error("Unknown or unavailable tool. Available: " + [...pending.keys()].join(", "));
-      }
-      for (const name of names) {
-        const tool = pending.get(name);
-        if (tool) { visible.push(tool); pending.delete(name); }
-      }
-      return "Available next step: " + names.join(", ");
-    },
-  });
+  if (pending.size)
+    visible.push({
+      name: "load_tools",
+      planAllowed: true,
+      readOnly: true,
+      description:
+        "Enable optional tools for later steps in this task. Comma-separated Names. Available: " +
+        [...pending.keys()].join(", "),
+      parameters: { type: "object", properties: { Names: { type: "string" } }, required: ["Names"] },
+      async execute(args) {
+        const names = [
+          ...new Set(
+            String(args.Names ?? "")
+              .split(",")
+              .map((n) => n.trim()),
+          ),
+        ];
+        if (names.some((n) => !pending.has(n) && !visible.some((t) => t.name === n))) {
+          throw new Error("Unknown or unavailable tool. Available: " + [...pending.keys()].join(", "));
+        }
+        for (const name of names) {
+          const tool = pending.get(name);
+          if (tool) {
+            visible.push(tool);
+            pending.delete(name);
+          }
+        }
+        return "Available next step: " + names.join(", ");
+      },
+    });
   return visible;
 }

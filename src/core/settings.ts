@@ -471,7 +471,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     topK: 20,
     minP: 0.0,
     maxSteps: 120,
-    thinkingEffort: "off",
+    thinkingEffort: "auto",
     reasoningBudgetTokens: 0,
     draftConf: -1,
     specTokens: 0,
@@ -536,7 +536,7 @@ function joinPath(base: string, ...parts: string[]): string {
   );
 }
 
-// Resolve once per task so tool iterations use the same request template.
+// Initial depth. The agent may increase it after failures in Smart and Auto.
 export function taskEffort(choice: ThinkingEffort, task: string, planning = false): Exclude<ThinkingEffort, "auto"> {
   if (choice !== "auto") return choice;
   const text = task.trim().toLowerCase();

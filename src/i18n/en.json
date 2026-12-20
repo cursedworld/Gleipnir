@@ -111,16 +111,25 @@
   },
   "effort": {
     "auto": "Auto",
-    "autoDesc": "Choose thinking effort based on task complexity",
-    "title": "Reasoning",
-    "off": "Off",
-    "offDesc": "No thinking tokens. Fastest replies.",
-    "low": "Low",
-    "lowDesc": "Brief thinking for routine tasks.",
-    "high": "High",
-    "highDesc": "Deep analysis and step-by-step checks.",
+    "autoDesc": "Match the task and adapt after errors",
+    "title": "Intelligence mode",
+    "off": "Fast",
+    "offDesc": "No reasoning or advisory passes",
+    "low": "Smart",
+    "lowDesc": "Adaptive reasoning and recovery",
+    "high": "Deep",
+    "highDesc": "Plan, reason deeply and check requirements",
     "max": "Max",
-    "maxDesc": "Maximum reasoning depth for hard tasks."
+    "maxDesc": "Compare two approaches and review the outcome"
+  },
+  "quality": {
+    "planning": "Planning the task",
+    "alternative": "Exploring an alternative",
+    "choosing": "Comparing two approaches",
+    "reflecting": "Reconsidering failed actions",
+    "reviewing": "Checking requirements",
+    "gap": "Needs review — {{detail}}",
+    "unavailable": "Additional answer review unavailable."
   },
   "experience": {
     "info": "Auto-learning remembers recovery categories per project. Counters contain no command text, code or prompts.",
@@ -418,7 +427,7 @@
     "maxSteps": "Max agent steps",
     "groupSampling": "Sampling",
     "groupStrataEngine": "Strata Engine & Thinking",
-    "thinkingEffort": "Thinking effort",
+    "thinkingEffort": "Intelligence mode",
     "reasoningBudget": "Reasoning token budget (0 = unlimited)",
     "specTokens": "Speculative draft tokens (--spec)",
     "qwenFast": "Speed · k8v4 ×8",
