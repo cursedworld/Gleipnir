@@ -38,6 +38,14 @@ struct Entry {
 struct Index {
     root: PathBuf,
     files: BTreeMap<String, Entry>,
+    graph: BTreeMap<String, Links>,
+}
+
+#[derive(Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Links {
+    imports: Vec<String>,
+    imported_by: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +61,7 @@ pub struct Report {
 #[derive(Serialize)]
 struct Hit {
     path: String,
+    links: Links,
     symbols: Vec<Symbol>,
 }
 
@@ -307,6 +316,104 @@ impl Index {
         fs::symlink_metadata(self.root.join(name)).is_ok_and(|m| m.is_file() && !link(&m))
     }
 
+    fn dependency(&self, file: &str, spec: &str) -> Option<String> {
+        let (dir, _) = file.rsplit_once('/').unwrap_or(("", file));
+        let mut base = dir.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>();
+        let mut spec = spec.to_owned();
+        if file.ends_with(".rs") {
+            if let Some(tail) = spec.strip_prefix("crate::") {
+                let src = base.iter().rposition(|p| *p == "src")?;
+                base.truncate(src + 1);
+                spec = tail.to_owned();
+            } else if let Some(tail) = spec.strip_prefix("self::") {
+                spec = tail.to_owned()
+            } else if !spec.starts_with("super::") {
+                return None;
+            }
+            spec = spec.replace("super::", "../").replace("::", "/");
+        } else if file.ends_with(".py") {
+            let dots = spec.chars().take_while(|c| *c == '.').count();
+            if dots == 0 {
+                base.clear()
+            }
+            spec = "../".repeat(dots.saturating_sub(1)) + &spec[dots..].replace('.', "/");
+        } else if !(spec.starts_with('.')
+            || file.ends_with(".cpp")
+            || file.ends_with(".h")
+            || file.ends_with(".hpp"))
+        {
+            return None;
+        }
+        for part in spec.split('/') {
+            match part {
+                "" | "." => (),
+                ".." => {
+                    base.pop()?;
+                }
+                _ => base.push(part),
+            }
+        }
+        let mut name = base.join("/");
+        loop {
+            if self.files.contains_key(&name) {
+                return Some(name);
+            }
+            let suffixes: &[&str] = if file.ends_with(".rs") {
+                &[".rs", "/mod.rs"]
+            } else if file.ends_with(".py") {
+                &[".py", "/__init__.py"]
+            } else {
+                &[
+                    ".ts",
+                    ".tsx",
+                    ".js",
+                    ".jsx",
+                    ".mjs",
+                    ".cjs",
+                    "/index.ts",
+                    "/index.tsx",
+                    "/index.js",
+                    "/index.jsx",
+                ]
+            };
+            for suffix in suffixes {
+                let candidate = format!("{}{}", name.strip_suffix(".js").unwrap_or(&name), suffix);
+                if self.files.contains_key(&candidate) {
+                    return Some(candidate);
+                }
+            }
+            if !file.ends_with(".rs") {
+                break;
+            }
+            name.truncate(name.rfind('/')?);
+        }
+        None
+    }
+
+    fn refresh_links(&mut self) {
+        let mut graph = BTreeMap::<String, Links>::new();
+        for (path, entry) in &self.files {
+            for import in entry.symbols.iter().filter(|s| s.dependency).take(48) {
+                let Some(target) = self.dependency(path, &import.name) else {
+                    continue;
+                };
+                if target == *path {
+                    continue;
+                }
+                let imports = &mut graph.entry(path.clone()).or_default().imports;
+                if !imports.contains(&target) {
+                    imports.push(target.clone());
+                    graph
+                        .entry(target)
+                        .or_default()
+                        .imported_by
+                        .push(path.clone());
+                }
+            }
+        }
+        self.graph = graph;
+    }
+
     fn query(&mut self, workspace: &Path, query: &str, rebuild: bool) -> Result<Report, String> {
         let root = workspace.canonicalize().map_err(|e| e.to_string())?;
         if !root.is_dir() || root.parent().is_none() {
@@ -314,6 +421,7 @@ impl Index {
         }
         if rebuild || self.root != root {
             self.files.clear();
+            self.graph.clear();
             self.root = root.clone();
         }
         // Keep the tree and normalized search keys across queries. Always walk
@@ -438,7 +546,11 @@ impl Index {
                 },
             );
         }
+        let previous = self.files.len();
         self.files.retain(|_, file| file.seen);
+        if scanned > 0 || previous != self.files.len() {
+            self.refresh_links();
+        }
         let mut terms = Vec::new();
         let input = query.chars().take(4096).collect::<String>().to_lowercase();
         for term in input.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -520,7 +632,8 @@ impl Index {
         for (path, file) in &self.files {
             partial |= file.truncated;
             symbols += file.symbols.len();
-            if terms.is_empty() {
+            let links = self.graph.get(path);
+            if terms.is_empty() && (!query.trim().is_empty() || links.is_none()) {
                 continue;
             }
             let lower = &file.lower_path;
@@ -528,7 +641,13 @@ impl Index {
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy();
-            let mut score = 0;
+            let mut score = if query.trim().is_empty() {
+                links.map_or(0, |l| (l.imported_by.len() * 2 + l.imports.len()) as i32)
+            } else if lower == &input {
+                10000
+            } else {
+                0
+            };
             for term in &terms {
                 score += if stem == *term {
                     60
@@ -581,6 +700,7 @@ impl Index {
                 score,
                 Hit {
                     path: path.clone(),
+                    links: Links::default(),
                     symbols: selected,
                 },
             ));
@@ -592,7 +712,17 @@ impl Index {
             symbols,
             scanned,
             partial,
-            hits: ranked.into_iter().take(20).map(|(_, h)| h).collect(),
+            hits: ranked
+                .into_iter()
+                .take(20)
+                .map(|(_, mut h)| {
+                    if let Some(links) = self.graph.get(&h.path) {
+                        h.links.imports = links.imports.iter().take(24).cloned().collect();
+                        h.links.imported_by = links.imported_by.iter().take(24).cloned().collect();
+                    }
+                    h
+                })
+                .collect(),
         })
     }
 }
@@ -653,6 +783,23 @@ mod tests {
         );
         fs::remove_dir_all(&root).unwrap();
     }
+    #[test]
+    fn dependency_map_invalidates_on_addition_and_removal() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/ui.ts"), "import { calc } from '../calc';").unwrap();
+        let mut index = Index::default();
+        assert!(index.query(&root, "", false).unwrap().hits.is_empty());
+        fs::write(root.join("calc.ts"), "export function calc(){}").unwrap();
+        let result = index.query(&root, "", false).unwrap();
+        assert_eq!(result.scanned, 1);
+        assert_eq!(result.hits[0].links.imported_by, ["src/ui.ts"]);
+        assert_eq!(result.hits[1].links.imports, ["calc.ts"]);
+        fs::remove_file(root.join("calc.ts")).unwrap();
+        assert!(index.query(&root, "", false).unwrap().hits.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn reports_truncation_on_cached_queries_and_matches_short_names() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

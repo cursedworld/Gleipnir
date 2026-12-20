@@ -1,5 +1,6 @@
+import { createCodeTools } from "../core/tools/codeTools";
 import { isTauri } from "@tauri-apps/api/core";
-import { createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
+import { createMapTool, createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
 import { selfReview } from "../core/selfReview";
 import { trackEdits, type TurnActivity } from "../core/activity";
 import { checkpoints } from "../core/checkpoints";
@@ -916,7 +917,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const environment = report?.environment?.join(" · ");
     const projectContext = report ? formatIndex({ ...report, hits: report.hits.slice(0, 8) },
       Math.min(3800, Math.floor(settings.model.maxContext * 0.12))) : "";
-    if (history) extraTools.push(createIndexTool());
+    if (history) extraTools.push(createIndexTool(), createMapTool(), ...createCodeTools());
     if (settings.webSearchEnabled) {
       extraTools.push(...createWebTools());
     }

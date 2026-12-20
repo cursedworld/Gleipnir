@@ -214,6 +214,10 @@
     "tasks": "Tasks"
   },
   "files": {
+    "map": "Repository map",
+    "tree": "File tree",
+    "imports": "Imports",
+    "importedBy": "Used by",
     "search": "File or symbol",
     "rebuild": "Refresh tree and rebuild index",
     "indexed": "{{files}} files · {{symbols}} symbols",

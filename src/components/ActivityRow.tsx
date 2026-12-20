@@ -7,7 +7,7 @@ import type { ActionGroup } from "../core/activity";
 // the file again. Reuse saved tool arguments without storing extra code.
 export function ScriptPreview({ item }: { item: ActionGroup["items"][number] }) {
   if (item.kind !== "tool" || !item.done || item.isError ||
-      (item.name !== "edit_file" && item.name !== "write_file")) return null;
+      !["edit_file", "write_file", "edit_symbol"].includes(item.name)) return null;
   const parsed = parseToolArguments(item.argumentsRaw);
   if (!parsed.ok) return null;
   const args = parsed.value;
@@ -15,8 +15,8 @@ export function ScriptPreview({ item }: { item: ActionGroup["items"][number] }) 
     const part = text.slice(0, 1200).split(/\r?\n/, 10).join("\n");
     return part.length < text.replace(/\r\n/g, "\n").length ? part + "\n…" : part;
   };
-  if (item.name === "write_file") {
-    const content = args.Content ?? args.content;
+  if (item.name !== "edit_file") {
+    const content = args.Replacement ?? args.Content ?? args.content;
     return typeof content === "string" && content
       ? <pre className="script-preview"><code>{excerpt(content)}</code></pre> : null;
   }

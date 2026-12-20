@@ -34,6 +34,13 @@ uuid = { version = "1", features = ["v4"] }
 encoding_rs = "0.8"
 base64 = "0.22"
 similar = { version = "2.7.0", default-features = false, features = ["text"] }
+tree-sitter = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-cpp = "0.23"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

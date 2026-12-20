@@ -96,6 +96,7 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
   const [file, setFile] = useState<FileDraft | null>(null);
   const selectedPath = file?.path;
   const openRequest = useRef(0);
+  const [mapOpen, setMapOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState<IndexReport | null>(null);
   const [indexError, setIndexError] = useState("");
@@ -216,6 +217,8 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
             </button>
           </div>
           <div className="index-search">
+            <button className="btn btn-secondary btn-xs" aria-pressed={mapOpen}
+              onClick={() => setMapOpen(!mapOpen)}>{t(mapOpen ? "files.tree" : "files.map")}</button>
             <input type="search" className="text-input" aria-label={t("files.search")}
               placeholder={t("files.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
             <div className="muted" role="status">{indexError || (index
@@ -224,7 +227,17 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
               : workspacePath ? t("files.indexing") : "")}</div>
           </div>
           <div className="tree-scroll">
-            {query.trim() ? (
+            {mapOpen ? index?.hits.length ? index.hits.map(hit => (
+              <div key={hit.path} className="map-entry">
+                <button onClick={() => void openFile(resolveWorkspacePath(workspacePath, hit.path))}>{hit.path}</button>
+                {(["imports", "importedBy"] as const).map(kind => hit.links?.[kind].length ? (
+                  <details key={kind} open={!!query.trim()}>
+                    <summary>{t(`files.${kind}`)} · {hit.links[kind].length}</summary>
+                    {hit.links[kind].map(path => <button key={path} title={path} onClick={() => setQuery(path)}>{path}</button>)}
+                  </details>
+                ) : null)}
+              </div>
+            )) : index && <div className="empty-hint">{t("files.noMatch")}</div> : query.trim() ? (
               index && (index.hits.length === 0
                 ? <div className="empty-hint">{t("files.noMatch")}</div>
                 : index.hits.map((hit) => (

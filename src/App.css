@@ -2145,6 +2145,12 @@ body,
   min-height: 0;
 }
 
+.index-search button { margin-bottom: 6px; }
+.map-entry { padding: 6px; border-bottom: 1px solid var(--border); }
+.map-entry button { border: none; background: transparent; color: var(--text); cursor: pointer; text-align: left; display: block; overflow-wrap: anywhere; font-size: 12px; }
+.map-entry button:hover { color: var(--accent); }
+.map-entry details { color: var(--text-muted); padding: 4px 0 0 8px; font-size: 11px; }
+.map-entry summary { cursor: pointer; }
 .index-search {
   padding: 8px;
   border-bottom: 1px solid var(--border);

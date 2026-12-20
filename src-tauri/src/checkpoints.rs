@@ -72,11 +72,11 @@ pub enum Action {
     },
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn link(meta: &fs::Metadata) -> bool {
+pub(crate) fn link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -86,7 +86,7 @@ fn link(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-fn excluded(name: &str) -> bool {
+pub(crate) fn excluded(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         ".git"
