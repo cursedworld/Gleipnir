@@ -1,3 +1,4 @@
+import { createVerifier, type Verification } from "./verification";
 import type { HostBridge } from "./bridge";
 import {
   compactMessagesIfNeeded,
@@ -128,11 +129,14 @@ const SAFE_AUTO_COMMAND_PATTERNS: RegExp[] = [
 ];
 
 export function isSafeAutoCommand(detail: string): boolean {
-  const firstLine = detail
-    .split(/\r?\n/)[0]
+  // Only the optional working-directory label may follow the command.
+  // A safe first word must never authorize a second PowerShell statement.
+  const lines = detail.trim().split(/[\r\n]+/);
+  if (lines.length > 2 || (lines[1] && !/^(?:Cwd: [^\r\n]+|\(cwd: [^\r\n]+\))$/i.test(lines[1]))) return false;
+  const firstLine = lines[0]
     .replace(/^Command:\s*/i, "")
     .trim();
-  if (!firstLine) return false;
+  if (!firstLine || /[;|&<>`]|\$\(/.test(firstLine)) return false;
   for (const re of UNSAFE_COMMAND_PATTERNS) {
     if (re.test(firstLine)) return false;
   }
@@ -187,6 +191,7 @@ export interface RunAgentOptions {
   outsideWorkspaceWritePolicy?: "ask" | "auto";
   onEvent?: (ev: AgentEvent) => void;
   onCheckpoint?: (messages: ChatMessage[], pendingTool?: string) => void | Promise<void>;
+  verification?: Verification;
   beforeFirstMutation?: () => Promise<void>;
   onApprovalRequest?: (req: ApprovalRequest) => Promise<ApprovalDecision>;
   onQuestion?: (questions: QuestionItem[]) => Promise<string>;
@@ -251,6 +256,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let beforeMutation = opts.beforeFirstMutation;
   let approvalSeq = 0;
   let subagentSeq = 0;
+  const verify = opts.verification && !opts.isSubagent && opts.mode !== "plan"
+    ? createVerifier(opts.verification, opts.baseUrl) : undefined;
   const loopGuard = new ToolLoopGuard();
   const dispatched = new Set<string>();
   let hitLoop = false;
@@ -590,6 +597,15 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       finalText = res.content;
 
       if (res.toolCalls.length === 0) {
+        if (verify && !opts.signal?.aborted && res.finishReason !== "length") {
+          const feedback = await verify(toolCtx, stepsUsed + 1 < maxSteps,
+            async () => { await opts.onCheckpoint?.([...messages], "verification"); });
+          if (feedback && !opts.signal?.aborted) {
+            messages.push({ role: "user", content: feedback });
+            await opts.onCheckpoint?.([...messages]);
+            continue;
+          }
+        }
         endedNaturally = true;
         break;
       }

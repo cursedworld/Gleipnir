@@ -266,6 +266,12 @@ impl Store {
             .filter_entry(|e| {
                 e.depth() == 0
                     || (!excluded(&e.file_name().to_string_lossy())
+                        // Ignore generated directories on new scans only. Older
+                        // completed snapshots may still need to restore these.
+                        && !(e.file_type().is_some_and(|t| t.is_dir()) && matches!(
+                            e.file_name().to_string_lossy().to_ascii_lowercase().as_str(),
+                            ".vite" | ".pytest_cache" | "coverage" | "dist-ssr" | "obj"
+                        ))
                         && fs::symlink_metadata(e.path()).is_ok_and(|m| !link(&m)))
             })
             .build();
@@ -633,6 +639,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    #[test]
+    fn verification_output_does_not_pollute_live_changes() {
+        let p = Project::new();
+        let id = p.create(true);
+        p.write("src/obj/debug/generated.cs", b"generated");
+        p.write("coverage/index.html", b"generated");
+        p.write("src/main.cs", b"change");
+        assert_eq!(p.changes(&id).as_array().unwrap().len(), 1);
+        assert_eq!(p.changes(&id)[0]["path"], "src/main.cs");
+        assert!(p.store.target("coverage/index.html").is_ok());
     }
 
     #[test]

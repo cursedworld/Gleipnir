@@ -887,6 +887,15 @@ export const SettingsModal: React.FC = () => {
                 />
                 <span>{t("review.setting")}</span>
               </label>
+              <label className="form-field">
+                <span>{t("verification.setting")}</span>
+                <select className="text-input" value={draft.verification}
+                  onChange={e => setDraft({ ...draft, verification: e.target.value as typeof draft.verification })}>
+                  {(["off","check","repair"] as const).map(mode =>
+                    <option value={mode} key={mode}>{t(`verification.${mode}`)}</option>)}
+                </select>
+                <small className="muted">{t("verification.hint")}</small>
+              </label>
 
               <label className="checkbox-row">
                 <input

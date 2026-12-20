@@ -407,6 +407,42 @@ describe("smart context", () => {
   });
 });
 
+describe("automatic verification", () => {
+  it("repairs a failing check inside the same checkpoint and verifies the new revision", async () => {
+    const { bridge, files, shellCalls } = createMemoryBridge({
+      "E:\\ws\\package.json": '{"scripts":{"test":"test-script"}}',
+    });
+    const events: string[] = [];
+    let snapshots = 0;
+    bridge.shellStatus = async () => ({
+      task_id: "x", command: "", cwd: "", running: false, exit_code: shellCalls.length === 1 ? 1 : 0,
+      output: "expected 2\napi_key = 'REDACTME'",
+    });
+    const { llm, seenCalls } = createScriptedLlm([
+      { toolCalls: [{ id: "1", name: "write_file", argumentsRaw: '{"Path":"f.ts","Content":"1"}' }] },
+      { content: "first" },
+      { toolCalls: [{ id: "2", name: "edit_file", argumentsRaw: '{"Path":"f.ts","Target":"1","Replacement":"2"}' }] },
+      { content: "repaired" },
+    ]);
+    const result = await runAgent({
+      llm, bridge, baseUrl: "http://127.0.0.1:8090", model: "fake", conversationId: "verify",
+      workspacePath: "E:\\ws", artifactsDir: "E:\\art", mode: "auto", messages: [],
+      onApprovalRequest: async () => "allow", beforeFirstMutation: async () => { snapshots++; },
+      onEvent: ev => { if (ev.type === "verification") events.push(ev.state); },
+      verification: { mode: "repair", changed: async () => [{
+        path: "f.ts", type: "added", status: "ready", expected: files.get("E:\\ws\\f.ts")!,
+      }] },
+    });
+    expect(events).toEqual(["retry", "passed"]);
+    expect(shellCalls).toHaveLength(2);
+    expect(snapshots).toBe(1);
+    expect(JSON.stringify(seenCalls[2].messages)).toContain("expected 2");
+    expect(JSON.stringify(seenCalls[2].messages)).not.toContain("REDACTME");
+    expect(result.finalText).toBe("repaired");
+    expect(files.get("E:\\ws\\f.ts")).toBe("2");
+  });
+});
+
 describe("ordered tool batches", () => {
   it("overlaps independent reads but drains them before a write and preserves order", async () => {
     const { bridge, files } = createMemoryBridge();
@@ -662,6 +698,8 @@ describe("agent loop approval deny", () => {
   it("enforces executionPolicy turbo and auto safety rules", async () => {
     expect(isSafeAutoCommand("Command: python -m unittest -v\nCwd: D:\\sample-work")).toBe(true);
     expect(isSafeAutoCommand("git status")).toBe(true);
+    expect(isSafeAutoCommand("git status; echo next")).toBe(false);
+    expect(isSafeAutoCommand("git status\nnpm run build\n(cwd: C:/ws)")).toBe(false);
     expect(isSafeAutoCommand("Remove-Item -Recurse D:\\sample-work")).toBe(false);
     expect(isSafeAutoCommand("git push --force")).toBe(false);
 

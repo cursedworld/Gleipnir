@@ -1,8 +1,8 @@
 mod basalt;
 mod checkpoints;
 mod code;
-mod lsp;
 pub mod fs;
+mod lsp;
 pub mod mcp;
 pub mod model;
 mod project_index;

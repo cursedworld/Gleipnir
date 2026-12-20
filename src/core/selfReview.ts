@@ -24,7 +24,7 @@ export interface ReviewReport {
   feedback?: string;
 }
 
-function loopback(url: string) {
+export function loopback(url: string) {
   try {
     const { protocol, hostname } = new URL(url);
     return ["http:", "https:"].includes(protocol) && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);

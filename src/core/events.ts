@@ -9,6 +9,7 @@ export interface AssistantTurnMetrics extends Pick<LlmMetrics,
 }
 
 export type AgentEvent =
+  | { type: "verification"; state: import("./verification").VerificationState; count: number; attempts: number }
   | { type: "command-started" }
   | { type: "mcp-used"; server: string }
   | { type: "file-written"; path: string; lines?: LineStats }

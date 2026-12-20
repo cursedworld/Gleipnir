@@ -1255,6 +1255,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }));
           }
           break;
+        case "verification":
+          set(({ activeConversation: chat }) => ({
+            activeConversation: { ...chat, uiItems: [...chat.uiItems, {
+              kind: "notice", id: makeId("verification"),
+              text: i18n.t(`verification.${ev.state}`, { n: ev.count, attempt: ev.attempts }),
+              isError: ["failed", "timeout", "unchanged"].includes(ev.state),
+            }] },
+          }));
+          break;
         case "loop-guard":
           set(({ activeConversation: chat }) => ({
             activeConversation: {
@@ -1360,6 +1369,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : settings.model.provider === "basalt" ? settings.model.visionEnabled : undefined,
         visionTokensPerImage: settings.model.visionMaxTokens || 512,
         signal: controller.signal,
+        verification: history && settings.verification !== "off" ? {
+          mode: settings.verification,
+          changed: async () => checkpointId ? history.changes(checkpointId) : [],
+        } : undefined,
         beforeFirstMutation: async () => {
           if (!history) return;
           const { id } = await history.create(titleSeed, true);

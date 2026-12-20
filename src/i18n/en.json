@@ -122,6 +122,20 @@
     "max": "Max",
     "maxDesc": "Maximum reasoning depth for hard tasks."
   },
+  "verification": {
+    "setting": "Automatic verification",
+    "off": "Off",
+    "check": "Verify only",
+    "repair": "Verify and repair",
+    "hint": "Runs project commands under the current approval policy. Up to two repair attempts with a local model.",
+    "passed": "Checks passed · {{n}}",
+    "failed": "Verification failed. See command output for details.",
+    "denied": "Verification declined.",
+    "timeout": "Verification stopped after 180 seconds.",
+    "unavailable": "Automatic checks unavailable. Verify changes manually.",
+    "unchanged": "Repair stopped. No new edits to verify after the failure.",
+    "retry": "Verification failed. Repair attempt {{attempt}} of 2."
+  },
   "review": {
     "warnings": "Findings · {{count}}",
     "unavailable": "Response unavailable",

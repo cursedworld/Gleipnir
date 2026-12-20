@@ -296,6 +296,7 @@ export interface AppSettings {
   webSearchEnabled: boolean;
   smartContext: boolean;
   selfReview: boolean;
+  verification: import("./verification").VerificationMode;
   lastWorkspace: string;
   settingsVersion?: number;
 }
@@ -520,6 +521,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     webSearchEnabled: true,
     smartContext: true,
     selfReview: true,
+    verification: "repair",
     lastWorkspace: "D:\\sample-project",
     settingsVersion: CURRENT_SETTINGS_VERSION,
   };
@@ -721,6 +723,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       lastWorkspace: lastWs,
       projects,
       executionPolicy: inferredPolicy,
+      verification: parsed.verification === "off" || parsed.verification === "check" ? parsed.verification : defaults.verification,
       requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
       model: mergedModel,
       models: rawModels,
