@@ -16,10 +16,10 @@ import {
   type LlmClient,
   type OpenAIToolCall,
 } from "./llm";
-import { ToolLoopGuard, toolKey } from "./loopGuard";
+import { ToolLoopGuard } from "./loopGuard";
 import type { ExecutionPolicy, ThinkingEffort } from "./settings";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
-import { parseToolArguments } from "./toolParse";
+import { prepareCall, readBatch } from "./toolDispatch";
 import { buildToolList } from "./tools/registry";
 import {
   normalizeToolOutput,
@@ -90,37 +90,7 @@ export function truncateToolResult(text: string, maxChars = TOOL_RESULT_MAX_CHAR
  * the tool's declared JSON schema properties so local LLMs emitting e.g. `path` or
  * `command_line` map cleanly to `Path` / `CommandLine`.
  */
-export function normalizeToolArgs(
-  rawArgs: Record<string, unknown>,
-  parametersSchema: Record<string, unknown>,
-): Record<string, unknown> {
-  const props = parametersSchema.properties as Record<string, unknown> | undefined;
-  if (!props || typeof props !== "object") return rawArgs;
-
-  const canonicalNames = Object.keys(props);
-  if (canonicalNames.length === 0) return rawArgs;
-
-  const exactSet = new Set(canonicalNames);
-  const lowerMap = new Map<string, string>();
-  const flatMap = new Map<string, string>();
-  for (const name of canonicalNames) {
-    lowerMap.set(name.toLowerCase(), name);
-    flatMap.set(name.toLowerCase().replace(/_/g, ""), name);
-  }
-
-  const out: Record<string, unknown> = { ...rawArgs };
-  for (const [key, val] of Object.entries(rawArgs)) {
-    if (exactSet.has(key)) continue;
-    const mapped =
-      lowerMap.get(key.toLowerCase()) ?? flatMap.get(key.toLowerCase().replace(/_/g, ""));
-    if (mapped) {
-      if (!(mapped in out)) out[mapped] = val;
-      // Do not send both aliases to strict schemas or count them as distinct calls.
-      delete out[key];
-    }
-  }
-  return out;
-}
+export { normalizeToolArgs } from "./toolDispatch";
 
 const UNSAFE_COMMAND_PATTERNS: RegExp[] = [
   /\bremove-item\b/i,
@@ -279,6 +249,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let approvalSeq = 0;
   let subagentSeq = 0;
   const loopGuard = new ToolLoopGuard();
+  const dispatched = new Set<string>();
   let hitLoop = false;
   let stopAfterTool = false;
   let finalText = "";
@@ -569,7 +540,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let id = call.id;
         while (!id || usedCallIds.has(id)) id = crypto.randomUUID();
         usedCallIds.add(id);
-        return { ...call, id };
+        return prepareCall({ ...call, id }, toolMap);
       });
       const assistantMsg: ChatMessage = {
         role: "assistant",
@@ -620,7 +591,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         break;
       }
 
-      // Execute tool calls sequentially
+      // Only independent reads overlap. Settle the whole group before any write.
       // Only the saved copy gets placeholder replies. A resumed chat must never
       // contain dangling tool IDs or imply that an interrupted write is safe to retry.
       const saveProgress = async (next: number, pendingTool?: string) => {
@@ -636,18 +607,19 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         }
         await opts.onCheckpoint(snapshot, pendingTool);
       };
+      const start = (tc: typeof calls[number]) => emit({
+        type: "tool-start", callId: tc.id, name: tc.name, argumentsRaw: tc.argumentsRaw,
+      });
+      let batch = new Map<string, PromiseSettledResult<Awaited<ReturnType<AgentTool["execute"]>>>>();
       for (const [index, tc] of calls.entries()) {
-        if (opts.signal?.aborted) {
+        const started = batch.get(tc.id);
+        if (!started && opts.signal?.aborted) {
           messages.push({ role: "tool", tool_call_id: tc.id, content: "Cancelled before execution." });
           continue;
         }
 
-        const tool = toolMap.get(tc.name);
-        const parsedArgs = parseToolArguments(tc.argumentsRaw);
-        const normalizedArgs = parsedArgs.ok
-          ? normalizeToolArgs(parsedArgs.value, tool?.parameters ?? {}) : {};
-        const key = toolKey(tc.name, parsedArgs.ok ? normalizedArgs : tc.argumentsRaw.trim());
-        if (!hitLoop && loopGuard.shouldStop(key)) {
+        const { tool, args: normalizedArgs, key } = tc;
+        if (!started && !hitLoop && loopGuard.shouldStop(key)) {
           hitLoop = true;
           emit({ type: "loop-guard", action: "stop", name: tc.name });
         }
@@ -660,16 +632,16 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         }
 
         // Snapshot only on a potentially mutating call. A failed backup stops the turn.
-        if (tool && !tool.readOnly && beforeMutation && res.finishReason !== "length") {
+        if (tool && !tc.error && !tool.readOnly && beforeMutation && res.finishReason !== "length") {
           await beforeMutation();
           beforeMutation = undefined;
         }
-        emit({
-          type: "tool-start",
-          callId: tc.id,
-          name: tc.name,
-          argumentsRaw: tc.argumentsRaw,
-        });
+        if (!started && res.finishReason !== "length") {
+          batch = await readBatch(calls, index, dispatched, toolCtx, start);
+        }
+        const result = batch.get(tc.id);
+        if (!result) start(tc);
+        dispatched.add(key);
 
         let output: string;
         let toolImages: ToolImageAttachment[] = [];
@@ -682,19 +654,22 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           if (res.finishReason === "length") {
             output = `Error: '${tc.name}' was truncated at the ${turnMaxTokens}-token output limit. Split the request and retry.`;
             isError = true;
-          } else if (!parsedArgs.ok) {
-            output = `Error parsing arguments for '${tc.name}': ${parsedArgs.error}. Please retry with valid JSON.`;
+          } else if (tc.error) {
+            output = `Error parsing arguments for '${tc.name}': ${tc.error}. Check the schema and retry.`;
             isError = true;
           } else {
             if (!tool.readOnly) await saveProgress(index, tc.name);
             try {
-              if (opts.signal?.aborted) throw new Error("Cancelled before execution.");
-              const rawResult = await tool.execute(normalizedArgs, toolCtx);
+              if (!result && opts.signal?.aborted) throw new Error("Cancelled before execution.");
+              if (result?.status === "rejected") throw result.reason;
+              const rawResult = result ? result.value : await tool.execute(normalizedArgs, toolCtx);
               const norm = normalizeToolOutput(rawResult);
               output = truncateToolResult(norm.text, toolResultCap);
               toolImages = norm.images;
               // These tools also report failures as plain text rather than exceptions.
-              if (tc.name === "run_command") {
+              if (tc.name === "manage_task") {
+                isError = /^Error:/.test(output) || /^TaskId: [^\n]+\nRunning: false\nExit code: (?!0\b)/.test(output);
+              } else if (tc.name === "run_command") {
                 isError = /^(?:Exit code: (?!0\b)|Error:|User denied )/.test(output);
               } else if (tc.name === "write_file" || tc.name === "edit_file") {
                 isError = /^(?:Error editing |User denied )/.test(output);
@@ -799,7 +774,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           messages = pruneOldImagesInMessages(messages, 2);
         }
 
-        if (index + 1 < calls.length) await saveProgress(index + 1);
+        if (index + 1 < calls.length && !batch.has(calls[index + 1].id)) await saveProgress(index + 1);
 
         if (!isError && (tc.name === "save_memory" || tc.name === "remove_memory")) {
           if (opts.getMemorySection && !opts.systemPromptOverride) {

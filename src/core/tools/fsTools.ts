@@ -130,6 +130,7 @@ export function createFsTools(): AgentTool[] {
     description:
       "Read a UTF-8 text file (with optional 1-based StartLine/EndLine) or an image file (PNG/JPG/WEBP/GIF/BMP).",
     readOnly: true,
+    parallelSafe: true,
     planAllowed: true,
     parameters: {
       type: "object",
@@ -284,6 +285,7 @@ export function createFsTools(): AgentTool[] {
     name: "list_dir",
     description: "List files and subdirectories in a directory.",
     readOnly: true,
+    parallelSafe: true,
     planAllowed: true,
     parameters: {
       type: "object",
@@ -306,6 +308,7 @@ export function createFsTools(): AgentTool[] {
     name: "find_files",
     description: "Find files matching a glob pattern (e.g. '*.ts', '**/*.py').",
     readOnly: true,
+    parallelSafe: true,
     planAllowed: true,
     parameters: {
       type: "object",
@@ -328,6 +331,7 @@ export function createFsTools(): AgentTool[] {
     name: "search_text",
     description: "Search text or regex across files in a directory (respects .gitignore).",
     readOnly: true,
+    parallelSafe: true,
     planAllowed: true,
     parameters: {
       type: "object",

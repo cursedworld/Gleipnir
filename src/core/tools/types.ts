@@ -82,6 +82,7 @@ export interface AgentTool {
   description: string;
   parameters: Record<string, unknown>;
   readOnly: boolean;
+  parallelSafe?: boolean;
   planAllowed: boolean;
   execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolOutput>;
 }

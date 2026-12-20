@@ -407,6 +407,46 @@ describe("smart context", () => {
   });
 });
 
+describe("ordered tool batches", () => {
+  it("overlaps independent reads but drains them before a write and preserves order", async () => {
+    const { bridge, files } = createMemoryBridge();
+    let active = 0, peak = 0;
+    const reads: string[] = [];
+    bridge.fsReadText = async path => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, path.endsWith("a") ? 20 : 1));
+      active--;
+      reads.push(path);
+      if (path.endsWith("b")) throw new Error("unreadable");
+      return { content: files.get(path) ?? path, total_lines: 1 };
+    };
+    const query = (p: string) => ({ id: p, name: "read_file", argumentsRaw: JSON.stringify({ file_path: p }) });
+    const { llm } = createScriptedLlm([{ toolCalls: [query("a"),query("b"),query("c"),query("d"),
+      { id: "w", name: "write_file", argumentsRaw: '{"path":"x","content":"written","overwrite":"false"}' },
+      query("x")] }, { content: "done" }]);
+    const result = await runAgent({ llm, bridge, model: "fake", baseUrl: "mock", conversationId: "test",
+      workspacePath: "E:\\ws", artifactsDir: "E:\\art", messages: [], mode: "auto",
+      beforeFirstMutation: async () => { expect(active).toBe(0); expect(reads).toHaveLength(4); } });
+    const replies = result.messages.filter(m => m.role === "tool");
+    expect(peak).toBe(3);
+    expect(replies.map(r => r.tool_call_id)).toEqual(["a","b","c","d","w","x"]);
+    expect(replies[1].content).toContain("unreadable");
+    expect(replies[5].content).toContain("written");
+  });
+
+  it("rejects conflicting aliases, recovers nested edits and never guesses content", async () => {
+    const { bridge, files } = createMemoryBridge({ "E:\\ws\\a": "before" });
+    const { llm } = createScriptedLlm([{ toolCalls: [
+      { id: "1", name: "write_file", argumentsRaw: '{"Path":"x","file_path":"y","Content":"oops"}' },
+      { id: "2", name: "edit_file", argumentsRaw: '{"file_path":"a","edits":[{"old_string":"before","new_string":"after"}]}' },
+    ] }, { content: "ok" }]);
+    const result = await runAgent({ llm, bridge, model: "fake", baseUrl: "mock", conversationId: "test",
+      workspacePath: "E:\\ws", artifactsDir: "E:\\art", messages: [], mode: "auto" });
+    expect(result.messages.find(m => m.role === "tool")?.content).toContain("Conflicting");
+    expect([...files.values()]).toEqual(["after"]);
+  });
+});
+
 describe("repetition guard", () => {
   function fixture(turns: Array<Array<{ name: string; argumentsRaw: string }>>) {
     const { bridge, files, shellCalls } = createMemoryBridge();
