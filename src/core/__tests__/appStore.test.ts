@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../store/appStore";
 import { createEmptyConversation, saveConversation } from "../conversations";
-import { loadSettings } from "../settings";
+import { loadSettings, SWIFT_PACK } from "../settings";
 import { vramThreshold } from "../resourceGuard";
 import { McpHub } from "../mcp";
 import { ModelManager } from "../model";
@@ -72,6 +72,29 @@ describe("Basalt setup and switching", () => {
     expect(get().settings.activeModelId).toBe(original);
     expect(start).not.toHaveBeenCalled();
     expect(get().setup.running).toBe(false);
+  });
+
+  it("keeps Swift and stock Q5 separate across verify, draft and restore", async () => {
+    const root = "D:/sample/Basalt-Ada";
+    const exe = root + "/bin/basalt.exe";
+    const swift = root + "/models/" + SWIFT_PACK;
+    const setup = vi.spyOn(bridge, "basaltSetup").mockResolvedValueOnce({
+      exe, pack: root + "/models/stock.basalt",
+    }).mockResolvedValueOnce({ exe, pack: swift })
+      .mockResolvedValue({ exe, pack: swift.replace(/\//g, "\\") });
+    const start = vi.spyOn(ModelManager.prototype, "start").mockResolvedValue(ready);
+    const active = get().settings.activeModelId;
+    useAppStore.setState({ modelStatus: { ...ready, state: "stopped", modelId: null } });
+    await get().setupBasalt({ root, action: "pack" });
+    for (const action of ["pack", "draft", "restore"] as const) {
+      await get().setupBasalt({ root, action, variant: "swift" });
+      expect(setup).toHaveBeenLastCalledWith({ root, action, variant: "swift" }, expect.any(Function));
+    }
+    const models = get().settings.models.filter(m => m.provider === "basalt");
+    expect(models.map(m => m.basaltModelPath)).toEqual([root + "/models/stock.basalt", swift]);
+    expect(models[1].name).toContain("Swift Heretic");
+    expect(get().settings.activeModelId).toBe(active);
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("never launches another server beside an unmanaged process", async () => {

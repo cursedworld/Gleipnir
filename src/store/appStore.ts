@@ -46,6 +46,7 @@ import { fetchStrataMetrics, type StrataMetricsSnapshot } from "../core/strataMe
 import {
   applyProfileToModelSettings,
   basaltProfile,
+  samePack,
   ensureProjectForPath,
   getDefaultSettings,
   loadSettings,
@@ -1555,7 +1556,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (pack) {
         const settings = get().settings;
         const existing = settings.models.find(m => m.provider === "basalt" &&
-          m.basaltModelPath?.toLowerCase() === pack.toLowerCase());
+          samePack(m.basaltModelPath, pack));
         if (!existing) await get().addModelProfile(basaltProfile(exe, pack, settings.model), false);
       }
       set({ setup: { running: false, message: pack ?? exe, exe } });

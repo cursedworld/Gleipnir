@@ -314,6 +314,8 @@
     "need": "RTX 40 · CUDA 13 with cuBLAS · SSD. Q5 includes the runtime, DFlash2 and Vision. Setup adds a profile without starting the model.",
     "folder": "Choose Basalt-Ada folder",
     "install": "Install engine",
+    "variant": "Q5 pack to install or verify",
+    "downloadSwift": "Download Swift · 48.31 GiB",
     "verify": "Verify Q5",
     "draft": "Prepare Q5 · 486 MiB",
     "draftInfo": "Adds a 24,000-token DFlash2 vocabulary and an INT8 output head to this pack. Responses may change. Preparation requires 1.25 GiB of free space.",

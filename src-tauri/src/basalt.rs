@@ -1,6 +1,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::Read;
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -29,6 +30,34 @@ pub enum Action {
     Restore,
 }
 
+const PACKS: &str = include_str!("basalt_packs.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pack {
+    size: u64,
+    header: String,
+    draft_size: u64,
+    draft_header: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Variant {
+    #[default]
+    Q5,
+    Swift,
+}
+
+impl Variant {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Q5 => "q5",
+            Self::Swift => "swift",
+        }
+    }
+}
+
 #[derive(Serialize, Default)]
 pub struct Installation {
     exe: String,
@@ -55,22 +84,29 @@ pub fn basalt_draft_status(pack: String) -> &'static str {
     let Ok(info) = f.metadata() else {
         return "other";
     };
-    if !info.is_file() || !matches!(info.len(), 45166188244 | 45686282066) {
+    let catalog: HashMap<String, Pack> = serde_json::from_str(PACKS).expect("embedded packs");
+    let size = info.len();
+    if !info.is_file()
+        || !catalog
+            .values()
+            .any(|p| p.size == size || p.draft_size == size)
+    {
         return "other";
     }
     let mut header = vec![0; 65536];
     if f.read_exact(&mut header).is_err() {
         return "other";
     }
-    match (info.len(), hex::encode(Sha256::digest(header)).as_str()) {
-        (45166188244, "ebbb8d72630a2f94e213cc613c8acf223964f6d37daeabae0a9b2fb057ed258a") => {
-            "original"
+    let hash = hex::encode(Sha256::digest(header));
+    for p in catalog.values() {
+        if size == p.size && hash == p.header {
+            return "original";
         }
-        (45686282066, "9cae1b191ea71ddd697d8381ae2ffeb8779f414221b857011b7db4e53c9e4519") => {
-            "draft"
+        if size == p.draft_size && hash == p.draft_header {
+            return "draft";
         }
-        _ => "other",
     }
+    "other"
 }
 
 #[tauri::command]
@@ -85,6 +121,7 @@ pub fn basalt_cancel(state: State<'_, Setup>) {
 pub async fn basalt_setup(
     state: State<'_, Setup>,
     action: Action,
+    variant: Option<Variant>,
     root: String,
     gguf: Option<String>,
     donor: Option<String>,
@@ -102,7 +139,7 @@ pub async fn basalt_setup(
         });
     }
     let result = tokio::select! {
-        result = run(action, root, gguf, donor, progress) => result,
+        result = run(action, variant.unwrap_or_default(), root, gguf, donor, progress) => result,
         _ = &mut rx => Err("Cancelled".into()),
     };
     drop(rx);
@@ -116,6 +153,7 @@ pub async fn basalt_setup(
 
 async fn run(
     action: Action,
+    variant: Variant,
     root: String,
     gguf: Option<String>,
     donor: Option<String>,
@@ -131,7 +169,7 @@ async fn run(
     let mut cmd = Command::new("powershell.exe");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
-    if matches!(action, Action::Draft | Action::Restore) {
+    if matches!(action, Action::Pack | Action::Draft | Action::Restore) {
         cmd.env("GLEIPNIR_DRAFT_CODE", include_str!("basalt_draft.py"));
     }
     let mut child = cmd
@@ -143,6 +181,8 @@ async fn run(
             &script(),
         ])
         .env("GLEIPNIR_ACTION", op)
+        .env("GLEIPNIR_PACKS", PACKS)
+        .env("GLEIPNIR_VARIANT", variant.key())
         .env("GLEIPNIR_ROOT", root)
         .env("GLEIPNIR_GGUF", gguf.unwrap_or_default())
         .env("GLEIPNIR_DONOR", donor.unwrap_or_default())
@@ -190,6 +230,20 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_pinned_q5_variants_have_distinct_headers() {
+        let catalog: super::HashMap<String, super::Pack> =
+            serde_json::from_str(super::PACKS).unwrap();
+        let stock = &catalog[super::Variant::default().key()];
+        let swift = &catalog[super::Variant::Swift.key()];
+        assert_ne!(stock.header, swift.header);
+        assert_ne!(stock.draft_header, swift.draft_header);
+        for p in catalog.values() {
+            assert!(p.draft_size > p.size);
+            assert_eq!(hex::decode(&p.draft_header).unwrap().len(), 32);
+        }
+    }
+
     #[test]
     fn embedded_setup_fits_windows_command_line() {
         assert!(super::script().len() < 32000);

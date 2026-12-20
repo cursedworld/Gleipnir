@@ -1,0 +1,22 @@
+{
+  "q5": {
+    "file": "Qwen4-35B-A3B-UD-Q5_K_XL.basalt",
+    "url": "https://huggingface.co/D1MOOON/Qwen4-35B-A3B-UD-Q5_K_XL-Basalt-Ada/resolve/3688c99cf27667d79d52110a5a22b6fac3cf34de/Qwen4-35B-A3B-UD-Q5_K_XL.basalt",
+    "size": 45166188244,
+    "sha": "315083f975957af830f0becf9472ccef42d29a8c20c5e88c1ea9a1d9aaafed77",
+    "header": "ebbb8d72630a2f94e213cc613c8acf223964f6d37daeabae0a9b2fb057ed258a",
+    "draftSize": 45686282066,
+    "draftHeader": "9cae1b191ea71ddd697d8381ae2ffeb8779f414221b857011b7db4e53c9e4519",
+    "tail": "f8a854eb98d45e39353dadf6c76d92e9f810ca39cd102d626ad5595b3dcbbe6f"
+  },
+  "swift": {
+    "file": "Swift-Qwen4-35B-heretic-UD-Q5_K_XL-Q8PLE.basalt",
+    "url": "https://huggingface.co/loetmacht/Swift-Qwen4-35B-A3B-Uncensored-Heretic-Basalt-UD-Q5_K_XL-Q8PLE/resolve/15913822e5e8f3eae3b9cfb279d113eff398b53f/Swift-Qwen4-35B-heretic-UD-Q5_K_XL-Q8PLE.basalt",
+    "size": 51870793063,
+    "sha": "2e1fea78b00b2c793705fff945a1fdaff60e1aa6fb358b5f34079febd49c052d",
+    "header": "68baace87682e741b1be7d6abc30519a89f805512d73ea213b81e8ed7e2aea40",
+    "draftSize": 52390886885,
+    "draftHeader": "def61bac716f4b1428af0ba9073337e448b61935a38077d952bd7eff43f02b85",
+    "tail": "00383d40c164beb6f77d2c06df7b8d90a4ee25ff0e775e7e970352aea03592b4"
+  }
+}

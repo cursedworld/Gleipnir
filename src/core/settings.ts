@@ -1,3 +1,4 @@
+import packs from "../../src-tauri/src/basalt_packs.json";
 import type { HostBridge } from "./bridge";
 import { DEFAULT_MODEL_CONFIG } from "./model";
 
@@ -10,7 +11,7 @@ export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "basalt" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
 
-export const CURRENT_SETTINGS_VERSION = 5;
+export const CURRENT_SETTINGS_VERSION = 6;
 
 export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
@@ -535,13 +536,28 @@ function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): Thinki
 
 export const BASALT_ROOT = "D:\\test-models\\Basalt-Ada";
 export const BASALT_RELEASE = "basalt-v0.9.0-ada.1-windows-x64";
-export const BASALT_PACK = "Qwen4-35B-A3B-UD-Q5_K_XL.basalt";
+export const BASALT_PACK = packs.q5.file;
+export const SWIFT_PACK = packs.swift.file;
+
+export function samePack(left: string | undefined, right: string) {
+  const normalize = (s: string) => s.replace(/\//g, "\\").toLowerCase();
+  return !!left && normalize(left) === normalize(right);
+}
 
 export function basaltProfile(exe: string, pack: string, current: AppSettings["model"]) {
   const template = MODEL_TEMPLATES.find(t => t.id === "basalt")!.defaults;
+  const swift = samePack(basenameOfPath(pack), SWIFT_PACK);
   return {
     ...template,
-    name: `${basenameOfPath(pack).replace(/\.basalt$/i, "")} · Basalt-Ada`,
+    ...(swift && current.provider === "basalt" && {
+      ecoMode: current.ecoMode,
+      fastRouting: current.fastRouting,
+      specTokens: current.specTokens,
+      kvFormat: current.kvFormat,
+      idleUnloadS: current.idleUnloadS,
+      lazyLoad: current.lazyLoad,
+    }),
+    name: swift ? "Swift Heretic Q5 · Basalt-Ada" : `${basenameOfPath(pack).replace(/\.basalt$/i, "")} · Basalt-Ada`,
     scriptPath: exe,
     basaltModelPath: pack,
     maxContext: current.maxContext,
@@ -559,21 +575,30 @@ export function basaltProfile(exe: string, pack: string, current: AppSettings["m
 
 // Discover this PC's prepared pack once. Never start a newly discovered model
 // automatically or keep re-adding a profile after the user deletes it.
-async function discoverBasalt(bridge: HostBridge, settings: AppSettings): Promise<AppSettings> {
+async function discoverBasalt(bridge: HostBridge, settings: AppSettings, discoverStock = true): Promise<AppSettings> {
   const dir = joinPath(BASALT_ROOT, BASALT_RELEASE);
   const exe = joinPath(dir, "bin", "basalt.exe");
   const pack = joinPath(BASALT_ROOT, "models", BASALT_PACK);
   const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
-  if (settings.models.some(m => m.provider === "basalt") ||
-      !await exists(joinPath(dir, ".gleipnir-installed")) || !await exists(exe) ||
+  if (!await exists(joinPath(dir, ".gleipnir-installed")) || !await exists(exe) ||
       !await exists(joinPath(dir, ".venv", "Scripts", "python.exe"))) return settings;
-  if (bridge.basaltDraftStatus) {
-    const status = await bridge.basaltDraftStatus(pack).catch(() => "other");
-    if (status !== "original" && status !== "draft") return settings;
-  } else if ((await bridge.fsStat(pack).catch(() => null))?.size !== 45166188244) return settings;
-
-  const model = { ...basaltProfile(exe, pack, settings.model), id: "basalt_qwen4_q5" };
   const models = settings.models.slice();
+  const installed = async (path: string) => {
+    if (!bridge.basaltDraftStatus) {
+      return path === pack && (await bridge.fsStat(path).catch(() => null))?.size === packs.q5.size;
+    }
+    const status = await bridge.basaltDraftStatus(path).catch(() => "other");
+    return status === "original" || status === "draft";
+  };
+  const stock = discoverStock && !models.some(m => m.provider === "basalt") && await installed(pack);
+  const swift = joinPath(BASALT_ROOT, "models", SWIFT_PACK);
+  if (!models.some(m => m.id === "basalt_swift_q5" || samePack(m.basaltModelPath, swift)) &&
+      await installed(swift)) {
+    models.push({ ...basaltProfile(exe, swift, settings.model), id: "basalt_swift_q5" });
+  }
+  // A new Swift profile must never switch engines or resurrect a deleted stock profile.
+  if (!stock) return { ...settings, models };
+  const model = { ...basaltProfile(exe, pack, settings.model), id: "basalt_qwen4_q5" };
   const old = models.find(m => m.id === "model_default" && m.provider === "strata" &&
     /\\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS\\Start Qwen4\.cmd$/i.test(m.scriptPath));
   if (old && !await exists(old.scriptPath.replace(/Start Qwen4\.cmd$/i, "prepared\\qwen4-trunk40.gguf"))) {
@@ -702,7 +727,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
     });
 
     if (prevVersion < CURRENT_SETTINGS_VERSION) {
-      const upgraded = await discoverBasalt(bridge, migrated);
+      const upgraded = await discoverBasalt(bridge, migrated, prevVersion < 5);
       await saveSettings(bridge, upgraded).catch(() => {});
       return upgraded;
     }

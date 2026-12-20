@@ -6,7 +6,11 @@ $root = [IO.Path]::GetFullPath($env:GLEIPNIR_ROOT)
 $release = 'basalt-v0.9.0-ada.1-windows-x64'
 $engine = Join-Path $root $release
 $packs = Join-Path $root 'models'
-$pack = Join-Path $packs 'Qwen4-35B-A3B-UD-Q5_K_XL.basalt'
+$catalog = $env:GLEIPNIR_PACKS | ConvertFrom-Json
+$variant = $env:GLEIPNIR_VARIANT
+$spec = $catalog.$variant
+if (!$spec) { throw 'Unknown Basalt Q5 variant' }
+$pack = Join-Path $packs $spec.file
 $action = $env:GLEIPNIR_ACTION
 $revision = 'd3fd97d131f05c6012ad471b766792d6261cb509'
 $tools = Join-Path $root "Basalt-Ada-$revision"
@@ -82,21 +86,19 @@ try {
     if (![IO.File]::Exists("$engine\.venv\Scripts\python.exe") -or ![IO.File]::Exists("$engine\bin\basalt.exe")) {
         throw "Incomplete installation: $engine"
     }
-    if ($action -in @('draft','restore')) {
-        $env:GLEIPNIR_DRAFT_CODE | & "$engine\.venv\Scripts\python.exe" -I -S -u -X utf8 - $action $pack "$engine\data\draft-vocab\qwen4-mtp.txt"
-        if ($LASTEXITCODE) { exit 1 }
-        Write-Output "PACK=$pack"
-    }
     if ($action -eq 'pack') {
         if ([IO.File]::Exists("$pack.draft.pending")) { throw "Restore the unfinished Q5 first" }
-        if ([IO.File]::Exists($pack) -and ([IO.FileInfo]$pack).Length -eq 45686282066) {
-            Write-Output "SHA-256 Q5 + Draft Vocabulary"
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pack).Hash -ne '29109e08cf2621809a5e62d0001a3c4e30e0a3c5ec982123a5999c11a74fe76e') {
-                throw "Q5 Draft Vocabulary SHA-256 mismatch"
-            }
+        if ([IO.File]::Exists($pack) -and ([IO.FileInfo]$pack).Length -eq $spec.draftSize) {
+            $action = 'verify'
         } else {
-            Get-VerifiedFile 'https://huggingface.co/D1MOOON/Qwen4-35B-A3B-UD-Q5_K_XL-Basalt-Ada/resolve/3688c99cf27667d79d52110a5a22b6fac3cf34de/Qwen4-35B-A3B-UD-Q5_K_XL.basalt' $pack '315083f975957af830f0becf9472ccef42d29a8c20c5e88c1ea9a1d9aaafed77' 45166188244
+            Get-VerifiedFile $spec.url $pack $spec.sha $spec.size
+            Write-Output "PACK=$pack"
         }
+    }
+    if ($action -in @('draft','restore','verify')) {
+        if (!$env:GLEIPNIR_DRAFT_CODE) { throw 'Missing draft preparation code' }
+        $env:GLEIPNIR_DRAFT_CODE | & "$engine\.venv\Scripts\python.exe" -I -S -u -X utf8 - $action $pack "$engine\data\draft-vocab\qwen4-mtp.txt"
+        if ($LASTEXITCODE) { exit 1 }
         Write-Output "PACK=$pack"
     }
     if ($action -eq 'convert') {

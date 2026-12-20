@@ -7,7 +7,7 @@ import {
   prepareStrataLauncher,
 } from "../model";
 import {
-  BASALT_ROOT, BASALT_RELEASE, BASALT_PACK,
+  BASALT_ROOT, BASALT_RELEASE, BASALT_PACK, SWIFT_PACK,
   CONTEXT_PRESETS,
   formatContextPreset,
   getDefaultSettings,
@@ -470,6 +470,40 @@ describe("Basalt-Ada Qwen4", () => {
     expect(settings.models.map(m => m.id)).toEqual(["q5", "basalt_qwen4_q5"]);
     expect(settings.model).toMatchObject({ provider: "basalt", maxContext: 131072, autoStart: false, basaltModelPath: pack });
     expect((await loadSettings(bridge)).models).toHaveLength(2);
+  });
+
+  it.each(["draft", "pending"] as const)("migrates Swift %s without switching the existing Q5", async status => {
+    const { bridge, files } = makeMockBridge();
+    const dir = await bridge.getAppDataDir();
+    const base = BASALT_ROOT + "\\" + BASALT_RELEASE;
+    const pack = BASALT_ROOT + "\\models\\" + BASALT_PACK;
+    const swift = BASALT_ROOT + "\\models\\" + SWIFT_PACK;
+    const exe = base + "\\bin\\basalt.exe";
+    for (const path of [exe, base + "\\.gleipnir-installed", base + "\\.venv\\Scripts\\python.exe"]) files.set(path, "");
+    const saved = getDefaultSettings(dir);
+    const original = {
+      ...MODEL_TEMPLATES.find(t => t.provider === "basalt")!.defaults,
+      id: "mine", name: "My Q5", scriptPath: exe, basaltModelPath: pack, maxContext: 131072,
+      customVramReserveMib: 1024, fastRouting: true,
+    };
+    saved.settingsVersion = 5;
+    saved.models.push(original);
+    saved.activeModelId = original.id;
+    files.set(dir + "\\settings.json", JSON.stringify(saved));
+    bridge.basaltDraftStatus = async path => path === swift ? status : "draft";
+    const upgraded = await loadSettings(bridge);
+    expect(upgraded.activeModelId).toBe(original.id);
+    expect(upgraded.model).toMatchObject({ basaltModelPath: pack, autoStart: false });
+    expect(upgraded.models.filter(m => m.basaltModelPath === pack)).toHaveLength(1);
+    const added = upgraded.models.filter(m => m.basaltModelPath === swift);
+    expect(added).toHaveLength(status === "draft" ? 1 : 0);
+    if (status === "draft") {
+      expect(added[0]).toMatchObject({
+        id: "basalt_swift_q5", name: "Swift Heretic Q5 · Basalt-Ada", scriptPath: exe,
+        specTokens: 8, customVramReserveMib: 1024, maxContext: 131072, fastRouting: true,
+      });
+    }
+    expect((await loadSettings(bridge)).models).toHaveLength(upgraded.models.length);
   });
 
   it("blocks an interrupted draft upgrade before spawning Basalt", async () => {

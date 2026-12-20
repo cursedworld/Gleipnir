@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import type { DraftStatus } from "../core/bridge";
-import { BASALT_PACK, BASALT_ROOT } from "../core/settings";
+import { BASALT_PACK, BASALT_ROOT, SWIFT_PACK, basenameOfPath, samePack } from "../core/settings";
 import { useAppStore } from "../store/appStore";
 
 export function useDraftStatus(pack?: string) {
@@ -28,9 +28,17 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const prepare = useAppStore(s => s.setupBasalt);
   const bridge = useAppStore(s => s.bridge);
   const selected = useAppStore(s => s.settings.model.basaltModelPath);
-  const [root, setRoot] = useState(() =>
-    selected?.match(/^(.*\\Basalt-Ada)\\models\\/i)?.[1] ?? BASALT_ROOT);
-  const status = useDraftStatus(`${root}\\models\\${BASALT_PACK}`);
+  const [chosenRoot, setRoot] = useState<string>();
+  const [choice, setChoice] = useState<"q5" | "swift">();
+  const activeSwift = samePack(basenameOfPath(selected ?? ""), SWIFT_PACK);
+  const variant = choice ?? (activeSwift ? "swift" : "q5");
+  const root = chosenRoot ?? selected?.replace(/\//g, "\\").match(/^(.*\\Basalt-Ada)\\models\\/i)?.[1] ?? BASALT_ROOT;
+  const filename = variant === "swift" ? SWIFT_PACK : BASALT_PACK;
+  const status = useDraftStatus(`${root}\\models\\${filename}`);
+  useEffect(() => {
+    setChoice(undefined);
+    setRoot(undefined);
+  }, [selected]);
   const changing = setup.action === "draft" || setup.action === "restore";
   const [gguf, setGguf] = useState("");
   const [donor, setDonor] = useState("");
@@ -49,20 +57,25 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
       <div className="muted">{t("basalt.need")}</div>
       <button className="btn btn-secondary btn-xs basalt-path" disabled={disabled}
         title={t("basalt.folder")} onClick={() => void choose()}>{root} …</button>
+      <select className="text-input" aria-label={t("basalt.variant")} value={variant}
+        disabled={disabled} onChange={e => setChoice(e.target.value === "swift" ? "swift" : "q5")}>
+        <option value="q5">Qwen4-35B · UD-Q5_K_XL</option>
+        <option value="swift">Swift Heretic · UD-Q5_K_XL</option>
+      </select>
       <div className="mcp-preset-row">
         <button className="btn btn-secondary btn-xs" disabled={disabled}
           onClick={() => void prepare({ root, action: "install" })}>{t("basalt.install")}</button>
         <button className="btn btn-primary btn-xs" disabled={disabled || status === "pending"}
-          onClick={() => void prepare({ root, action: "pack" })}>
-          {t(status === "other" ? "basalt.download" : "basalt.verify")}
+          onClick={() => void prepare({ root, variant, action: "pack" })}>
+          {t(status !== "other" ? "basalt.verify" : variant === "swift" ? "basalt.downloadSwift" : "basalt.download")}
         </button>
       </div>
       {status !== "other" && <div className="basalt-actions">
-        <strong>Draft Vocabulary · Q5</strong>
+        <strong>Draft Vocabulary · {variant === "swift" ? "Swift Heretic Q5" : "Qwen4 Q5"}</strong>
         <div className="muted">{t(status === "pending" ? "basalt.interrupted" :
           status === "draft" ? "basalt.prepared" : "basalt.draftInfo")}</div>
         <button className="btn btn-secondary btn-xs" disabled={disabled}
-          onClick={() => void prepare({ root, action: status === "original" ? "draft" : "restore" })}>
+          onClick={() => void prepare({ root, variant, action: status === "original" ? "draft" : "restore" })}>
           {t(status === "original" ? "basalt.draft" : "basalt.restore")}
         </button>
       </div>}
