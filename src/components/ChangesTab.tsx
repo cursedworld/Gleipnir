@@ -51,7 +51,8 @@ function ProjectChanges({ workspace }: { workspace: string }) {
       const match = list.find((s) => s.id === requested);
       if (requested && !match) {
         setError(t("changes.expired"));
-        setLoading(false);
+        setId(list[0]?.id ?? "");
+        if (!list.length) setLoading(false);
         return;
       }
       setId(match?.id ?? list[0]?.id ?? "");

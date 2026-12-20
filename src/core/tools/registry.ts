@@ -20,7 +20,10 @@ export function buildToolList(opts: ToolRegistryOptions): AgentTool[] {
     ...(opts.extraTools ?? []),
   ];
 
+  const seen = new Set<string>();
   return base.filter((tool) => {
+    if (seen.has(tool.name)) return false;
+    seen.add(tool.name);
     if (opts.mode === "plan" && !tool.planAllowed) return false;
     if (tool.name === "exit_plan_mode" && opts.mode !== "plan") return false;
     if (opts.filter && !opts.filter(tool)) return false;

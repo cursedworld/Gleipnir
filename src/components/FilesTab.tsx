@@ -156,17 +156,23 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
     maxWidth: 420,
   });
 
+  const rootRequest=useRef(0);
   const loadRoot = useCallback(async () => {
-    if (!workspacePath) return;
+    const request=++rootRequest.current;
+    if (!workspacePath) { setEntries([]); return; }
     try {
       const list = await bridge.fsListDir(workspacePath);
+      if (request!==rootRequest.current) return;
       setEntries(list.filter((e) => e.name !== ".git" && e.name !== "node_modules" && e.name !== "target"));
     } catch {
-      setEntries([]);
+      if (request===rootRequest.current) setEntries([]);
     }
   }, [bridge, workspacePath]);
 
   useEffect(() => {
+    openRequest.current++;
+    setFile(null);
+    setEntries([]);
     void loadRoot();
   }, [loadRoot]);
 

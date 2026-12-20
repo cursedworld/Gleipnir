@@ -121,7 +121,27 @@ export async function getConversationArtifactsDir(
   conversationId: string,
 ): Promise<string> {
   const appData = await bridge.getAppDataDir();
+  if (!validId(conversationId)) throw Error("Invalid conversation ID");
   return joinPath(appData, "brain", conversationId);
+}
+
+function validId(id:string) {
+  return typeof id==="string" && /^[a-z0-9_-]{1,160}$/i.test(id) && !/^index$/i.test(id);
+}
+let pending = Promise.resolve();
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const result = pending.then(fn);
+  pending = result.then(() => {}, () => {});
+  return result;
+}
+export function saveConversation(bridge:HostBridge, conv:ConversationData, updateIndex=true) {
+  return serialized(() => saveUnlocked(bridge,conv,updateIndex));
+}
+export function listConversations(bridge:HostBridge) {
+  return serialized(() => listUnlocked(bridge));
+}
+export function deleteConversation(bridge:HostBridge,id:string) {
+  return serialized(() => deleteUnlocked(bridge,id));
 }
 
 const INDEX_FILENAME = "index.json";
@@ -129,7 +149,7 @@ const INDEX_FILENAME = "index.json";
 export function slimConversationForDisk(conv: ConversationData): ConversationData {
   const slimMessages = pruneOldImagesInMessages(conv.messages, 2);
   const slimUiItems: UiTimelineItem[] = conv.uiItems.map((item) => {
-    if (item.kind === "tool" && item.imagePaths && item.imagePaths.length > 0 && item.images) {
+    if (item.kind === "tool" && item.imagePaths && item.images && item.imagePaths.length === item.images.length && item.imagePaths.every(Boolean)) {
       const { images: _omit, ...rest } = item;
       return rest;
     }
@@ -164,7 +184,7 @@ function summaryFromConv(conv: ConversationData): ConversationSummary {
 
 function parseConversation(content: string, id: string): ConversationData | null {
   const chat = JSON.parse(content) as ConversationData | null;
-  if (!chat || chat.id !== id || typeof chat.workspacePath !== "string" ||
+  if (!validId(id) || !chat || chat.id !== id || typeof chat.workspacePath !== "string" ||
       typeof chat.title !== "string" || !Array.isArray(chat.messages) || !Array.isArray(chat.uiItems) ||
       !Array.isArray(chat.steps) || !Array.isArray(chat.artifacts)) return null;
   return chat;
@@ -178,7 +198,7 @@ async function readIndexFile(bridge: HostBridge, dir: string): Promise<Conversat
     const { content } = await bridge.fsReadText(indexPath);
     const parsed = JSON.parse(content);
     if (!Array.isArray(parsed) || !parsed.every((s) =>
-      s && typeof s.id === "string" && typeof s.title === "string" &&
+      s && validId(s.id) && typeof s.title === "string" &&
       typeof s.workspacePath === "string" && typeof s.updatedAt === "number"
     )) return null;
     return parsed as ConversationSummary[];
@@ -201,16 +221,19 @@ async function writeIndexFile(
   }
 }
 
-export async function saveConversation(
+async function saveUnlocked(
   bridge: HostBridge,
   conv: ConversationData,
   updateIndex = true,
 ): Promise<void> {
+  if (!validId(conv.id)) throw Error("Invalid conversation ID");
   const appData = await bridge.getAppDataDir();
   const dir = joinPath(appData, "conversations");
   const file = joinPath(dir, `${conv.id}.json`);
   const slim = slimConversationForDisk(conv);
-  await bridge.fsWriteText(file, JSON.stringify(slim), true, false, true);
+  const json = JSON.stringify(slim);
+  if (new TextEncoder().encode(json).length > 32*1024*1024) throw Error("Conversation exceeds 32 MiB");
+  await bridge.fsWriteText(file, json, true, false, true);
 
   // During a turn only the chat changes. listConversations detects newer files.
   if (!updateIndex) return;
@@ -226,6 +249,7 @@ export async function loadConversation(
   bridge: HostBridge,
   id: string,
 ): Promise<ConversationData | null> {
+  if (!validId(id)) return null;
   const appData = await bridge.getAppDataDir();
   const file = joinPath(appData, "conversations", `${id}.json`);
   try {
@@ -236,7 +260,7 @@ export async function loadConversation(
   }
 }
 
-export async function listConversations(bridge: HostBridge): Promise<ConversationSummary[]> {
+async function listUnlocked(bridge: HostBridge): Promise<ConversationSummary[]> {
   const appData = await bridge.getAppDataDir();
   const dir = joinPath(appData, "conversations");
   try {
@@ -276,7 +300,8 @@ export async function listConversations(bridge: HostBridge): Promise<Conversatio
   }
 }
 
-export async function deleteConversation(bridge: HostBridge, id: string): Promise<void> {
+async function deleteUnlocked(bridge: HostBridge, id: string): Promise<void> {
+  if (!validId(id)) throw Error("Invalid conversation ID");
   const appData = await bridge.getAppDataDir();
   const dir = joinPath(appData, "conversations");
   const file = joinPath(dir, `${id}.json`);

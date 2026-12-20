@@ -30,6 +30,7 @@ export const TitleBar: React.FC = () => {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     try {
       const win = getCurrentWindow();
@@ -39,13 +40,14 @@ export const TitleBar: React.FC = () => {
           void win.isMaximized().then(setMaximized).catch(() => {});
         })
         .then((fn) => {
-          unlisten = fn;
+          if (disposed) fn(); else unlisten = fn;
         })
         .catch(() => {});
     } catch {
       // non-Tauri browser preview
     }
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, []);

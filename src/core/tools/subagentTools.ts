@@ -30,6 +30,7 @@ export function createSubagentTools(): AgentTool[] {
       if (!ctx.runSubagent) {
         return "Error: Subagent execution is not available in this context.";
       }
+      if (args.TypeName !== "self" && args.TypeName !== "research") return "Error: Invalid TypeName.";
       const typeName = args.TypeName === "self" ? "self" : "research";
       if (ctx.mode === "plan" && typeName === "self") {
         return "Error: TypeName='self' is not allowed in plan mode. Use TypeName='research' instead.";
@@ -81,6 +82,9 @@ export function createSubagentTools(): AgentTool[] {
         return "Error: Tasks must be a non-empty array.";
       }
 
+      if (rawTasks.some(t=>!t || typeof t.Prompt!=="string" || !t.Prompt.trim() ||
+        (t.TypeName!==undefined && !["research","self"].includes(t.TypeName))))
+        return "Error: Invalid workflow task.";
       const outputs: Array<{ role: string; result: string }> = [];
       for (const task of rawTasks) {
         if (ctx.signal?.aborted) break;

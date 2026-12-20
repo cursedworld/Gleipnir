@@ -74,10 +74,12 @@ export const ModelTab: React.FC = () => {
     }
   };
 
+  const logRevision = React.useRef(0);
   const refreshLogs = useCallback(async () => {
+    const revision=++logRevision.current;
     try {
       const tail = await getModelLogTail(120);
-      setLogs(tail);
+      if (revision===logRevision.current) setLogs(tail);
     } catch {
       // ignore
     }
@@ -88,11 +90,13 @@ export const ModelTab: React.FC = () => {
   }, [refreshStrataMetrics, activeModelId]);
 
   useEffect(() => {
+    logRevision.current++;
+    setLogs("");
     if (!logsOpen || !modelSettings.writeLogs) return;
     void refreshLogs();
     const timer = setInterval(() => void refreshLogs(), 3000);
     return () => clearInterval(timer);
-  }, [logsOpen, refreshLogs, modelSettings.writeLogs]);
+  }, [logsOpen, refreshLogs, modelSettings.writeLogs, activeModelId]);
 
   const applyTemplate = (tplId: string) => {
     const tpl = MODEL_TEMPLATES.find((x) => x.id === tplId);

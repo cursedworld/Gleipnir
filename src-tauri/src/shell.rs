@@ -41,9 +41,29 @@ struct ShellTask {
     running: bool,
     exit_code: Option<i32>,
     buffer: VecDeque<u8>,
-    stdin: Option<ChildStdin>,
+    stdin: Option<Arc<Mutex<ChildStdin>>>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+    started: std::time::Instant,
 }
 
+fn decode_chunk(tail: &mut Vec<u8>, bytes: &[u8]) -> String {
+    tail.extend_from_slice(bytes);
+    let end = match std::str::from_utf8(tail) {
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        _ => tail.len(),
+    };
+    let out = String::from_utf8_lossy(&tail[..end]).into_owned();
+    tail.drain(..end);
+    out
+}
+#[test]
+fn chunked_unicode() {
+    let mut tail = vec![];
+    let bytes = "Я".as_bytes();
+    assert_eq!(decode_chunk(&mut tail, &bytes[..1]), "");
+    assert_eq!(decode_chunk(&mut tail, &bytes[1..]), "Я");
+}
 impl ShellTask {
     fn append_output(&mut self, bytes: &[u8]) {
         for &b in bytes {
@@ -111,12 +131,29 @@ pub async fn shell_start(
         .map_err(|e| format!("Failed to spawn powershell.exe: {}", e))?;
 
     let pid = child.id();
-    let stdin = child.stdin.take();
+    #[cfg(windows)]
+    let job = crate::model::track_process(&child).map_err(|e| {
+        let _ = child.start_kill();
+        e.to_string()
+    })?;
+    let stdin = child.stdin.take().map(|s| Arc::new(Mutex::new(s)));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
     {
         let mut guard = state.tasks.lock().await;
+        while guard.len() >= 256 {
+            if let Some(id) = guard
+                .iter()
+                .filter(|(_, t)| !t.running)
+                .min_by_key(|(_, t)| t.started)
+                .map(|(id, _)| id.clone())
+            {
+                guard.remove(&id);
+            } else {
+                break;
+            }
+        }
         guard.insert(
             task_id.clone(),
             ShellTask {
@@ -127,6 +164,9 @@ pub async fn shell_start(
                 exit_code: None,
                 buffer: VecDeque::new(),
                 stdin,
+                started: std::time::Instant::now(),
+                #[cfg(windows)]
+                job: Some(job),
             },
         );
     }
@@ -137,12 +177,13 @@ pub async fn shell_start(
     let stdout_handle = tokio::spawn(async move {
         if let Some(mut reader) = stdout {
             let mut buf = [0u8; 4096];
+            let mut tail = Vec::new();
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let slice = &buf[..n];
-                        let chunk = String::from_utf8_lossy(slice).to_string();
+                        let chunk = decode_chunk(&mut tail, slice);
                         {
                             let mut guard = tasks_arc.lock().await;
                             if let Some(t) = guard.get_mut(&tid_out) {
@@ -169,12 +210,13 @@ pub async fn shell_start(
     let stderr_handle = tokio::spawn(async move {
         if let Some(mut reader) = stderr {
             let mut buf = [0u8; 4096];
+            let mut tail = Vec::new();
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let slice = &buf[..n];
-                        let chunk = String::from_utf8_lossy(slice).to_string();
+                        let chunk = decode_chunk(&mut tail, slice);
                         {
                             let mut guard = tasks_arc_err.lock().await;
                             if let Some(t) = guard.get_mut(&tid_err) {
@@ -200,6 +242,11 @@ pub async fn shell_start(
     let app_wait = app.clone();
     tokio::spawn(async move {
         let status = child.wait().await;
+        if let Some(t) = tasks_arc_wait.lock().await.get_mut(&tid_wait) {
+            t.pid = None;
+            #[cfg(windows)]
+            t.job.take();
+        }
         let _ = stdout_handle.await;
         let _ = stderr_handle.await;
         let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
@@ -229,38 +276,46 @@ pub async fn shell_write_stdin(
     task_id: String,
     input: String,
 ) -> Result<(), String> {
-    let mut guard = state.tasks.lock().await;
-    let task = guard
-        .get_mut(&task_id)
-        .ok_or_else(|| format!("Unknown task_id: {}", task_id))?;
-    let stdin = task
-        .stdin
-        .as_mut()
-        .ok_or_else(|| "Task stdin is closed".to_string())?;
-    stdin
-        .write_all(input.as_bytes())
+    let pipe = state
+        .tasks
+        .lock()
         .await
-        .map_err(|e| format!("Failed to write stdin: {}", e))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|e| format!("Failed to flush stdin: {}", e))?;
-    Ok(())
+        .get(&task_id)
+        .and_then(|t| t.stdin.clone())
+        .ok_or("Task stdin closed")?;
+    write_pipe(pipe, input.as_bytes()).await
+}
+
+pub(crate) async fn write_pipe(pipe: Arc<Mutex<ChildStdin>>, bytes: &[u8]) -> Result<(), String> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut stream = pipe.lock().await;
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| "stdin timed out")?
+    .map_err(|e| e.to_string())
+}
+
+impl ShellManager {
+    pub fn stop_all_sync(&self) {
+        if let Ok(mut tasks) = self.tasks.try_lock() {
+            tasks.clear();
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn shell_kill(state: State<'_, ShellManager>, task_id: String) -> Result<(), String> {
-    let pid = {
-        let guard = state.tasks.lock().await;
-        let task = guard
-            .get(&task_id)
-            .ok_or_else(|| format!("Unknown task_id: {}", task_id))?;
-        task.pid
-    };
-    if let Some(pid) = pid {
-        tokio::task::spawn_blocking(move || kill_process_tree(pid))
-            .await
-            .map_err(|e| format!("Kill task join error: {}", e))?;
+    let mut guard = state.tasks.lock().await;
+    let task = guard.get_mut(&task_id).ok_or("Unknown task")?;
+    if task.running {
+        #[cfg(windows)]
+        task.job.take();
+        #[cfg(not(windows))]
+        if let Some(pid) = task.pid.take() {
+            kill_process_tree(pid);
+        }
     }
     Ok(())
 }

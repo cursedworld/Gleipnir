@@ -77,7 +77,13 @@ fn program(name: &str) -> Result<PathBuf> {
     let exe = format!("{}{}", name, std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|dir| dir.is_absolute())
-        .map(|p| p.join(&exe))
+        .flat_map(|p| {
+            let mut paths = vec![p.join(&exe)];
+            if cfg!(windows) && name == "pyright-langserver" {
+                paths.push(p.join("pyright-langserver.cmd"));
+            }
+            paths
+        })
         .find(|p| p.is_file())
         .ok_or_else(|| {
             format!("Install {exe} on PATH to use this LSP server. Use project_search instead.")
@@ -85,7 +91,7 @@ fn program(name: &str) -> Result<PathBuf> {
 }
 
 fn uri(path: &Path) -> Result<String> {
-    Url::from_file_path(path)
+    Url::from_file_path(dunce::simplified(path))
         .map(|u| u.to_string())
         .map_err(|_| "Invalid file URI".into())
 }
@@ -196,7 +202,13 @@ async fn query(q: Query, resources: &Path) -> Result<Value> {
     if q.operation != "diagnostics" && (q.line.unwrap_or(0) == 0 || q.character.unwrap_or(0) == 0) {
         return Err("Line and Character start at 1".into());
     }
-    let (root, file, text) = crate::code::source(&q.workspace, &q.path)?;
+    let workspace = q.workspace.clone();
+    let path = q.path.clone();
+    let (root, file, text) =
+        tokio::task::spawn_blocking(move || crate::code::source(&workspace, &path))
+            .await
+            .map_err(|e| e.to_string())??;
+    let resources = dunce::simplified(resources);
     let ext = file
         .extension()
         .unwrap_or_default()
@@ -206,8 +218,9 @@ async fn query(q: Query, resources: &Path) -> Result<Value> {
     let (mut cmd, language) = match ext.as_str() {
         "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "cjs" | "mjs" => {
             let mut c = Command::new(program("node")?);
-            c.arg(resources.join("server/lib/cli.mjs")).arg("--stdio");
-            options = json!({"tsserver":{"path":resources.join("typescript/lib/tsserver.js"),"maxTsServerMemory":512,"useSyntaxServer":"never"},"disableAutomaticTypingAcquisition":true});
+            c.arg(resources.join("server").join("lib").join("cli.mjs"))
+                .arg("--stdio");
+            options = json!({"tsserver":{"path":resources.join("typescript").join("lib").join("tsserver.js"),"maxTsServerMemory":512,"useSyntaxServer":"never"},"disableAutomaticTypingAcquisition":true});
             (
                 c,
                 match ext.as_str() {
@@ -238,7 +251,7 @@ async fn query(q: Query, resources: &Path) -> Result<Value> {
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let mut child = cmd
-        .current_dir(&root)
+        .current_dir(dunce::simplified(&root))
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -350,10 +363,13 @@ mod tests {
                 line: Some(2),
                 character: Some(14),
             };
-            let r = timeout(Duration::from_secs(20), query(request, &resources))
-                .await
-                .unwrap()
-                .unwrap();
+            let r = timeout(
+                Duration::from_secs(20),
+                query(request, &resources.canonicalize().unwrap()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
             assert!(
                 match op {
                     "definition" => r.to_string().contains("example.ts"),

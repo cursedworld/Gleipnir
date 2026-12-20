@@ -204,17 +204,18 @@ async fn run(
     #[cfg(windows)]
     let _job = crate::model::track_process(&child).map_err(|e| e.to_string())?;
 
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut lines = BufReader::new(child.stdout.take().unwrap());
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
     let mut output = Installation::default();
     let mut last = String::new();
     let (mut out, mut err) = (true, true);
+    let (mut stdout_buf, mut stderr_buf) = (Vec::new(), Vec::new());
     while out || err {
         let (line, stdout) = tokio::select! {
-            line = lines.next_line(), if out => (line, true),
-            line = errors.next_line(), if err => (line, false),
+            line = lines.read_until(b'\n',&mut stdout_buf), if out => (line, true),
+            line = errors.read_until(b'\n',&mut stderr_buf), if err => (line, false),
         };
-        let Some(line) = line.map_err(|e| e.to_string())? else {
+        if line.map_err(|e| e.to_string())? == 0 {
             if stdout {
                 out = false
             } else {
@@ -222,6 +223,13 @@ async fn run(
             }
             continue;
         };
+        let buf = if stdout {
+            &mut stdout_buf
+        } else {
+            &mut stderr_buf
+        };
+        let line = String::from_utf8_lossy(buf).trim_end().to_owned();
+        buf.clear();
         if stdout && line.starts_with("EXE=") {
             output.exe = line[4..].to_owned();
         } else if stdout && line.starts_with("PACK=") {

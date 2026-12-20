@@ -70,11 +70,14 @@ export const MemorySettingsPane: React.FC = () => {
   }, [reloadMemory]);
 
   useEffect(() => {
-    if (!memoryBundle) return;
-    setProjectDraft(memoryBundle.projectContent);
-    setChatDraft(memoryBundle.chatPinned);
-    setGlobalDraft(memoryBundle.globalContent);
-  }, [memoryBundle]);
+    if (memoryBundle) setProjectDraft(memoryBundle.projectContent);
+  }, [memoryBundle?.projectPath, memoryBundle?.projectContent]);
+  useEffect(() => {
+    if (memoryBundle) setGlobalDraft(memoryBundle.globalContent);
+  }, [memoryBundle?.globalContent]);
+  useEffect(() => {
+    if (memoryBundle) setChatDraft(memoryBundle.chatPinned);
+  }, [memoryBundle?.chatPinned]);
 
   const flashSaved = (msg: string) => {
     setSavedNotice(msg);

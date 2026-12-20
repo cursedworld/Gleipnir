@@ -7,6 +7,7 @@ pub mod mcp;
 pub mod model;
 mod project_index;
 mod resources;
+mod public_web;
 pub mod search;
 pub mod shell;
 
@@ -34,6 +35,8 @@ pub fn run() {
         .manage(model::ModelManager::default())
         .invoke_handler(tauri::generate_handler![
             get_app_data_dir,
+            public_web::public_get,
+            fs::inside_workspace,
             basalt::basalt_setup,
             basalt::basalt_cancel,
             basalt::basalt_draft_status,
@@ -70,6 +73,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                app_handle.state::<shell::ShellManager>().stop_all_sync();
                 app_handle.state::<mcp::McpManager>().stop_all_sync();
                 app_handle.state::<model::ModelManager>().stop_sync();
             }

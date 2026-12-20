@@ -629,3 +629,24 @@ describe("Basalt-Ada Qwen4", () => {
     expect(calls).toEqual([]);
   });
 });
+
+it("shares stop requests and cancels a launch waiting for memory stats",async()=>{
+  let release!:()=>void;
+  let signal!:()=>void;
+  const entered=new Promise<void>(resolve=>{signal=resolve});
+  const wait=new Promise<void>(resolve=>{release=resolve});
+  let starts=0,stops=0;
+  const manager=new ModelManager({
+    fetch:async()=>new Response("",{status:503}),
+    systemResources:async()=>{signal();await wait;return null;},
+    modelStart:async()=>{starts++;return 123;},
+    modelStop:async()=>{stops++;return true;}
+  } as unknown as HostBridge,{provider:"openai-compatible",baseUrl:"http://invalid",scriptPath:"mock",scriptArgs:[]});
+  const start=manager.start();
+  await entered;
+  const first=manager.stop();
+  expect(manager.stop()).toBe(first);
+  release();
+  await Promise.all([first,start]);
+  expect([starts,stops]).toEqual([0,1]);
+});

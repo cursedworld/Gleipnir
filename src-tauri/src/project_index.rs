@@ -186,12 +186,7 @@ fn allowed(path: &Path) -> bool {
 }
 
 fn link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
+    // Windows name-surrogate links (including junctions), not cloud placeholders.
     meta.is_symlink()
 }
 

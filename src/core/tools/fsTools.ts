@@ -8,7 +8,7 @@ import {
 
 async function writeTracked(ctx: ToolContext, path: string, content: string, overwrite: boolean, append: boolean) {
   let lines: LineStats | undefined;
-  await ctx.bridge.fsWriteText(path, content, overwrite, append, false, stats => { lines = stats; });
+  await ctx.bridge.fsWriteText(path, content, overwrite, append, overwrite && !append, stats => { lines = stats; });
   ctx.emitEvent?.({ type: "file-written", path, lines });
 }
 
@@ -203,7 +203,8 @@ export function createFsTools(): AgentTool[] {
         throw new Error("Overwrite and Append must be booleans.");
       }
 
-      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath)) {
+      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
+          (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(ctx.workspacePath, fullPath))) {
         const decision = await ctx.requestApproval({
           kind: "write-outside",
           title: `Write outside workspace`,
@@ -251,7 +252,8 @@ export function createFsTools(): AgentTool[] {
       if (!rawPath) throw new Error("Missing required parameter 'Path'.");
       const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
 
-      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath)) {
+      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
+          (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(ctx.workspacePath, fullPath))) {
         const decision = await ctx.requestApproval({
           kind: "write-outside",
           title: `Edit outside workspace`,

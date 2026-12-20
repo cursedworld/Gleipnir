@@ -393,6 +393,9 @@ export async function prepareStrataLauncher(
   const host = typeof profile.host === "string" ? profile.host : "127.0.0.1";
   const port = typeof profile.port === "number" ? profile.port : 8088;
 
+  if (!/^[a-zA-Z0-9.:[\]_-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535 ||
+      [strataCmd, profilePath, strataHome, strataRuntime].some(s => /["\r\n%&|<>^!]/.test(s)))
+    throw new Error("Invalid Strata launcher path, host or port");
   const cmdScript = [
     "@echo off",
     "setlocal",
@@ -560,6 +563,8 @@ export class ModelManager {
       if (Date.now() - this.startingSince > 300_000) {
         this.startingSince = null;
         this.consecutiveFailures = 0;
+        if (this.snapshot.launchedMaxContext !== null) await this.bridge.modelStop();
+        if (revision !== this.probeRevision) return this.getSnapshot();
         this.emit({
           state: "error",
           modelId: null,
@@ -586,6 +591,8 @@ export class ModelManager {
       if (this.consecutiveFailures < ModelManager.READY_DROP_FAILURES) {
         return this.getSnapshot();
       }
+      if (this.snapshot.launchedMaxContext !== null && !this.transitioning) await this.bridge.modelStop();
+      if (revision !== this.probeRevision) return this.getSnapshot();
       this.consecutiveFailures = 0;
       this.emit({
         state: "stopped",
@@ -607,6 +614,8 @@ export class ModelManager {
     return this.getSnapshot();
   }
 
+  private stopPromise: Promise<void> | null = null;
+  private epoch = 0;
   private launchPromise: Promise<ModelStatusSnapshot> | null = null;
 
   start(): Promise<ModelStatusSnapshot> {
@@ -618,7 +627,9 @@ export class ModelManager {
     if (this.transitioning) {
       return this.getSnapshot();
     }
+    const epoch = this.epoch;
     const current = await this.checkNow();
+    if (epoch !== this.epoch) return this.getSnapshot();
     if (current.state === "ready" || current.state === "starting") {
       return current;
     }
@@ -635,7 +646,7 @@ export class ModelManager {
       const budget = resources && launchBudget(resources, config, managed);
       if (budget?.blocked) throw new Error(`Memory guard — ${budget.blocked}`);
       const reduce = budget?.reduce ?? false;
-      if (config !== this.config || this.transitioning) return this.getSnapshot();
+      if (epoch !== this.epoch || config !== this.config || this.transitioning) return this.getSnapshot();
       const desiredEco = reduce || (config.ecoMode ?? true);
       this.startingSince = Date.now();
       this.emit({
@@ -687,7 +698,7 @@ export class ModelManager {
           throw new Error("Basalt-Ada: unfinished Draft Vocabulary update. Restore Q5 in Model → Basalt-Ada.");
         }
         await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
-        if (this.startingSince === null || this.transitioning) return this.getSnapshot();
+        if (epoch !== this.epoch || this.startingSince === null || this.transitioning) return this.getSnapshot();
         this.emit({ ...this.snapshot, basaltPlan: plan.models[0] });
         if (config.basaltLogs === true) {
           launchArgs = ["serve", "--config", path];
@@ -706,8 +717,9 @@ export class ModelManager {
         );
       }
 
-      if (this.startingSince === null || this.transitioning) return this.getSnapshot();
+      if (epoch !== this.epoch || this.startingSince === null || this.transitioning) return this.getSnapshot();
       await this.bridge.modelStart(launchScript, launchArgs, config.writeLogs === true);
+      if (epoch === this.epoch && this.snapshot.state === "error") await this.bridge.modelStop();
     } catch (err) {
       this.startingSince = null;
       this.emit({
@@ -721,8 +733,12 @@ export class ModelManager {
     return this.getSnapshot();
   }
 
-  async stop(): Promise<void> {
-    if (this.transitioning) return;
+  stop(): Promise<void> {
+    return this.stopPromise ??= this.stopOwned().finally(() => { this.stopPromise = null; });
+  }
+
+  private async stopOwned(): Promise<void> {
+    this.epoch++;
     this.transitioning = true;
     this.probeRevision++;
     this.checkPromise = null;
@@ -730,6 +746,7 @@ export class ModelManager {
     this.consecutiveFailures = 0;
     this.busy = false;
     try {
+      await this.launchPromise;
       const owned = await this.bridge.modelStop();
       // External servers remain available and are never stopped by port.
       if (!owned) {
@@ -765,12 +782,13 @@ export class ModelManager {
   }
 
   async restart(): Promise<ModelStatusSnapshot> {
+    const restartEpoch = this.epoch + (this.stopPromise ? 0 : 1);
     await this.stop();
     if (this.snapshot.state === "error") {
       return this.getSnapshot();
     }
     await new Promise((r) => setTimeout(r, 400));
-    return this.start();
+    return restartEpoch === this.epoch ? this.start() : this.getSnapshot();
   }
 
   async logTail(lines = 100): Promise<string> {

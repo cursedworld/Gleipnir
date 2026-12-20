@@ -3,6 +3,7 @@ import type { VerificationState } from "./verification";
 
 type Kind = "test" | "build" | "push" | "commit" | "lint" | "types" | "other";
 type Outcome = {
+  command: string;
   kind: Kind;
   state: "ok" | "failed" | "pending" | "unknown";
   revision: number;
@@ -60,6 +61,11 @@ export class Evidence {
   denied = false;
   errors = 0;
   observe(e: AgentEvent) {
+    if (e.type === "subagent-event") {
+      const event=e.event;
+      this.observe("callId" in event ? {...event,callId:e.id + ":" + event.callId} : event);
+      return;
+    }
     if (e.type === "file-written") {
       this.revision++;
       this.history.push("saved " + e.path.slice(-150));
@@ -81,9 +87,17 @@ export class Evidence {
       }
     }
     if (e.type !== "tool-result") return;
+    if (e.name === "manage_task" && !e.isError) {
+      const id = /^Killed task ([^\n]+)\.$/.exec(e.output)?.[1];
+      const killed = id && this.background.get(id);
+      if (killed && id) {
+        this.background.delete(id);
+        if (killed.original) this.outcomes.delete(killed.original);
+      }
+    }
     if (e.isError) {
       this.errors++;
-      this.denied ||= /^User denied|request denied/i.test(e.output.slice(0, 160));
+
     }
     this.history.push(e.name + (e.isError ? " failed" : " returned"));
     const job = this.calls.get(e.callId);
@@ -94,7 +108,7 @@ export class Evidence {
     const running = /^TaskId: ([^\n]+)\nStatus: running/.exec(e.output);
     if (running && !task && !e.isError) {
       this.background.set(running[1], { ...job, original: e.callId });
-      this.outcomes.set(e.callId, { kind, state: "pending", revision });
+      this.outcomes.set(e.callId, { command, kind, state: "pending", revision });
       return;
     }
     const status = /^TaskId: ([^\n]+)\nRunning: false\nExit code: (-?\d+)\n/.exec(e.output);
@@ -113,7 +127,7 @@ export class Evidence {
           ).slice(-32)
         : undefined;
     this.outcomes.set(e.callId, {
-      kind,
+      command, kind,
       counts,
       revision,
       code: code === undefined ? undefined : Number(code),
@@ -138,6 +152,7 @@ export class Evidence {
   unsupported(text: string) {
     const kinds = new Set<string>();
     const current = [...this.outcomes.values()].filter((o) => o.revision === this.revision).reverse();
+    const latest = current.filter((o,i) => current.findIndex(x=>x.command === o.command) === i);
     const plain = text
       .replace(/```[\s\S]*?(?:```|$)/g, "")
       .replace(/[*_`]/g, "")
@@ -146,7 +161,7 @@ export class Evidence {
     for (const [kind, pattern] of claims) {
       if (!pattern.test(plain)) continue;
       if (
-        current.find((o) => o.kind === kind)?.state !== "ok" ||
+        !latest.some(o=>o.kind===kind) || latest.some(o=>o.kind===kind && o.state!=="ok") ||
         [...this.background.values()].some((job) => category(job.command) === kind)
       )
         kinds.add(kind);
@@ -155,9 +170,7 @@ export class Evidence {
       /\b(\d+)\s+(?:тест[а-яё]*\s+(?:прош|пройд)|(?:tests?\s+)?passed\b)|(?:прошл[ио]|пройдены)\s+(?:все\s+)?(\d+)\s+тест/gi,
     )) {
       if (
-        !current
-          .find((o) => o.kind === "test" && o.state === "ok")
-          ?.counts?.includes(Number(match[1] ?? match[2]))
+        !latest.some(o => o.kind === "test" && o.state === "ok" && o.counts?.includes(Number(match[1] ?? match[2])))
       )
         kinds.add("count");
     }

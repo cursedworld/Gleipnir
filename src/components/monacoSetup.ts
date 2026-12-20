@@ -22,5 +22,9 @@ export function setupOfflineMonaco(): void {
     },
   };
 
+  const ts = monaco.typescript;
+  for (const defaults of [ts.typescriptDefaults, ts.javascriptDefaults]) {
+    defaults.setCompilerOptions({...defaults.getCompilerOptions(), jsx:ts.JsxEmit.Preserve, allowNonTsExtensions:true});
+  }
   loader.config({ monaco });
 }

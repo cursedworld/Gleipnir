@@ -1,15 +1,12 @@
 import type { HostBridge } from "./bridge";
-import { resolveWorkspacePath } from "./tools/types";
+import { normalizedPath, resolveWorkspacePath } from "./tools/types";
 
 export type Hooks = { requireRead: boolean; checkSyntax: boolean };
 export const reading = new Set(["read_file", "inspect_symbol"]);
 export const writing = new Set(["write_file", "edit_file", "edit_symbol"]);
 
 export function pathKey(root: string, path: string) {
-  return resolveWorkspacePath(root, path)
-    .replace(/\\/g, "/")
-    .replace(/\/(?:\.\/)+/g, "/")
-    .toLowerCase();
+  return normalizedPath(resolveWorkspacePath(root, path)).toLowerCase();
 }
 
 // Keep rules tied to a specific subtree. Only trust the desktop bridge's
@@ -17,10 +14,10 @@ export function pathKey(root: string, path: string) {
 export function projectHooks(bridge: HostBridge, root: string, options?: Hooks) {
   const seen = new Set<string>();
   const delivered = new Map<string, string>();
-  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = normalizedPath(root);
   return async (name: string, path: unknown, phase: "before" | "after") => {
     if (!root || typeof path !== "string" || !(reading.has(name) || writing.has(name))) return "";
-    const full = resolveWorkspacePath(root, path).replace(/\\/g, "/");
+    const full = normalizedPath(resolveWorkspacePath(root, path));
     if (!full.toLowerCase().startsWith(base.toLowerCase() + "/")) return "";
     const relative = full.slice(base.length + 1).replace(/^(?:\.\/)+/, "");
     const key = pathKey(root, path);

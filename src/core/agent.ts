@@ -129,7 +129,7 @@ const UNSAFE_COMMAND_PATTERNS: RegExp[] = [
 ];
 
 const SAFE_AUTO_COMMAND_PATTERNS: RegExp[] = [
-  /^\s*(python|py|pytest|node|npm\s+(test|run)|npx|vitest|tsc|cargo\s+(test|check|build)|git\s+(status|diff|log|branch|show)|get-childitem|get-content|select-string|dir|ls|type|echo|where|pwd)\b/i,
+  /^\s*(?:git (?:status|diff|log|show|branch)(?: (?:--short|--stat|--oneline|--list|--show-current|-a|-v))*|(?:get-childitem|get-content|select-string|dir|ls|type|echo|where|pwd)(?:\s+[\w .\\:/*?'-]+)?)$/i,
 ];
 
 export function isSafeAutoCommand(detail: string): boolean {
@@ -149,6 +149,7 @@ export function isSafeAutoCommand(detail: string): boolean {
 
 export interface ApprovalState {
   allowAllCommands: boolean;
+  scoped?: Set<string>;
   allowOutsideWrites: boolean;
 }
 
@@ -226,6 +227,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
   const maxSteps = opts.maxSteps ?? 60;
   const maxContext = opts.maxContext ?? 65536;
+  let denied = false;
   const approvalState: ApprovalState = opts.approvalState ?? {
     allowAllCommands: false,
     allowOutsideWrites: false,
@@ -397,17 +399,18 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         }
       }
 
+      const scope = req.kind === "lsp" || req.kind === "verification" ? req.kind + ":" + req.detail : "";
+      if (scope && approvalState.scoped?.has(scope)) return "allow";
       const fullReq: ApprovalRequest = {
         ...req,
         id: `appr_${++approvalSeq}`,
       };
       emit({ type: "approval-request", request: fullReq });
 
-      if (!opts.onApprovalRequest) {
-        return "deny";
-      }
-      const decision = await opts.onApprovalRequest(fullReq);
+      const decision = opts.onApprovalRequest ? await opts.onApprovalRequest(fullReq) : "deny";
+      if (decision === "deny") denied = intelligence.evidence.denied = true;
       if (decision === "allow-always") {
+        if (scope) (approvalState.scoped ??= new Set()).add(scope);
         if (req.kind === "command") approvalState.allowAllCommands = true;
         if (req.kind === "write-outside") approvalState.allowOutsideWrites = true;
         return "allow";
@@ -728,6 +731,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         if (!result) start(tc);
         dispatched.add(key);
 
+        denied = false;
         let output: string;
         let toolImages: ToolImageAttachment[] = [];
         let isError = false;
@@ -781,7 +785,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           }
         }
 
-        if (isError && /^User denied|request denied/i.test(output.slice(0,160))) refused.add(key);
+        if (denied) { refused.add(key); isError = true; }
         // A fresh read or another successful diagnostic permits a legitimate retry.
         // Folder rules use an intentional one-shot pause even on file creation.
         failedAction = isError && !output.includes("Review new folder rules") ? key : undefined;
@@ -862,7 +866,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         });
 
         if (opts.intelligence && (warn || isError) && typeof toolMsgContent === "string") {
-          const strategy = /user denied|request denied/i.test(output.slice(0,180))
+          const strategy = denied
             ? "Do not retry or bypass the refusal." : alternative(tc.name);
           toolMsgContent += "\n[Recovery] " + strategy;
         }

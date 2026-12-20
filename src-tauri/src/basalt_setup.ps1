@@ -34,6 +34,14 @@ function Get-VerifiedFile($Url, $Path, $Hash, [long]$Size = 0) {
     $exists = [IO.File]::Exists($Path)
     if (!$exists) {
         $have = if ([IO.File]::Exists($partial)) { ([IO.FileInfo]$partial).Length } else { 0 }
+        if ($have -and (!$Size -or $have -gt $Size)) {
+            if (!$Size -and (Get-FileHash -Algorithm SHA256 -LiteralPath $partial).Hash -eq $Hash) {
+                [IO.File]::Move($partial, $Path)
+                return
+            }
+            [IO.File]::Move($partial, "$partial.bad-$([guid]::NewGuid())")
+            $have = 0
+        }
         Assert-Room ([Math]::Max([long]0, ($Size - $have)))
         if (!$Size -or $have -ne $Size) {
             Write-Output "GET $([IO.Path]::GetFileName($Path))"

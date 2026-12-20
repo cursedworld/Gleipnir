@@ -31,6 +31,7 @@ beforeEach(() => {
     activeConversation: createEmptyConversation("C:/ws"),
   });
   vi.spyOn(ModelManager.prototype, "checkNow").mockResolvedValue(ready);
+  vi.spyOn(bridge, "insideWorkspace").mockImplementation(async (root, path) => path.startsWith(root + "/"));
   vi.spyOn(bridge, "projectRules").mockResolvedValue([]);
   vi.spyOn(bridge, "syntaxIssue").mockResolvedValue(null);
   vi.spyOn(bridge, "getAppDataDir").mockResolvedValue("C:/mock");

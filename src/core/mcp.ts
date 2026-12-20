@@ -47,25 +47,46 @@ function isHttpEntry(entry: McpServerConfigEntry): boolean {
   return entry.type === "http" || (Boolean(entry.url) && !entry.command);
 }
 
-function parseSseJsonRpc(bodyText: string, expectedId?: number): unknown {
-  const lines = bodyText.split(/\r?\n/);
-  let lastParsed: unknown = null;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line.startsWith("data:")) continue;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === "[DONE]") continue;
-    try {
-      const obj = JSON.parse(payload) as { id?: number; result?: unknown; error?: unknown };
-      lastParsed = obj;
-      if (expectedId !== undefined && obj.id === expectedId) {
-        return obj;
-      }
-    } catch {
-      // ignore non-json SSE data lines
-    }
+// SSE servers can keep the connection open after replying. Stop on the
+// matching response and discard notifications / server-initiated requests.
+export async function readRpcResponse(res: Response, id: unknown): Promise<unknown> {
+  const reader = res.body?.getReader();
+  if (!reader) throw Error("Missing MCP response");
+  const decoder = new TextDecoder();
+  let text = "", size = 0;
+  let sse = res.headers.get("content-type")?.includes("text/event-stream");
+  function response(raw: string) {
+    const msg = JSON.parse(raw);
+    if (msg && typeof msg === "object" && !("method" in msg) && msg.id === id &&
+        ("result" in msg || "error" in msg)) return msg;
   }
-  return lastParsed;
+  try {
+    for (;;) {
+      const {value, done} = await reader.read();
+      size += value?.byteLength ?? 0;
+      if (size > 16*1024*1024) throw Error("MCP response exceeds 16 MiB");
+      text += decoder.decode(value, {stream:!done});
+      sse ||= /^\s*(?:event:|data:|:)/.test(text);
+      if (sse) {
+        const events = text.split(/\r?\n\r?\n/);
+        text = done ? "" : events.pop()!;
+        for (const event of events) {
+          const raw = event.split(/\r?\n/).filter(l=>l.startsWith("data:")).map(l=>l.slice(5).trimStart()).join("\n");
+          if (raw && raw !== "[DONE]") {
+            const msg = response(raw);
+            if (msg) return msg;
+          }
+        }
+      }
+      if (done) {
+        const msg = !sse && response(text);
+        if (msg) return msg;
+        throw Error("Missing matching MCP response");
+      }
+    }
+  } finally {
+    void reader.cancel().catch(()=>{});
+  }
 }
 
 export function sanitizeMcpSchema(schema?: Record<string, unknown>): Record<string, unknown> {
@@ -220,6 +241,7 @@ export class McpHub {
       return;
     }
 
+    if (!msg || typeof msg !== "object" || "method" in msg) return;
     if (typeof msg.id === "number") {
       const pending = rt.pending.get(msg.id);
       if (!pending) return;
@@ -267,26 +289,17 @@ export class McpHub {
       if (sid) rt.httpSessionId = sid;
 
       if (!res.ok) {
-        const errBody = await res.text().catch(() => "");
+        void res.body?.cancel().catch(()=>{});
+        const errBody = res.statusText;
         throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 300) || res.statusText}`);
       }
 
       if (!expectResponse || res.status === 202 || res.status === 204) {
+        void res.body?.cancel().catch(()=>{});
         return undefined;
       }
 
-      const text = await res.text();
-      if (!text.trim()) return undefined;
-
-      const ctype = (res.headers.get("content-type") ?? "").toLowerCase();
-      type HttpRpcMsg = { result?: unknown; error?: { code?: number; message?: string } };
-      let msg: HttpRpcMsg | null = null;
-      if (ctype.includes("text/event-stream") || text.trimStart().startsWith("event:") || text.trimStart().startsWith("data:")) {
-        msg = parseSseJsonRpc(text, typeof payload.id === "number" ? payload.id : undefined) as HttpRpcMsg | null;
-      } else {
-        msg = JSON.parse(text) as HttpRpcMsg;
-      }
-
+      const msg = await readRpcResponse(res, payload.id) as {result?:unknown;error?:{code?:number;message?:string}};
       if (msg?.error) {
         throw new Error(`MCP error ${msg.error.code ?? ""}: ${msg.error.message ?? "Unknown error"}`);
       }
@@ -323,7 +336,13 @@ export class McpHub {
       rt.pending.set(id, { resolve, reject, timer });
     });
 
-    await this.bridge.mcpSend(rt.name, payload);
+    void this.bridge.mcpSend(rt.name, payload).catch(error => {
+      const pending = rt.pending.get(id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      rt.pending.delete(id);
+      pending.reject(error);
+    });
     return promise;
   }
 

@@ -51,6 +51,11 @@ export const MarkdownView: React.FC<{ content: string; enableMermaid?: boolean }
           remarkPlugins={[remarkGfm]}
           rehypePlugins={[rehypeHighlight]}
           components={{
+            img: ({alt}) => <span>{alt || "[image]"}</span>,
+            a: ({href, children}) => <a href={href} onClick={e => {
+              e.preventDefault();
+              if (href && /^https?:\/\//i.test(href)) void import("@tauri-apps/plugin-opener").then(m => m.openUrl(href));
+            }}>{children}</a>,
             code(props) {
               const { className, children, ...rest } = props;
               const match = /language-(\w+)/.exec(className || "");

@@ -86,6 +86,8 @@ export interface HostBridge {
   fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean, atomic?: boolean,
     onStats?: (lines: LineStats) => void): Promise<void>;
   fsListDir(path: string): Promise<DirEntry[]>;
+  insideWorkspace?(root: string, path: string): Promise<boolean>;
+  publicGet?(url: string, agent: string, signal?: AbortSignal): Promise<Response>;
   fsStat(path: string): Promise<FileStat>;
   fsRemoveFile(path: string): Promise<void>;
   fsWriteBinary(path: string, base64Data: string): Promise<void>;

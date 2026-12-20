@@ -215,6 +215,8 @@ export function selectContext(
   let recent = 0;
   const selected = [...messages];
   const seen = new Set<string>();
+  let batchStart = messages.length;
+  while (batchStart && messages[batchStart - 1].role === "tool") batchStart--;
   const stale = outdated(messages,root);
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -229,7 +231,7 @@ export function selectContext(
     }
     const duplicate = seen.has(body);
     seen.add(body);
-    if (++recent <= 2 || body.length < 512) continue;
+    if (++recent <= 2 || (i >= batchStart && used < maxContext) || body.length < 512) continue;
     let excerpt = body;
     if (duplicate) {
       excerpt = "[Identical tool output appears later in this conversation.]";
@@ -311,7 +313,7 @@ export function createContextSelector(
       if (original.role !== "tool" && original.role !== "user") continue;
       const old = priorProjection.get(original);
       const body = request.messages[i].content;
-      if (old && i < latest && old !== request.messages[i] &&
+      if (old && (i < latest || original.role === "tool") && old !== request.messages[i] &&
           !(typeof body === "string" && body.startsWith(staleNote))) {
         const delta = estimateMessageTokens(old, vision) - estimateMessageTokens(request.messages[i], vision);
         if (request.used + delta < maxContext * 0.72) {

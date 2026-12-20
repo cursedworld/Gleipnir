@@ -268,9 +268,11 @@ export function processSseDataLine(
   }
 
   if (Array.isArray(delta.tool_calls)) {
-    for (const tc of delta.tool_calls) {
+    for (const [position,tc] of delta.tool_calls.entries()) {
       if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
-      const idx = typeof tc.index === "number" ? tc.index : 0;
+      const prior = tc.id && [...acc.toolCallsByIndex].find(([,c]) => c.id === tc.id);
+      const idx = typeof tc.index === "number" ? tc.index : prior ? prior[0] :
+        tc.id && acc.toolCallsByIndex.has(position) ? Math.max(...acc.toolCallsByIndex.keys()) + 1 : position;
       let existing = acc.toolCallsByIndex.get(idx);
       if (!existing) {
         existing = {
@@ -287,9 +289,10 @@ export function processSseDataLine(
         acc.streamedRetainedChars += tc.function.name.length;
       }
       if (tc.function?.arguments) {
-        existing.argumentsRaw += tc.function.arguments;
-        acc.streamedChars += tc.function.arguments.length;
-        acc.streamedRetainedChars += tc.function.arguments.length;
+        const fragment = typeof tc.function.arguments === "string" ? tc.function.arguments : JSON.stringify(tc.function.arguments);
+        existing.argumentsRaw += fragment;
+        acc.streamedChars += fragment.length;
+        acc.streamedRetainedChars += fragment.length;
       }
     }
   }

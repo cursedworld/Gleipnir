@@ -732,7 +732,7 @@ describe("agent loop approval deny", () => {
   });
 
   it("enforces executionPolicy turbo and auto safety rules", async () => {
-    expect(isSafeAutoCommand("Command: python -m unittest -v\nCwd: D:\\sample-work")).toBe(true);
+    expect(isSafeAutoCommand("Command: python -m unittest -v\nCwd: D:\\sample-work")).toBe(false);
     expect(isSafeAutoCommand("git status")).toBe(true);
     expect(isSafeAutoCommand("git status; echo next")).toBe(false);
     expect(isSafeAutoCommand("git status\nnpm run build\n(cwd: C:/ws)")).toBe(false);
@@ -773,16 +773,17 @@ describe("agent loop approval deny", () => {
     expect(turboPrompts).toBe(0);
     expect(turboCalls).toHaveLength(1);
 
-    // Auto approves python unittest without prompting, prompts on Remove-Item
+    // Auto allows a status check but requires consent to execute project tests and to delete.
     const { bridge: autoBridge, shellCalls: autoCalls } = createMemoryBridge();
     let autoPrompts = 0;
     const { llm: autoLlm } = createScriptedLlm([
       {
         toolCalls: [
           {
-            id: "a1",
-            name: "run_command",
-            argumentsRaw: JSON.stringify({ CommandLine: "python -m unittest -v" }),
+            id: "a0", name: "run_command", argumentsRaw: JSON.stringify({ CommandLine: "git status" }),
+          },
+          {
+            id: "a1", name: "run_command", argumentsRaw: JSON.stringify({ CommandLine: "python -m unittest -v" }),
           },
           {
             id: "a2",
@@ -809,8 +810,8 @@ describe("agent loop approval deny", () => {
         return "deny";
       },
     });
-    expect(autoPrompts).toBe(1);
-    expect(autoCalls).toEqual(["python -m unittest -v"]);
+    expect(autoPrompts).toBe(2);
+    expect(autoCalls).toEqual(["git status"]);
   });
 
   it("scales max_tokens dynamically, reports maxSteps hit, detects truncated JSON, and handles multimodal tool images", async () => {

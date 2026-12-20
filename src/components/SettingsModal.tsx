@@ -46,7 +46,7 @@ export const SettingsModal: React.FC = () => {
       setArgsText(settings.model.scriptArgs.join(" "));
       setRootsText(settings.skills.roots.join("\n"));
     }
-  }, [open, initialSection, settings]);
+  }, [open, initialSection]);
 
   React.useEffect(() => {
     if (!open || section !== "skills") return;
@@ -82,6 +82,7 @@ export const SettingsModal: React.FC = () => {
   const handleSave = async () => {
     const nextSettings: AppSettings = {
       ...draft,
+      memory: settings.memory,
       model: {
         ...draft.model,
         customVramReserveMib: draft.model.customVramReserveMib === null ? null : vramReserve(draft.model),
@@ -89,7 +90,7 @@ export const SettingsModal: React.FC = () => {
         scriptArgs: argsText.trim() ? argsText.trim().split(/\s+/) : [],
       },
       skills: {
-        ...draft.skills,
+        ...settings.skills,
         roots: rootsText
           .split(/\r?\n/)
           .map((l) => l.trim())

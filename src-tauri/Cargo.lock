@@ -1317,14 +1317,16 @@ dependencies = [
 
 [[package]]
 name = "gleipnir"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "base64 0.22.1",
+ "dunce",
  "encoding_rs",
  "globset",
  "hex",
  "ignore",
  "regex",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2",

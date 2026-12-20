@@ -63,7 +63,7 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
       if (event.type !== "tool-result") return;
       const key = keys.get(event.callId);
       keys.delete(event.callId);
-      if (!key || /(?:user denied|request denied)/i.test(event.output.slice(0, 100))) return;
+      if (!key || /^user denied\b/i.test(event.output.slice(0, 100))) return;
       const previous = pending.get(key);
       if (!event.isError) {
         if (previous && previous !== "syntax") learned.add(previous);

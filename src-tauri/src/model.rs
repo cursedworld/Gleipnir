@@ -167,8 +167,8 @@ pub async fn model_start(
     write_logs: Option<bool>,
 ) -> Result<u32, String> {
     let mut guard = state.inner.lock().await;
-    if let Some(pid) = guard.pid {
-        return Ok(pid);
+    if guard.pid.is_some() {
+        return Err("A managed model is still running. Stop it before starting another.".into());
     }
 
     let script = Path::new(&script_path);
@@ -176,6 +176,20 @@ pub async fn model_start(
         return Err(format!("Model launch script not found: {}", script_path));
     }
 
+    if matches!(
+        script
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "cmd" | "bat"
+    ) && std::iter::once(&script_path)
+        .chain(&args)
+        .any(|v| v.contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n']))
+    {
+        return Err("Unsafe batch launcher argument".into());
+    }
     let mut cmd = build_model_command(&script_path, &args);
     cmd.stdin(Stdio::null());
     let log_path = if write_logs == Some(true) {
@@ -225,6 +239,8 @@ pub async fn model_start(
         let mut guard = inner_arc.lock().await;
         if guard.pid == Some(pid) {
             guard.pid = None;
+            #[cfg(windows)]
+            guard.job.take();
         }
     });
 

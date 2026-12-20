@@ -234,14 +234,25 @@ fn rules(workspace: &str, path: &str) -> Result<Vec<(String, String)>, String> {
     for dir in dirs.iter().rev() {
         for name in ["GLEIPNIR.md", "AGENTS.md", "CLAUDE.md"] {
             let p = dir.join(name);
-            let Ok(meta) = fs::symlink_metadata(&p) else {
-                continue;
+            let required = path.is_empty() && name == "GLEIPNIR.md";
+            let meta = match fs::symlink_metadata(&p) {
+                Ok(meta) => meta,
+                Err(e) if required && e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e.to_string());
+                }
+                Err(_) => continue,
             };
             if !meta.is_file() || link(&meta) || meta.len() > 256 * 1024 {
+                if required {
+                    return Err("Unsafe or oversized GLEIPNIR.md".into());
+                }
                 continue;
             }
-            let Ok(raw) = fs::read_to_string(&p) else {
-                continue;
+            let raw = match fs::read_to_string(&p) {
+                Ok(s) if required && s.contains('\0') => return Err("Invalid GLEIPNIR.md".into()),
+                Ok(s) => s,
+                Err(e) if required => return Err(e.to_string()),
+                Err(_) => continue,
             };
             let text = raw.trim_start_matches('\u{feff}').trim();
             if text.is_empty() || text.contains('\0') {

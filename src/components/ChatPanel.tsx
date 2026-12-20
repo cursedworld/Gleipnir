@@ -684,16 +684,12 @@ export const ChatPanel: React.FC = () => {
     }
   }, []);
 
-  const jumpToBottom = useCallback((smooth = false) => {
+  const jumpToBottom = useCallback(() => {
     const el = scrollRef.current;
     isPinnedRef.current = true;
     setShowScrollBottom(false);
     if (!el) return;
-    if (smooth) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
+    el.scrollTop = el.scrollHeight;
   }, []);
 
   const handleScroll = useCallback(() => {
@@ -1019,7 +1015,7 @@ export const ChatPanel: React.FC = () => {
           className="scroll-bottom-btn"
           title={t("chat.scrollToBottom")}
           aria-label={t("chat.scrollToBottom")}
-          onClick={() => jumpToBottom(true)}
+          onClick={() => jumpToBottom()}
         >
           ↓
         </button>

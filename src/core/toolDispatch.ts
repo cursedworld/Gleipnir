@@ -58,7 +58,10 @@ function recover(raw: Record<string, unknown>, schema: Record<string, unknown>, 
     if (!Object.prototype.hasOwnProperty.call(properties, name)) throw new Error(`Unknown field ${key}. Expected ${Object.keys(properties).join(", ")}`);
     if (Object.prototype.hasOwnProperty.call(args, name) && args[name] !== value) throw new Error(`Conflicting values for ${name}`);
     const spec = properties[name];
+    if (value === null && !((schema.required ?? []) as string[]).includes(name)) continue;
     let v = value;
+    if (typeof v === "string" && spec.type === "number" && /^-?\d+(?:\.\d+)?$/.test(v)) v = Number(v);
+    if (spec.type === "number" && !Number.isFinite(v)) throw Error("Invalid number");
     if (typeof v === "string" && spec.type === "boolean" && /^(true|false)$/i.test(v)) v = v.toLowerCase() === "true";
     if (typeof v === "string" && spec.type === "integer" && /^-?\d+$/.test(v)) v = Number(v);
     if (spec.type === "array" && Array.isArray(v) && spec.items) {
@@ -95,7 +98,10 @@ export function prepareCall(call: ParsedToolCall, tools: Map<string, AgentTool>)
         if (call.name === "list_dir" && !keys.length) raw.Path = ".";
         args = recover(raw, tool.parameters, aliases[call.name]);
         argumentsRaw = JSON.stringify(args);
-      } else args = normalizeToolArgs(parsed.value, tool.parameters);
+      } else {
+        args = normalizeToolArgs(parsed.value, tool.parameters);
+        if (call.name === "manage_task") argumentsRaw = JSON.stringify(args);
+      }
     } catch (e) { error = String(e); }
   }
   return { ...call, tool, argumentsRaw, args, error, key: toolKey(call.name, error ? argumentsRaw.trim() : args) };

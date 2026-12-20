@@ -157,13 +157,17 @@ pub async fn system_resources() -> Result<Resources, String> {
     let fields = format!(
         "{basic},compute_cap,utilization.gpu,temperature.gpu,power.draw,power.limit,pcie.link.gen.current,pcie.link.width.current"
     );
-    let gpu = match query_gpu(&fields).await {
-        Some(info) => Some(info),
-        None => match query_gpu(&format!("{basic},compute_cap")).await {
+    let gpu = tokio::time::timeout(std::time::Duration::from_millis(1800), async {
+        match query_gpu(&fields).await {
             Some(info) => Some(info),
-            None => query_gpu(basic).await,
-        },
-    };
+            None => match query_gpu(&format!("{basic},compute_cap")).await {
+                Some(info) => Some(info),
+                None => query_gpu(basic).await,
+            },
+        }
+    })
+    .await
+    .unwrap_or(None);
     #[cfg(windows)]
     let [cpu_pct, read, write] = tokio::time::timeout(std::time::Duration::from_millis(100), rates)
         .await

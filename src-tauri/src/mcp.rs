@@ -4,10 +4,11 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::Mutex;
 
+#[cfg(not(windows))]
 use crate::shell::kill_process_tree;
 
 #[cfg(windows)]
@@ -27,8 +28,20 @@ pub struct McpExitEvent {
 }
 
 struct McpProcess {
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
+    #[cfg(not(windows))]
     pid: Option<u32>,
-    stdin: ChildStdin,
+    stdin: Arc<Mutex<ChildStdin>>,
+    generation: uuid::Uuid,
+}
+#[cfg(not(windows))]
+impl Drop for McpProcess {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_process_tree(pid)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -39,12 +52,7 @@ pub struct McpManager {
 impl McpManager {
     pub fn stop_all_sync(&self) {
         if let Ok(mut guard) = self.procs.try_lock() {
-            let drained: Vec<McpProcess> = guard.drain().map(|(_, v)| v).collect();
-            for p in drained {
-                if let Some(pid) = p.pid {
-                    kill_process_tree(pid);
-                }
-            }
+            guard.clear();
         }
     }
 }
@@ -59,39 +67,31 @@ pub async fn mcp_spawn(
     env: Option<HashMap<String, String>>,
     cwd: Option<String>,
 ) -> Result<(), String> {
-    // Kill existing server with same id if any
-    if let Some(existing) = state.procs.lock().await.remove(&id) {
-        if let Some(pid) = existing.pid {
-            let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
-        }
-    }
-
-    let is_abs_exe = {
-        let p = Path::new(&command);
-        p.is_absolute()
-            && p.extension()
-                .map(|e| e.eq_ignore_ascii_case("exe"))
-                .unwrap_or(false)
-    };
-
+    state.procs.lock().await.remove(&id);
+    let generation = uuid::Uuid::new_v4();
+    let mut exe = Path::new(&command).to_path_buf();
     #[cfg(windows)]
-    let mut cmd = if is_abs_exe {
-        let mut c = Command::new(&command);
-        c.args(&args);
-        c
-    } else {
-        let mut c = Command::new("cmd.exe");
-        c.args(["/d", "/c", &command]).args(&args);
-        c
-    };
-
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let _ = is_abs_exe;
-        let mut c = Command::new(&command);
-        c.args(&args);
-        c
-    };
+    if exe.extension().is_none() {
+        let dirs = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p.is_absolute())
+            .collect::<Vec<_>>();
+        exe = dirs
+            .iter()
+            .flat_map(|d| ["exe", "cmd", "bat"].map(|ext| d.join(&command).with_extension(ext)))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("MCP executable not found: {command}"))?;
+    }
+    if exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        && args
+            .iter()
+            .any(|s| s.contains(['%', '!', '&', '|', '<', '>', '^', '"', '\r', '\n']))
+    {
+        return Err("Unsafe MCP batch argument".into());
+    }
+    let mut cmd = Command::new(exe);
+    cmd.args(&args).kill_on_drop(true);
 
     if let Some(env_map) = env {
         cmd.envs(env_map);
@@ -113,7 +113,10 @@ pub async fn mcp_spawn(
         .spawn()
         .map_err(|e| format!("Failed to spawn MCP server '{}': {}", id, e))?;
 
+    #[cfg(not(windows))]
     let pid = child.id();
+    #[cfg(windows)]
+    let job = crate::model::track_process(&child).map_err(|e| e.to_string())?;
     let stdin = child
         .stdin
         .take()
@@ -121,18 +124,39 @@ pub async fn mcp_spawn(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    state
-        .procs
-        .lock()
-        .await
-        .insert(id.clone(), McpProcess { pid, stdin });
+    state.procs.lock().await.insert(
+        id.clone(),
+        McpProcess {
+            #[cfg(not(windows))]
+            pid,
+            #[cfg(windows)]
+            _job: job,
+            stdin: Arc::new(Mutex::new(stdin)),
+            generation,
+        },
+    );
 
+    let current = state.procs.clone();
     let id_out = id.clone();
     let app_out = app.clone();
     let stdout_task = tokio::spawn(async move {
         if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(out);
+            loop {
+                let mut line = String::new();
+                const MAX: u64 = 16 * 1024 * 1024;
+                match (&mut reader).take(MAX).read_line(&mut line).await {
+                    Ok(n) if n > 0 && n < MAX as usize => {}
+                    _ => break,
+                }
+                let guard = current.lock().await;
+                if guard
+                    .get(&id_out)
+                    .is_none_or(|p| p.generation != generation)
+                {
+                    break;
+                }
+                let line = line.trim_end().to_owned();
                 let _ = app_out.emit(
                     "mcp-message",
                     McpMessageEvent {
@@ -171,7 +195,7 @@ pub async fn mcp_spawn(
         let status = child.wait().await;
         let _ = stdout_task.await;
         let _ = stderr_task.await;
-        procs_wait.lock().await.remove(&id_wait);
+
         let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
         let err_text = {
             let guard = stderr_buf.lock().await;
@@ -182,6 +206,18 @@ pub async fn mcp_spawn(
                 Some(trimmed)
             }
         };
+        let mut guard = procs_wait.lock().await;
+        if guard
+            .get(&id_wait)
+            .is_none_or(|p| p.generation != generation)
+        {
+            return;
+        }
+        #[cfg(not(windows))]
+        if let Some(p) = guard.get_mut(&id_wait) {
+            p.pid = None;
+        }
+        guard.remove(&id_wait);
         let _ = app_wait.emit(
             "mcp-exit",
             McpExitEvent {
@@ -201,37 +237,24 @@ pub async fn mcp_send(
     id: String,
     line: String,
 ) -> Result<(), String> {
-    let mut guard = state.procs.lock().await;
-    let proc_entry = guard
-        .get_mut(&id)
-        .ok_or_else(|| format!("MCP server '{}' is not running", id))?;
+    let pipe = state
+        .procs
+        .lock()
+        .await
+        .get(&id)
+        .ok_or("MCP server stopped")?
+        .stdin
+        .clone();
     let payload = if line.ends_with('\n') {
         line
     } else {
         format!("{}\n", line)
     };
-    proc_entry
-        .stdin
-        .write_all(payload.as_bytes())
-        .await
-        .map_err(|e| format!("Failed to send to MCP '{}': {}", id, e))?;
-    proc_entry
-        .stdin
-        .flush()
-        .await
-        .map_err(|e| format!("Failed to flush MCP '{}': {}", id, e))?;
-    Ok(())
+    crate::shell::write_pipe(pipe, payload.as_bytes()).await
 }
 
 #[tauri::command]
 pub async fn mcp_kill(state: State<'_, McpManager>, id: String) -> Result<(), String> {
-    let proc_entry = state.procs.lock().await.remove(&id);
-    if let Some(p) = proc_entry {
-        if let Some(pid) = p.pid {
-            tokio::task::spawn_blocking(move || kill_process_tree(pid))
-                .await
-                .map_err(|e| format!("MCP kill join error: {}", e))?;
-        }
-    }
+    state.procs.lock().await.remove(&id);
     Ok(())
 }

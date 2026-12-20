@@ -16,7 +16,7 @@ export class FileDrafts {
     const draft = this.drafts.get(path);
     if (draft) return draft;
     const { content, has_bom } = await bridge.fsReadText(path);
-    return { path, content, original: content, bom: !!has_bom };
+    return this.drafts.get(path) ?? { path, content, original: content, bom: !!has_bom };
   }
 
   edit(file: FileDraft, content: string): FileDraft {
@@ -42,7 +42,7 @@ export class FileDrafts {
     try {
       const disk = await bridge.fsReadText(path);
       if (disk.content !== original || !!disk.has_bom !== bom) throw new Error(conflict);
-      await bridge.fsWriteText(path, (bom ? "\uFEFF" : "") + content, true, false);
+      await bridge.fsWriteText(path, (bom ? "\uFEFF" : "") + content, true, false, true);
       const current = this.drafts.get(path) ?? file;
       const saved = { ...current, original: content };
       if (current.content === content) this.drafts.delete(path);

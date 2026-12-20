@@ -706,11 +706,11 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
     const rawModels =
       Array.isArray(parsed.models) && parsed.models.length > 0
         ? parsed.models.map((p) => ({
-            ...profileFromModelSettings(p.id || "model_default", p.name || "Local Model", mergedModel),
+            ...profileFromModelSettings(p.id || "model_default", p.name || "Local Model", defaults.model),
             ...p,
             provider: p.provider ?? "strata",
             fastRouting: p.fastRouting === true,
-            thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, mergedModel.thinkingEffort),
+            thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, defaults.model.thinkingEffort),
           }))
         : [profileFromModelSettings("model_default", "Qwen4-35B-A3B (Strata)", mergedModel)];
 

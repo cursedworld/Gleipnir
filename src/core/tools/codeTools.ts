@@ -24,7 +24,7 @@ export function describeLsp(operation: Operation, value: unknown): string {
     const point = pos ? `${pos.line + 1}:${pos.character + 1}` : "?";
     if (operation === "diagnostics") return `${point} [${item.severity === 1 ? "error" : "diagnostic"}] ${item.message}`;
     const uri = item.targetUri ?? item.uri ?? "";
-    try { return `${decodeURI(uri).replace(/^file:\/\/\//, "")}:${point}`; }
+    try { return `${decodeURIComponent(uri).replace(/^file:\/\/\//, "")}:${point}`; }
     catch { return `${uri}:${point}`; }
   });
   return `${operation} (${list.length})\n${lines.join("\n")}`.slice(0, 8000);
@@ -82,7 +82,7 @@ export function createCodeTools(): AgentTool[] {
     }, required: ["Path", "Operation"] },
     async execute(args, ctx) {
       const relative = String(args.Path);
-      const decision = await ctx.requestApproval({ kind: "command", title: "LSP",
+      const decision = await ctx.requestApproval({ kind: "lsp", title: "LSP",
         detail: `LSP · ${args.Operation} · ${relative} (${ctx.workspacePath})` });
       if (decision === "deny") throw new Error("LSP request denied");
       return lsp(ctx.workspacePath, relative, args.Operation as Operation, args.Line as number | undefined,

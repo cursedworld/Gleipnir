@@ -54,6 +54,15 @@ export class TauriBridge implements HostBridge {
     return invoke<DirEntry[]>("fs_list_dir", { path });
   }
 
+  insideWorkspace(root: string, path: string): Promise<boolean> {
+    return invoke("inside_workspace", {root, path});
+  }
+  async publicGet(url: string, agent: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const [status,text] = await invoke<[number,string]>("public_get", {url,agent});
+    signal?.throwIfAborted();
+    return new Response([204,205,304].includes(status) ? null : text, {status});
+  }
   fsStat(path: string): Promise<FileStat> {
     return invoke<FileStat>("fs_stat", { path });
   }

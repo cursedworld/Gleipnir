@@ -77,12 +77,7 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
+    // Windows name-surrogate links (including junctions), not cloud placeholders.
     meta.is_symlink()
 }
 
@@ -381,6 +376,29 @@ impl Store {
             .as_ref()
             .or(live.as_ref())
             .ok_or("Missing file list")?;
+        #[cfg(windows)]
+        {
+            // Never treat a case-only rename as an independent creation/deletion.
+            let mut names = std::collections::HashMap::new();
+            let mut ambiguous = BTreeSet::new();
+            for name in item.before.keys().chain(reference.keys()) {
+                let key = name.to_uppercase();
+                if names
+                    .insert(key.clone(), name)
+                    .is_some_and(|prev| prev != name)
+                {
+                    ambiguous.insert(key);
+                }
+            }
+            if files
+                .iter()
+                .any(|f| ambiguous.contains(&f.path.to_uppercase()))
+            {
+                return Err(
+                    "Case-only rename: restore the original spelling manually first".into(),
+                );
+            }
+        }
         let mut after = Files::new();
         let mut selected = BTreeSet::new();
         for file in &files {
@@ -416,17 +434,47 @@ impl Store {
             }
         }
         undo.after = Some(after);
-        self.save(&undo)?;
-        for file in files {
-            let name = &file.path;
-            let path = self.target(name)?;
-            if self.read_file(name)?.as_deref().map(hash) != file.expected {
-                return Err(format!("File has changed — {name}"));
+        let after = undo.after.as_ref().unwrap();
+        let apply =
+            |name: &str, expected: Option<&String>, target: Option<&String>| -> Result<()> {
+                let path = self.target(name)?;
+                if self.read_file(name)?.as_deref().map(hash).as_ref() != expected {
+                    return Err(format!("File has changed — {name}"));
+                }
+                match self.blob(target)? {
+                    Some(data) => atomic_write(&path, &data),
+                    None if expected.is_none() => Ok(()),
+                    None => fs::remove_file(path).map_err(|e| format!("{name} — {e}")),
+                }
+            };
+        let mut done = Vec::new();
+        let result = (|| -> Result<()> {
+            for file in &files {
+                let name = &file.path;
+                apply(name, file.expected.as_ref(), after.get(name))?;
+                done.push(name.clone());
             }
-            match self.blob(undo.after.as_ref().unwrap().get(name))? {
-                Some(data) => atomic_write(&path, &data)?,
-                None => fs::remove_file(path).map_err(|e| format!("{name} — {e}"))?,
+            self.save(&undo)
+        })();
+        if let Err(err) = result {
+            let mut failed = Vec::new();
+            for name in done.into_iter().rev() {
+                if apply(&name, after.get(&name), undo.before.get(&name)).is_err() {
+                    failed.push(name);
+                }
             }
+            if failed.is_empty() {
+                return Err(err);
+            }
+            undo.before.retain(|name, _| failed.contains(name));
+            undo.after
+                .as_mut()
+                .unwrap()
+                .retain(|name, _| failed.contains(name));
+            let saved = self.save(&undo);
+            return Err(format!(
+                "{err}. Partial restore, check {failed:?}. Recovery checkpoint: {saved:?}"
+            ));
         }
         self.prune()?;
         Ok(json!(undo.id))
@@ -749,6 +797,46 @@ mod tests {
             result["lines"],
             json!({"added":3,"removed":2,"partial":false})
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn case_only_restore_cannot_delete_a_file() {
+        let p = Project::new();
+        p.write("Foo.ts", b"old");
+        let id = p.create(true);
+        fs::rename(p.store.root.join("Foo.ts"), p.store.root.join("foo.ts")).unwrap();
+        p.store.run(Action::Finish { id: id.clone() }).unwrap();
+        let changes = p.changes(&id);
+        let added = changes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["path"] == "foo.ts")
+            .unwrap();
+        assert!(p.revert(&id, json!([added])).is_err());
+        assert_eq!(fs::read(p.store.root.join("foo.ts")).unwrap(), b"old");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rollback_recovers_earlier_files_when_last_is_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = Project::new();
+        p.write("a", b"old");
+        let id = p.create(true);
+        p.write("a", b"after");
+        p.write("z", b"after");
+        p.store.run(Action::Finish { id: id.clone() }).unwrap();
+        let changes = p.changes(&id);
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(p.store.root.join("z"))
+            .unwrap();
+        assert!(p.revert(&id, changes).is_err());
+        assert_eq!(fs::read(p.store.root.join("a")).unwrap(), b"after");
+        assert_eq!(p.store.list().unwrap().len(), 1);
     }
 
     #[test]

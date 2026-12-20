@@ -1,3 +1,7 @@
+import {lookup} from "node:dns/promises";
+import {get as httpGet} from "node:http";
+import {get as httpsGet} from "node:https";
+import {once} from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -175,6 +179,53 @@ export class NodeBridge implements HostBridge {
     return out;
   }
 
+  async insideWorkspace(root:string, target:string) {
+    const base = await fsp.realpath(root);
+    let current = path.resolve(target);
+    for (;;) {
+      try { await fsp.lstat(current); }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT" || path.dirname(current) === current) return false;
+        current = path.dirname(current);
+        continue;
+      }
+      const rel = path.relative(base, await fsp.realpath(current));
+      return !path.isAbsolute(rel) && !/^\.\.(?:[\\/]|$)/.test(rel);
+    }
+  }
+
+  async publicGet(input:string, agent:string, signal?: AbortSignal) {
+    const url = new URL(input);
+    if (/^[\d.]+$|:/.test(url.hostname) || url.username || url.password || !/^https?:$/.test(url.protocol)) throw Error("Invalid web URL");
+    const abort = AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]);
+    return new Promise<Response>((resolve,reject) => {
+      const req = (url.protocol === "https:" ? httpsGet : httpGet)(url, {
+        family:4, signal:abort, headers:{"user-agent":agent},
+        lookup(host,_opts,cb) {
+          lookup(host,{family:4}).then(({address}) => {
+            if (/^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.(?:0|168)|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|198\.1[89]|22[4-9]|2[3-5]\d)\./.test(address))
+              cb(Error("Public web addresses only"),"",4);
+            else cb(null,address,4);
+          },e=>cb(e,"",4));
+        }
+      },res=>{
+        const chunks:Buffer[]=[];
+        let size=0;
+        res.on("error",reject);
+        res.on("data",(b:Buffer)=>{
+          size+=b.length;
+          if(size>4194304) res.destroy(Error("Page exceeds 4 MiB"));
+          else chunks.push(b);
+        });
+        res.on("end",()=> {
+          const status=res.statusCode ?? 500;
+          resolve(new Response([204,205,304].includes(status)?null:Buffer.concat(chunks).toString("utf8"),{status}));
+        });
+      });
+      req.on("error",reject);
+    });
+  }
+
   async fsStat(targetPath: string): Promise<FileStat> {
     try {
       const st = await fsp.stat(targetPath);
@@ -303,10 +354,11 @@ export class NodeBridge implements HostBridge {
       exitCode: null,
       output: "",
     };
+    await once(proc, "spawn");
+    proc.on("error", () => { task.running = false; });
     this.shellTasks.set(taskId, task);
 
-    const append = (stream: "stdout" | "stderr", chunk: Buffer) => {
-      const str = chunk.toString("utf8");
+    const append = (stream: "stdout" | "stderr", str: string) => {
       task.output += str;
       if (task.output.length > RING_LIMIT) {
         task.output = task.output.slice(task.output.length - RING_LIMIT);
@@ -316,8 +368,8 @@ export class NodeBridge implements HostBridge {
       }
     };
 
-    proc.stdout?.on("data", (d: Buffer) => append("stdout", d));
-    proc.stderr?.on("data", (d: Buffer) => append("stderr", d));
+    proc.stdout?.setEncoding("utf8").on("data", (d: string) => append("stdout", d));
+    proc.stderr?.setEncoding("utf8").on("data", (d: string) => append("stderr", d));
     proc.on("close", (code: number | null) => {
       task.running = false;
       task.exitCode = code ?? -1;
@@ -341,7 +393,7 @@ export class NodeBridge implements HostBridge {
   async shellKill(taskId: string): Promise<void> {
     const task = this.shellTasks.get(taskId);
     if (!task) throw new Error(`Unknown task_id: ${taskId}`);
-    if (task.proc.pid) killTree(task.proc.pid);
+    if (task.running && task.proc.pid) killTree(task.proc.pid);
   }
 
   async shellStatus(taskId: string): Promise<ShellTaskStatus> {
@@ -386,9 +438,14 @@ export class NodeBridge implements HostBridge {
     cwd?: string,
   ): Promise<void> {
     await this.mcpKill(id);
-    const isAbsExe = path.isAbsolute(command) && command.toLowerCase().endsWith(".exe");
-    const proc =
-      process.platform === "win32" && !isAbsExe
+    if (process.platform === "win32" && !path.extname(command)) {
+      const dirs=(env?.PATH ?? process.env.PATH ?? "").split(path.delimiter).filter(d=>path.isAbsolute(d));
+      command = dirs.flatMap(d=>[".exe",".cmd",".bat"].map(ext=>path.resolve(d,command+ext)))
+        .find(p=>fs.existsSync(p)) ?? command;
+    }
+    const batch = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
+    if (batch && [command,...args].some(v=>/[%!&|<>^"\r\n]/.test(v))) throw Error("Unsafe batch argument");
+    const proc = batch
         ? spawn("cmd.exe", ["/d", "/c", command, ...args], {
             cwd: cwd || undefined,
             env: { ...process.env, ...(env ?? {}) },
@@ -402,11 +459,16 @@ export class NodeBridge implements HostBridge {
             stdio: ["pipe", "pipe", "pipe"],
           });
 
+    await once(proc, "spawn");
+    proc.on("error", () => {});
+    proc.stderr?.resume();
     this.mcpProcs.set(id, proc);
 
     let buf = "";
-    proc.stdout?.on("data", (chunk: Buffer) => {
-      buf += chunk.toString("utf8");
+    proc.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      if (this.mcpProcs.get(id) !== proc) return;
+      buf += chunk;
+      if (buf.length > 16777216) { proc.kill(); return; }
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {
@@ -418,6 +480,7 @@ export class NodeBridge implements HostBridge {
     // Drain stderr
     proc.stderr?.resume();
     proc.on("close", (code: number | null) => {
+      if (this.mcpProcs.get(id) !== proc) return;
       this.mcpProcs.delete(id);
       for (const cb of this.mcpExitListeners) {
         cb({ id, code: code ?? -1 });
@@ -479,6 +542,7 @@ export class NodeBridge implements HostBridge {
     let proc: ChildProcess;
     if (process.platform === "win32" && (ext === ".cmd" || ext === ".bat")) {
       const joinedArgs = args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ");
+      if ([scriptPath,...args].some(v=>/[%!&|<>^"\r\n]/.test(v))) throw Error("Unsafe batch argument");
       const cmdLine = joinedArgs ? `""${scriptPath}" ${joinedArgs}"` : `""${scriptPath}""`;
       proc = spawn("cmd.exe", ["/d", "/s", "/c", cmdLine], {
         cwd: path.dirname(scriptPath),
@@ -496,6 +560,8 @@ export class NodeBridge implements HostBridge {
       });
     }
     if (typeof logFd === "number") fs.closeSync(logFd);
+    await once(proc, "spawn");
+    proc.on("error", () => {});
     proc.unref();
     const pid = proc.pid ?? 0;
     this.modelPid = pid;

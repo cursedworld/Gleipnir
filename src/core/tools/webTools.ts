@@ -136,7 +136,8 @@ export function createWebTools(): AgentTool[] {
       if (!query) return "Error: query must not be empty.";
 
       const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-      const res = await ctx.bridge.fetch(url, {
+      const res = ctx.bridge.publicGet ? await ctx.bridge.publicGet(url, DESKTOP_USER_AGENT, ctx.signal) : await ctx.bridge.fetch(url, {
+        redirect: "error",
         method: "GET",
         headers: {
           "User-Agent": DESKTOP_USER_AGENT,
@@ -186,7 +187,8 @@ export function createWebTools(): AgentTool[] {
         return "Error: Url must start with http:// or https://";
       }
 
-      const res = await ctx.bridge.fetch(rawUrl, {
+      const res = ctx.bridge.publicGet ? await ctx.bridge.publicGet(rawUrl, DESKTOP_USER_AGENT, ctx.signal) : await ctx.bridge.fetch(rawUrl, {
+        redirect: "error",
         method: "GET",
         headers: {
           "User-Agent": DESKTOP_USER_AGENT,

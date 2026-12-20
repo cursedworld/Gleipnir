@@ -102,7 +102,7 @@ let metricsInFlight = false;
 let probing = false;
 let criticalSamples = 0;
 let skillRevision = "";
-let skillScan: { workspace: string; settings: AppSettings["skills"]; promise: Promise<void> } | undefined;
+let skillScan: { conditional:boolean; workspace: string; settings: AppSettings["skills"]; promise: Promise<void> } | undefined;
 let initialization: Promise<void> | undefined;
 let chatContextReady: Promise<unknown> = Promise.resolve();
 const approvalStatesByChat = new Map<string, ApprovalState>();
@@ -616,7 +616,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       streamingText: "",
       pendingApproval: null,
       pendingQuestion: null,
-      skills: [],
+      skills: get().activeConversation.workspacePath === conversation.workspacePath ? get().skills : [],
       memoryBundle: null,
     });
     chatContextReady = Promise.all([get().reloadSkills(), get().reloadMemory()]);
@@ -1654,9 +1654,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!bridge.basaltSetup || get().setup.running || get().isRunning ||
         ["starting", "ready"].includes(get().modelStatus.state)) return;
     set({ setup: { running: true, action: options.action, message: "Basalt-Ada" } });
+    let active = true;
     try {
       const { exe, pack } = await bridge.basaltSetup(options, message =>
-        set({ setup: { message, action: options.action, running: true } }));
+        active && set({ setup: { message, action: options.action, running: true } }));
       if (pack) {
         const settings = get().settings;
         const existing = settings.models.find(m => m.provider === "basalt" &&
@@ -1666,7 +1667,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ setup: { running: false, message: pack ?? exe, exe } });
     } catch (error) {
       set({ setup: { running: false, message: String(error), error: true } });
-    }
+    } finally { active = false; }
   },
 
   switchEngine: async (id) => {
@@ -1812,11 +1813,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   reloadSkills: (onlyIfChanged = false) => {
     const settings = get().settings.skills;
     const workspace = get().activeConversation.workspacePath;
-    if (skillScan?.workspace === workspace && skillScan.settings === settings) return skillScan.promise;
+    if (skillScan?.workspace === workspace && skillScan.settings === settings) {
+      if (!onlyIfChanged && skillScan.conditional) return skillScan.promise.then(() => get().reloadSkills(false));
+      return skillScan.promise;
+    }
     const roots = getSkillRootsForWorkspace(settings.roots, workspace);
     const promise = (async () => {
       const revision = await skillRootRevision(bridge, roots);
-      if (onlyIfChanged && revision === skillRevision) return;
+      if (onlyIfChanged && get().skills.length && revision === skillRevision) return;
       const skills = await loadSkills(bridge, roots, settings.disabled, settings.enabledOverrides);
       if (get().activeConversation.workspacePath === workspace && get().settings.skills === settings) {
         skillRevision = revision;
@@ -1825,7 +1829,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })().finally(() => {
       if (skillScan?.promise === promise) skillScan = undefined;
     });
-    skillScan = { workspace, settings, promise };
+    skillScan = { workspace, settings, promise, conditional:onlyIfChanged };
     return promise;
   },
 

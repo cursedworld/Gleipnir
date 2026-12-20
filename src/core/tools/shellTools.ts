@@ -64,10 +64,19 @@ export function createShellTools(): AgentTool[] {
           return `Exit code: ${immediate.exit_code ?? -1}\n${immediate.output}`;
         }
 
-        await Promise.race([
-          exitPromise,
-          new Promise<void>((r) => setTimeout(r, waitMs)),
-        ]);
+        let timer:ReturnType<typeof setTimeout> | undefined;
+        const abort = () => resolveExit();
+        ctx.signal?.addEventListener("abort",abort,{once:true});
+        try {
+          if (!ctx.signal?.aborted) await Promise.race([exitPromise, new Promise<void>(r=>{timer=setTimeout(r,waitMs);})]);
+          if (ctx.signal?.aborted) {
+            await ctx.bridge.shellKill(targetTaskId);
+            throw Error("Command cancelled");
+          }
+        } finally {
+          clearTimeout(timer);
+          ctx.signal?.removeEventListener("abort",abort);
+        }
 
         const status = await ctx.bridge.shellStatus(targetTaskId);
         if (!status.running || exitedCode !== null) {

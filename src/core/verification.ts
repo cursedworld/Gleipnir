@@ -21,7 +21,9 @@ export async function detectChecks(bridge: HostBridge, root: string, paths: stri
   const add = (command: string, cwd = root) => checks.push({ command, cwd });
   if (paths.some(path => js.test(path)) && await exists("package.json")) {
     const raw = await bridge.fsReadText(resolveWorkspacePath(root, "package.json"));
-    const pkg = JSON.parse(raw.content.replace(/^\uFEFF/, ""));
+    let pkg;
+    try { pkg = JSON.parse(raw.content.replace(/^\uFEFF/, "")); }
+    catch { pkg = null; }
     const scripts = pkg?.scripts ?? {};
     const manager = /^((?:npm|pnpm|yarn|bun))@/.exec(String(pkg?.packageManager ?? ""))?.[1] ??
       (await exists("pnpm-lock.yaml") ? "pnpm" : await exists("yarn.lock") ? "yarn" :
@@ -128,7 +130,7 @@ export function createVerifier(config: Verification, baseUrl: string) {
       originalChecks = checks;
       if (!checks.length) { notify("unavailable"); return; }
       ctx.signal?.throwIfAborted();
-      const decision = await ctx.requestApproval({ kind: "command", title: "Verification",
+      const decision = await ctx.requestApproval({ kind: "verification", title: "Verification",
         detail: "Verification\n" + checks.map(c => `${c.command} (cwd: ${c.cwd})`).join("\n") });
       if (decision === "deny") { notify("denied"); return; }
       ctx.signal?.throwIfAborted();

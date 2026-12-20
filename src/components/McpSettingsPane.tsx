@@ -142,8 +142,9 @@ export const McpSettingsPane: React.FC = () => {
       transport === "http"
         ? {
             type: "http",
+            headers: editingOriginalName ? mcpConfig.mcpServers[editingOriginalName]?.headers : undefined,
             url: url.trim(),
-            enabled: true,
+            enabled: editingOriginalName ? mcpConfig.mcpServers[editingOriginalName]?.enabled ?? true : true,
           }
         : {
             type: "stdio",
@@ -151,7 +152,7 @@ export const McpSettingsPane: React.FC = () => {
             args: parseArgsInput(argsText),
             env: parseEnvText(envText),
             cwd: cwd.trim() || undefined,
-            enabled: true,
+            enabled: editingOriginalName ? mcpConfig.mcpServers[editingOriginalName]?.enabled ?? true : true,
           };
 
     setFormError(null);

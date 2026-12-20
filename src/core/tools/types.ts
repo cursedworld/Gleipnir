@@ -7,7 +7,7 @@ export type ApprovalDecision = "allow" | "deny" | "allow-always";
 
 export interface ApprovalRequest {
   id: string;
-  kind: "command" | "write-outside";
+  kind: "command" | "write-outside" | "lsp" | "verification";
   title: string;
   detail: string;
 }
@@ -112,22 +112,22 @@ export function resolveWorkspacePath(workspacePath: string, inputPath: string): 
   return `${base}${sep}${rel}`;
 }
 
-function normalizeForCompare(p: string): string {
-  const parts = p.replace(/\\/g, "/").split("/");
+export function normalizedPath(p: string): string {
+  const s = p.replace(/\\/g, "/");
+  const prefix = s.startsWith("//") ? "//" : s.startsWith("/") ? "/" : "";
+  const floor = prefix === "//" ? 2 : /^[A-Za-z]:\//.test(s) ? 1 : 0;
   const stack: string[] = [];
-  for (const part of parts) {
+  for (const part of s.split("/")) {
     if (!part || part === ".") continue;
     if (part === "..") {
-      if (stack.length > 1) stack.pop();
-    } else {
-      stack.push(part);
-    }
+      if (stack.length > floor) stack.pop();
+    } else stack.push(part);
   }
-  return stack.join("/").toLowerCase();
+  return prefix + stack.join("/");
 }
 
 export function isPathInsideWorkspace(workspacePath: string, targetPath: string): boolean {
-  const normWs = normalizeForCompare(workspacePath);
-  const normTarget = normalizeForCompare(resolveWorkspacePath(workspacePath, targetPath));
+  const normWs = normalizedPath(workspacePath).toLowerCase();
+  const normTarget = normalizedPath(resolveWorkspacePath(workspacePath, targetPath)).toLowerCase();
   return normTarget === normWs || normTarget.startsWith(`${normWs}/`);
 }

@@ -180,11 +180,12 @@ export function formatSkillsForPrompt(
   const enabled = skills.filter((s) => s.enabled);
   // Prefer matching skills when the full catalog exceeds the prompt budget.
   const words = new Set(normalizeSkillQuery(query).split(/[^\p{L}\p{N}_-]+/u));
-  const exact = enabled.filter((s) => words.has(s.name.toLowerCase()));
+  const exact = enabled.filter((s) => words.has(normalizeSkillQuery(s.name)));
   const related = enabled.filter((s) => words.has(s.name.toLowerCase().split(/[-_]/)[0]));
   const ordered = [...new Set([...exact, ...related, ...enabled])];
   const lines: string[] = [];
   let usedTokens = 0;
+  const includedSkills: SkillEntry[] = [];
   let includedCount = 0;
 
   for (const skill of ordered) {
@@ -196,8 +197,9 @@ export function formatSkillsForPrompt(
     const lineTokens = estimateTokens(line + "\n");
     // Reserve ~25 tokens for potential overflow footer
     if (usedTokens + lineTokens > maxTokens - 25) {
-      break;
+      continue;
     }
+    includedSkills.push(skill);
     lines.push(line);
     usedTokens += lineTokens;
     includedCount++;
@@ -219,7 +221,7 @@ export function formatSkillsForPrompt(
     includedCount,
     omittedCount,
     estimatedTokens: estimateTokens(text),
-    included: (omittedCount ? ordered : enabled).slice(0, includedCount).map((s, i) => ({
+    included: (omittedCount ? includedSkills : enabled).map((s, i) => ({
       name: s.name, tokens: estimateTokens(lines[i]),
     })),
   };

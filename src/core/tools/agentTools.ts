@@ -1,7 +1,7 @@
 import type { AgentTool, QuestionItem, StepItem } from "./types";
 
 function joinArtifactPath(artifactsDir: string, name: string): string {
-  const safeName = name.replace(/[<>:"/\\|?*]+/g, "_").replace(/^\.+/, "") || "artifact.md";
+  const safeName = name.trim().replace(/[\x00-\x1f]/g,"_").replace(/[. ]+$/, "").replace(/[<>:"/\\|?*]+/g, "_").replace(/^\.+/, "") || "artifact.md";
   const sep = artifactsDir.includes("\\") ? "\\" : "/";
   return `${artifactsDir.replace(/[\\/]+$/, "")}${sep}${safeName}`;
 }
@@ -22,6 +22,7 @@ export function createAgentTools(): AgentTool[] {
     },
     async execute(args, ctx) {
       const name = String(args.Name ?? "artifact.md");
+      if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name.trim())) throw Error("Reserved filename");
       const content = String(args.Content ?? "");
       const fullPath = joinArtifactPath(ctx.artifactsDir, name);
       await ctx.bridge.fsWriteText(fullPath, content, true, false);

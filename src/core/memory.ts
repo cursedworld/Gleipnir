@@ -367,6 +367,9 @@ export async function saveMemoryText(
   content: string,
 ): Promise<void> {
   if (!filePath.trim()) return;
+  if (/(^|[\\/])GLEIPNIR\.md$/i.test(filePath) &&
+      (new TextEncoder().encode(content).length > 256*1024 || content.includes("\0")))
+    throw Error("Invalid or oversized GLEIPNIR.md");
   await bridge.fsWriteText(filePath, content, true, false, true);
 }
 

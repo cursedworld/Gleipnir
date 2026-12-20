@@ -40,7 +40,15 @@ pub fn read_text_impl(
     start_line: Option<usize>,
     end_line: Option<usize>,
 ) -> Result<ReadTextResult, String> {
-    let bytes = fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+    use std::io::Read;
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{path}: {e}"))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("Text file exceeds 32 MiB".into());
+    }
     if is_binary_bytes(&bytes) {
         return Err(format!(
             "Cannot read '{}': file appears to be binary (contains NUL byte)",
@@ -60,8 +68,8 @@ pub fn read_text_impl(
         });
     }
 
-    let lines: Vec<&str> = text.lines().collect();
-    let total_lines = lines.len();
+    let lines = text.lines();
+    let total_lines = lines.clone().count();
     let start = start_line.unwrap_or(1).max(1);
     let end = end_line.unwrap_or(total_lines).min(total_lines);
 
@@ -73,7 +81,16 @@ pub fn read_text_impl(
         });
     }
 
-    let content = lines[start - 1..end].join("\n");
+    let content =
+        lines
+            .skip(start - 1)
+            .take(end - start + 1)
+            .fold(String::new(), |mut out, line| {
+                out.push_str(line);
+                out.push('\n');
+                out
+            });
+    let content = content.strip_suffix('\n').unwrap_or(&content).to_owned();
     Ok(ReadTextResult {
         content,
         total_lines,
@@ -83,7 +100,10 @@ pub fn read_text_impl(
 
 // Keep the previous revision readable until the entire new file is on disk.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid destination")?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let temp = parent.join(format!(".gleipnir-{}.tmp", uuid::Uuid::new_v4()));
     let mut file = OpenOptions::new()
@@ -132,7 +152,13 @@ pub fn write_text_impl(
         file.write_all(content.as_bytes())
             .map_err(|e| format!("Failed to append to '{}': {}", path, e))?;
     } else {
-        fs::write(p, content.as_bytes())
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .create_new(!overwrite)
+            .truncate(true)
+            .open(p)
+            .and_then(|mut f| f.write_all(content.as_bytes()))
             .map_err(|e| format!("Failed to write '{}': {}", path, e))?;
     }
 
@@ -424,5 +450,25 @@ mod tests {
         assert!(read_binary_base64_impl(&path, 4).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[tauri::command]
+pub fn inside_workspace(root: String, path: String) -> bool {
+    let Ok(base) = fs::canonicalize(root) else {
+        return false;
+    };
+    let mut current = Path::new(&path);
+    loop {
+        match fs::symlink_metadata(current) {
+            Ok(_) => return fs::canonicalize(current).is_ok_and(|real| real.starts_with(&base)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(parent) = current.parent() else {
+                    return false;
+                };
+                current = parent;
+            }
+            Err(_) => return false,
+        }
     }
 }
