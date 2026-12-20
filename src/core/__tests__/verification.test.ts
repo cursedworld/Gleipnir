@@ -77,6 +77,19 @@ describe("verification boundaries", () => {
     await test.run(); await test.run(); await test.run();
     expect(test.states).toEqual(["retry","retry","failed"]);
   });
+  it("keeps the passed result across a critic follow-up until the revision changes", async () => {
+    const test = setup();
+    vi.mocked(test.ctx.bridge.shellStatus).mockResolvedValue({
+      task_id: "id", running: false, exit_code: 0, output: "ok", command: "", cwd: "",
+    });
+    await test.run();
+    await test.run(false);
+    expect(test.commands).toHaveLength(2);
+    expect(test.states).toEqual(["passed"]);
+    await test.run();
+    expect(test.states).toEqual(["passed", "passed"]);
+    expect(test.commands).toHaveLength(4);
+  });
   it("kills an unfinished verification on cancellation", async () => {
     const test = setup();
     vi.mocked(test.ctx.bridge.shellStatus).mockImplementation(async () => {

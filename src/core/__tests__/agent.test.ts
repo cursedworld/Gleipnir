@@ -160,6 +160,23 @@ describe("tool result truncation", () => {
 });
 
 describe("context compaction", () => {
+  it("keeps the last human task verbatim when the tail contains only internal feedback", async () => {
+    const original: ChatMessage = { role: "user", content: "Fix the timer. Do not touch the model." };
+    const { llm } = createScriptedLlm([{ content: "progress only" }]);
+    const compacted = await compactMessagesIfNeeded([
+      { role: "system", content: "rules" },
+      { role: "user", content: "earlier task" },
+      { role: "assistant", content: "ok" },
+      original,
+      { role: "assistant", content: "first draft" },
+      { role: "user", name: "gleipnir_feedback", content: "Check the missing timer." },
+      { role: "assistant", content: "checking" },
+    ], { maxContext: 32768, llm, baseUrl: "http://test", model: "fake", force: true, keepTail: 2 });
+    expect(compacted.compacted).toBe(true);
+    expect(compacted.messages).toContain(original);
+    expect(compacted.messages.filter(m => m.name === "gleipnir_feedback")).toHaveLength(1);
+  });
+
   it("never separates an assistant tool_calls message from its tool results", async () => {
     const bigText = "x".repeat(2000);
     const messages: ChatMessage[] = [

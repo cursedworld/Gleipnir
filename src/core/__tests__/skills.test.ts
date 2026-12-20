@@ -6,6 +6,7 @@ import { getDefaultSettings, loadSettings, saveSettings } from "../settings";
 import { NodeBridge } from "../../../scripts/nodeBridge";
 import {
   formatSkillsForPrompt,
+  taskSkills,
   getSkillRootsForWorkspace,
   skillRootRevision,
   loadSkills,
@@ -132,6 +133,14 @@ describe("skills loader and search", () => {
       fs.rmSync(rootA, { recursive: true, force: true });
       fs.rmSync(rootB, { recursive: true, force: true });
     }
+  });
+
+  it("sends only relevant enabled skills for a specific task in smart mode", () => {
+    const entries = ["threejs-geometry", "blender", "threejs-disabled"].map(name => ({
+      name, description: name, path: name, root: ".", deprecated: false, enabled: !name.endsWith("disabled"),
+    }));
+    expect(taskSkills(entries, "Three.js", 32768, true).included.map(s => s.name)).toEqual(["threejs-geometry"]);
+    expect(taskSkills(entries, "Three.js", 32768, false).included).toHaveLength(2);
   });
 
   it("enforces token budget and appends overflow notice", () => {
