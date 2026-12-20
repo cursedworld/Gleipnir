@@ -691,32 +691,30 @@ function searchMcpTools(entries: McpEntry[]): AgentTool {
 // Allocate names before ranking, so collisions never silently redirect calls.
 export function planMcp(entries: McpEntry[], task: string, maxContext: number,
   hub: Pick<McpHub, "callToolRich">) {
-  if (!entries.length) return { tools: [], direct: [], section: "" };
-  const budget = Math.min(2400, Math.floor(maxContext * 0.075));
-  const candidates = directTools(hub, entries);
-  const cost = candidates.map(t => estimateTokens(JSON.stringify(toToolDefinition(t))));
-  const full = entries.length <= 40 && cost.reduce((n, t) => n + t, 0) <= budget;
+  if (!entries.length) return { tools: [], direct: [], section: "", hint: "" };
+  // Large catalogs expose only search and dispatch. Skip schema normalization
+  // and serialization altogether until the model requests a particular tool.
   const direct: Array<{ server: string; name: string; tokens: number }> = [];
   const tools: AgentTool[] = [];
-  const order = full ? entries.map((_, index) => index) : rankCatalog(entries, task).map(r => r.index);
-  let remaining = budget;
-  const chosen = new Set<number>();
-  for (const index of order) {
-    if (chosen.size >= 40) break;
-    if (cost[index] > remaining) continue;
-    remaining -= cost[index];
-    chosen.add(index);
+  let remaining = Math.min(1200, Math.floor(maxContext * 0.075));
+  if (entries.length <= 8) {
+    for (const [index, tool] of directTools(hub, entries).entries()) {
+      const tokens = estimateTokens(JSON.stringify(toToolDefinition(tool)));
+      if (tokens > remaining) continue;
+      remaining -= tokens;
+      tools.push(tool);
+      const { name, server } = entries[index];
+      direct.push({ name, server, tokens });
+    }
   }
-  for (const [index, tool] of candidates.entries()) {
-    if (!chosen.has(index)) continue;
-    tools.push(tool);
-    const { name, server } = entries[index];
-    direct.push({ name, server, tokens: cost[index] });
-  }
+  const full = direct.length === entries.length;
+  const matches = full ? [] : rankCatalog(entries, task).filter(row => row.score > 0)
+    .slice(0, 4).map(({ item }) => JSON.stringify([item.server, item.name]));
+  const hint = matches.length ? "Check schemas with search_mcp_tools for " + matches.join(", ") : "";
   const servers = [...new Set(entries.map(e => e.server))].map(name => JSON.stringify(name)).join(", ");
   if (!full) tools.push(searchMcpTools(entries));
   tools.push(createCallMcpTool(hub));
-  return { tools, direct, section: servers.slice(0, 600) + (full ? "" :
+  return { tools, direct, hint, section: servers.slice(0, 600) + (full ? "" :
     "\nUse search_mcp_tools for other capabilities or exact argument schemas before calling call_mcp_tool.") };
 }
 

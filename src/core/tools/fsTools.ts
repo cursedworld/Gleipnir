@@ -1,8 +1,16 @@
+import type { LineStats } from "../checkpoints";
 import {
   isPathInsideWorkspace,
   resolveWorkspacePath,
   type AgentTool,
+  type ToolContext,
 } from "./types";
+
+async function writeTracked(ctx: ToolContext, path: string, content: string, overwrite: boolean, append: boolean) {
+  let lines: LineStats | undefined;
+  await ctx.bridge.fsWriteText(path, content, overwrite, append, false, stats => { lines = stats; });
+  ctx.emitEvent?.({ type: "file-written", path, lines });
+}
 
 function findAllOccurrences(haystack: string, needle: string): number[] {
   const positions: number[] = [];
@@ -204,8 +212,7 @@ export function createFsTools(): AgentTool[] {
         }
       }
 
-      await ctx.bridge.fsWriteText(fullPath, content, overwrite, append);
-      ctx.emitEvent?.({ type: "file-written", path: fullPath });
+      await writeTracked(ctx, fullPath, content, overwrite, append);
       return `Wrote ${content.length} chars to ${fullPath}.`;
     },
   };
@@ -268,8 +275,7 @@ export function createFsTools(): AgentTool[] {
         return `Error editing ${fullPath}: ${applied.error}`;
       }
 
-      await ctx.bridge.fsWriteText(fullPath, (has_bom ? "\uFEFF" : "") + applied.content, true, false);
-      ctx.emitEvent?.({ type: "file-written", path: fullPath });
+      await writeTracked(ctx, fullPath, (has_bom ? "\uFEFF" : "") + applied.content, true, false);
       return `Applied ${applied.count} edit(s) to ${fullPath}.`;
     },
   };

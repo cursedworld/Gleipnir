@@ -7,18 +7,83 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Node, Vite, TypeScript and test output
+node_modules/
+dist/
+dist-ssr/
+.vite/
+.vite-temp/
+*.tsbuildinfo
+/vite.config.js
+/vite.config.d.ts
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+
+# Python tooling used by Basalt setup and offline tests
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# Local configuration and private signing keys
 *.local
-src-tauri/target
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.template
+/mcp.json
+/.mcp.json
+/mcp_config.json
+/settings.json
+*.key
+*.pfx
+*.p12
+*.pem
+
+# Gleipnir workspace state (keep shared .gleipnir/skills)
 sandbox/
+.gleipnir/lessons.md
+.gleipnir-*.tmp
+/com.denis.gleipnir/
+
+# Local engines, model weights, downloads and Draft Vocabulary recovery
+/colibri-models/
+/Basalt-Ada/
+*.gguf
+*.safetensors
+*.basalt
+*.basalt.draft.undo
+*.basalt.draft.pending
+*.basalt.head_i8
+*.basalt.swift-progress
+*.part
+*.part.bad-*
+*.prof
+
+# Tauri also ignores its own target and generated schemas in src-tauri/.gitignore
+/target/
+*.rs.bk
+*.msi
+*.msi.sig
+*.msi.zip
+*.msi.zip.sig
+*-setup.exe
+*-setup.exe.sig
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
 .idea
+.vs/
 .DS_Store
+Thumbs.db
+Desktop.ini
 *.suo
 *.ntvs*
 *.njsproj

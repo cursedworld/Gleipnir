@@ -1,3 +1,4 @@
+import type { LineStats } from "./checkpoints";
 import type { LlmMetrics, LlmUsage } from "./llm";
 import type { ApprovalRequest, ArtifactInfo, QuestionItem, StepItem } from "./tools/types";
 
@@ -10,7 +11,7 @@ export interface AssistantTurnMetrics extends Pick<LlmMetrics,
 export type AgentEvent =
   | { type: "command-started" }
   | { type: "mcp-used"; server: string }
-  | { type: "file-written"; path: string }
+  | { type: "file-written"; path: string; lines?: LineStats }
   | { type: "text-delta"; delta: string }
   | { type: "reasoning-delta"; delta: string }
   | {

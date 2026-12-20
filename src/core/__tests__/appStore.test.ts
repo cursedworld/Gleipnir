@@ -171,6 +171,14 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     }
   });
 
+  it("times the first request and visible response independently", async () => {
+    await get().sendMessage("hello");
+    const timing = get().responseTiming!;
+    expect(timing.prepMs).toBeGreaterThanOrEqual(0);
+    expect(timing.firstTokenMs).toBeGreaterThanOrEqual(0);
+    expect(timing.textMs).toBeGreaterThanOrEqual(timing.prepMs);
+  });
+
   it("rejects a truncated XML write and missing Content, but allows an explicit empty string", async () => {
     files.set("C:/ws/test.txt", "keep");
     const partial = "<tool_call><function=write_file><parameter=Path>test.txt</parameter>" +

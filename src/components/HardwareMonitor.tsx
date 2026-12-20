@@ -66,6 +66,8 @@ function fmtCompactTokens(n: number): string {
 export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }> = ({ metrics }) => {
   const { t } = useTranslation();
 
+  const timing = useAppStore(s => s.responseTiming);
+  const seconds = (ms?: number) => ms == null ? "—" : `${(ms / 1000).toFixed(2)} s`;
   const samples = useAppStore(s => s.performanceSamples);
   const speed = React.useMemo(() => speedSummary(samples), [samples]);
   const liveTps = useAppStore(s => s.settings.model.provider === "basalt" && s.isRunning ? s.liveTps : 0);
@@ -352,26 +354,37 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
         />
       </div>
 
-      {/* 11. Prompt Cache */}
-      <div className="hw-card hw-card-wide">
-        <div className="hw-card-head">
-          <span className="hw-icon">♻</span>
-          <span>{t("monitor.promptCache")}</span>
+      <div className="hw-response">
+        <div className="hw-card">
+          <div className="hw-card-head">{t("monitor.response")}</div>
+          <div className="hw-kv-table">
+            <div className="hw-kv-row"><span>{t("monitor.prep")}</span><span>{seconds(timing?.prepMs)}</span></div>
+            <div className="hw-kv-row"><span>TTFT</span><span>{seconds(timing?.firstTokenMs)}</span></div>
+            <div className="hw-kv-row"><span>{t("monitor.firstText")}</span><span>{seconds(timing?.textMs)}</span></div>
+            <div className="hw-kv-row"><span>{t("monitor.cached")}</span><span>{timing?.cached ?? "—"}</span></div>
+          </div>
         </div>
-        <div className="hw-big">
-          {totals.promptReusedPct !== null ? totals.promptReusedPct : "—"}
-          <span className="hw-unit"> %</span>
+        {/* Prompt Cache */}
+        <div className="hw-card">
+          <div className="hw-card-head">
+            <span className="hw-icon">♻</span>
+            <span>{t("monitor.promptCache")}</span>
+          </div>
+          <div className="hw-big">
+            {totals.promptReusedPct !== null ? totals.promptReusedPct : "—"}
+            <span className="hw-unit"> %</span>
+          </div>
+          <div className="hw-sub truncate">
+            {totals.promptTokens > 0 && totals.promptReusedPct !== null
+              ? t("monitor.cacheStats", {
+                  reused: fmtCompactTokens(totals.reused),
+                  prompt: fmtCompactTokens(totals.promptTokens),
+                  out: fmtCompactTokens(totals.outputTokens),
+                })
+              : "—"}
+          </div>
+          <Sparkline values={history.prefillTokS} tone="info" />
         </div>
-        <div className="hw-sub truncate">
-          {totals.promptTokens > 0 && totals.promptReusedPct !== null
-            ? t("monitor.cacheStats", {
-                reused: fmtCompactTokens(totals.reused),
-                prompt: fmtCompactTokens(totals.promptTokens),
-                out: fmtCompactTokens(totals.outputTokens),
-              })
-            : "—"}
-        </div>
-        <Sparkline values={history.prefillTokS} tone="info" />
       </div>
     </div>
   );

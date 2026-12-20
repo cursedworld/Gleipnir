@@ -335,6 +335,18 @@ describe("smart context", () => {
     expect(select(messages.slice(0, 2)).messages).toHaveLength(2);
   });
 
+  it("retains earlier hints across live turns without adding them to saved messages", () => {
+    const messages: ChatMessage[] = [{ role: "user", content: "first" }];
+    const first = createContextSelector(32768, 500, 512, "first.ts", "Unity")(messages);
+    messages.push({ role: "assistant", content: "ok" }, { role: "user", content: "second" });
+    const next = createContextSelector(32768, 500, 512, "next.ts", "Blender")(messages);
+    expect(next.messages[0]).toEqual(first.messages[0]);
+    expect(next.messages[2].content).toContain("next.ts");
+    expect(messages[0].content).toBe("first");
+    const fresh = createContextSelector(32768, 500, 512, "")(messages.map(m => ({ ...m })));
+    expect(fresh.messages[0].content).toBe("first");
+  });
+
   it("reclaims space before the context fills up despite an append-only history", () => {
     const select = createContextSelector(16384, 500, 512, "");
     const messages = history.slice();

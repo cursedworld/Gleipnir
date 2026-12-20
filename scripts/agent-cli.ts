@@ -69,9 +69,9 @@ function parseCliArgs(argv: string[]): CliArgs {
 }
 
 async function ensureModelReady(bridge: NodeBridge, allowStart: boolean): Promise<string> {
-  const { minRamMiB, minVramMiB, customVramReserveMib, ecoMode } = (await loadSettings(bridge)).model;
+  const { minRamMiB, minVramMiB, customVramReserveMib, ecoMode, writeLogs } = (await loadSettings(bridge)).model;
   const manager = new ModelManager(bridge, {
-    ...DEFAULT_MODEL_CONFIG, minRamMiB, minVramMiB, customVramReserveMib, ecoMode,
+    ...DEFAULT_MODEL_CONFIG, minRamMiB, minVramMiB, customVramReserveMib, ecoMode, writeLogs,
   });
   let status = await manager.checkNow();
   if (status.state !== "ready") {

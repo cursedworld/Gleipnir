@@ -18,11 +18,15 @@ const FILE_BYTES: u64 = 192 * 1024;
 #[derive(Clone, Serialize)]
 struct Symbol {
     name: String,
+    #[serde(skip)]
+    folded: Option<String>,
     line: usize,
     dependency: bool,
 }
 
 struct Entry {
+    seen: bool,
+    lower_path: String,
     modified: Option<SystemTime>,
     size: u64,
     symbols: Vec<Symbol>,
@@ -94,6 +98,10 @@ fn extract(text: &str) -> Vec<Symbol> {
             if name.len() <= 120 {
                 result.push(Symbol {
                     name: name.to_owned(),
+                    folded: name
+                        .chars()
+                        .any(char::is_uppercase)
+                        .then(|| name.to_lowercase()),
                     line: i + 1,
                     dependency,
                 });
@@ -308,7 +316,12 @@ impl Index {
             self.files.clear();
             self.root = root.clone();
         }
-        let mut next = BTreeMap::new();
+        // Keep the tree and normalized search keys across queries. Always walk
+        // the workspace so removals and updated ignore rules take effect at once.
+        for entry in self.files.values_mut() {
+            entry.seen = false;
+        }
+        let mut visible = 0;
         let mut bytes = 0;
         let mut scanned = 0;
         let mut partial = false;
@@ -359,7 +372,7 @@ impl Index {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
-            if next.len() >= FILE_LIMIT {
+            if visible >= FILE_LIMIT {
                 partial = true;
                 break;
             }
@@ -384,9 +397,10 @@ impl Index {
             };
             let path = path.replace('\\', "/");
             let modified = meta.modified().ok();
-            if let Some(old) = self.files.remove(&path) {
+            if let Some(old) = self.files.get_mut(&path) {
                 if modified.is_some() && old.modified == modified && old.size == size {
-                    next.insert(path, old);
+                    old.seen = true;
+                    visible += 1;
                     continue;
                 }
             }
@@ -409,9 +423,13 @@ impl Index {
             } else {
                 None
             };
-            next.insert(
+            let lower_path = path.to_lowercase();
+            visible += 1;
+            self.files.insert(
                 path,
                 Entry {
+                    seen: true,
+                    lower_path,
                     package,
                     truncated,
                     modified,
@@ -420,7 +438,7 @@ impl Index {
                 },
             );
         }
-        self.files = next;
+        self.files.retain(|_, file| file.seen);
         let mut terms = Vec::new();
         let input = query.chars().take(4096).collect::<String>().to_lowercase();
         for term in input.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -505,8 +523,8 @@ impl Index {
             if terms.is_empty() {
                 continue;
             }
-            let lower = path.to_lowercase();
-            let stem = Path::new(&lower)
+            let lower = &file.lower_path;
+            let stem = Path::new(lower)
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy();
@@ -524,8 +542,8 @@ impl Index {
             }
             let mut matches = Vec::new();
             for symbol in &file.symbols {
-                let name = symbol.name.to_lowercase();
-                let weight = if terms.contains(&name.as_str()) {
+                let name = symbol.folded.as_deref().unwrap_or(&symbol.name);
+                let weight = if terms.contains(&name) {
                     48
                 } else if terms.iter().any(|t| name.contains(t)) {
                     12

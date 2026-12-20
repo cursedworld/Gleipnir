@@ -38,6 +38,7 @@ export type UiTimelineItem =
   | {
       id: string;
       kind: "tool";
+      action?: TurnActivity;
       callId: string;
       name: string;
       argumentsRaw: string;
@@ -51,6 +52,7 @@ export type UiTimelineItem =
   | {
       id: string;
       kind: "subagent";
+      action?: TurnActivity;
       subagentId: string;
       role: string;
       typeName: string;

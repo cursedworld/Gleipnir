@@ -46,6 +46,28 @@ export interface StrataLaunchSettings {
   visionMaxTokens?: number;
 }
 
+// Basalt-Ada 0.9 always sets an engine.log path in model_config. Use its
+// built-in DEVNULL mode for this process only, retaining the CLI preflight.
+// Paths are separate argv entries, never interpolated into Python code.
+const QUIET_BASALT = `
+import os, runpy, subprocess, sys
+from pathlib import Path
+exe, config = sys.argv[1:]
+root = Path(exe).resolve().parents[1]
+os.chdir(root)
+subprocess.run([exe, "doctor", "--config", config], check=True)
+sys.path[:0] = [str(root), str(root / "tools")]
+from serve.engine import modelfile
+original = modelfile.model_config
+def quiet_config(*args, **kwargs):
+    cfg = original(*args, **kwargs)
+    cfg["log"] = None
+    return cfg
+modelfile.model_config = quiet_config
+sys.argv = ["serve.server", "--engine-bin", exe, "--config", config]
+runpy.run_module("serve.server", run_name="__main__", alter_sys=True)
+`;
+
 export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits {
   provider?: LocalModelProvider;
   modelIdOverride?: string;
@@ -53,6 +75,8 @@ export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits
   basaltModelPath?: string;
   fastRouting?: boolean;
   scriptPath: string;
+  writeLogs?: boolean;
+  basaltLogs?: boolean;
   scriptArgs: string[];
 }
 
@@ -273,7 +297,7 @@ export async function prepareStrataLauncher(
   }
 
   if (opts.thinkingEffort) {
-    activeProfile.effort = opts.thinkingEffort;
+    activeProfile.effort = opts.thinkingEffort === "auto" ? "low" : opts.thinkingEffort;
     const thinkOnOff = opts.thinkingEffort === "off" ? "off" : "on";
     activeProfile.thinking = thinkOnOff;
     activeProfile.ui_thinking_written = thinkOnOff;
@@ -665,7 +689,17 @@ export class ModelManager {
         await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
         if (this.startingSince === null || this.transitioning) return this.getSnapshot();
         this.emit({ ...this.snapshot, basaltPlan: plan.models[0] });
-        launchArgs = ["serve", "--config", path];
+        if (config.basaltLogs === true) {
+          launchArgs = ["serve", "--config", path];
+        } else {
+          const root = launchScript.replace(/[\\/]bin[\\/][^\\/]+$/i, "");
+          const python = joinWin(root, ".venv", "Scripts", "python.exe");
+          if (root === launchScript || !(await this.bridge.fsStat(python)).is_file) {
+            throw new Error("Basalt-Ada: logging disabled requires the bundled bin/basalt.exe and .venv.");
+          }
+          launchArgs = ["-I", "-B", "-X", "utf8", "-c", QUIET_BASALT, launchScript, path];
+          launchScript = python;
+        }
       } else if (!launchScript.trim()) {
         throw new Error(
           `External server at ${this.config.baseUrl} is not reachable. Start it manually or set a launch script.`,
@@ -673,7 +707,7 @@ export class ModelManager {
       }
 
       if (this.startingSince === null || this.transitioning) return this.getSnapshot();
-      await this.bridge.modelStart(launchScript, launchArgs);
+      await this.bridge.modelStart(launchScript, launchArgs, config.writeLogs === true);
     } catch (err) {
       this.startingSince = null;
       this.emit({

@@ -164,6 +164,7 @@ pub async fn model_start(
     state: State<'_, ModelManager>,
     script_path: String,
     args: Vec<String>,
+    write_logs: Option<bool>,
 ) -> Result<u32, String> {
     let mut guard = state.inner.lock().await;
     if let Some(pid) = guard.pid {
@@ -175,29 +176,19 @@ pub async fn model_start(
         return Err(format!("Model launch script not found: {}", script_path));
     }
 
-    let log_path = resolve_log_path(&app)?;
-    let mut log_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&log_path)
-        .map_err(|e| format!("Failed to open model log '{}': {}", log_path.display(), e))?;
-    let _ = writeln!(
-        log_file,
-        "=== Starting model: {} {:?} ===",
-        script_path, args
-    );
-    let _ = log_file.flush();
-
-    let stdout_file = log_file
-        .try_clone()
-        .map_err(|e| format!("Failed to clone log file handle: {}", e))?;
-
     let mut cmd = build_model_command(&script_path, &args);
-
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(log_file));
+    cmd.stdin(Stdio::null());
+    let log_path = if write_logs == Some(true) {
+        let path = resolve_log_path(&app)?;
+        let file = fs::File::create(&path)
+            .map_err(|e| format!("Failed to open model log '{}': {}", path.display(), e))?;
+        cmd.stdout(Stdio::from(file.try_clone().map_err(|e| e.to_string())?))
+            .stderr(Stdio::from(file));
+        Some(path)
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        None
+    };
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
@@ -216,7 +207,7 @@ pub async fn model_start(
     }
     let log_path_wait = log_path.clone();
     guard.pid = Some(pid);
-    guard.log_path = Some(log_path);
+    guard.log_path = log_path;
     drop(guard);
 
     let inner_arc = state.inner.clone();
@@ -226,10 +217,8 @@ pub async fn model_start(
             Ok(s) => format!("{:?}", s.code()),
             Err(e) => format!("wait error: {}", e),
         };
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path_wait)
+        if let Some(mut f) =
+            log_path_wait.and_then(|path| OpenOptions::new().append(true).open(path).ok())
         {
             let _ = writeln!(f, "\n=== Model process exited (code: {}) ===", exit_desc);
         }
@@ -249,7 +238,6 @@ pub async fn model_stop(state: State<'_, ModelManager>) -> Result<bool, String> 
 
 #[tauri::command]
 pub async fn model_log_tail(
-    app: AppHandle,
     state: State<'_, ModelManager>,
     lines: Option<usize>,
 ) -> Result<String, String> {
@@ -259,7 +247,7 @@ pub async fn model_log_tail(
     };
     let log_path = match path {
         Some(p) => p,
-        None => resolve_log_path(&app)?,
+        None => return Ok(String::new()),
     };
     let n = lines.unwrap_or(100);
     tokio::task::spawn_blocking(move || {

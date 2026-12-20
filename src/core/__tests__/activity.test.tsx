@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ReviewCard } from "../../components/ReviewCard";
-import { ActivityRow } from "../../components/ActivityRow";
+import { EditSummary } from "../../components/EditSummary";
+import { ActivityRow, ScriptPreview } from "../../components/ActivityRow";
 import i18n from "../../i18n";
 import { groupTimeline, trackEdits, type ActionGroup } from "../activity";
 import type { UiTimelineItem } from "../conversations";
@@ -12,6 +13,27 @@ const activity = { commands: 2, servers: ["UnityMCP"],
   changes: { count: 5, lines: { added: 12, removed: 5, partial: false }, checkpointId: "c" } };
 
 describe("activity disclosure", () => {
+  it("shows successful replacements inline and escapes script content", () => {
+    const argumentsRaw = JSON.stringify({ Edits: [{ Target: "old", Replacement: "<script>" }] });
+    const html = renderToStaticMarkup(<ScriptPreview item={{ ...tool, argumentsRaw }} />);
+    expect(html).toContain("− old");
+    expect(html).toContain("+ &lt;script&gt;");
+    expect(renderToStaticMarkup(<ScriptPreview item={{ ...tool, argumentsRaw, isError: true }} />)).toBe("");
+  });
+
+  it("shows three filenames, per-file bars and the undo action at the end", () => {
+    const lines = { added: 2, removed: 5, partial: false };
+    const files = ["src/app.ts", "README.md", "icon.png", "hidden.rs"].map(path => ({ path, lines }));
+    const html = renderToStaticMarkup(<EditSummary changes={{ files, count: 4, lines, checkpointId: "test" }} />);
+    expect(html).toContain("app.ts");
+    expect(html).toContain("README.md");
+    expect(html).toContain("icon.png");
+    expect(html).not.toContain("hidden.rs");
+    expect(html).toContain("Показать ещё 1");
+    expect(html).toContain("Откатить");
+    expect(html).toContain("edit-bars");
+  });
+
   it("defaults to a closed review with visible issues and a separate diff action", () => {
     const html = renderToStaticMarkup(<ReviewCard onReview={vi.fn()} report={{
       status: "complete", checked: 2, skipped: 0, excerpts: 2, partial: true,
@@ -37,9 +59,45 @@ describe("activity disclosure", () => {
       { ...tool, id: "d" },
     ];
     const rows = groupTimeline(items);
-    expect(rows.map(row => row.id)).toEqual(["u", "a", "u1", "n", "activity-u1", "out", "u2", "activity-u2"]);
-    expect(rows[4]).toMatchObject({ activity, items: [{ id: "b" }, { id: "c" }] });
-    expect(rows[7]).toMatchObject({ items: [{ id: "d" }] });
+    expect(rows.map(row => row.id)).toEqual(["u", "a", "u1", "activity-b", "n", "activity-c", "out", "u2", "activity-d"]);
+    expect(rows[3]).toMatchObject({ items: [{ id: "b" }] });
+    expect(rows[5]).toMatchObject({ items: [{ id: "c" }] });
+    expect(rows[8]).toMatchObject({ items: [{ id: "d" }] });
+  });
+
+  it("keeps earlier failures in details and follows the latest result", () => {
+    const failed = { ...tool, isError: true };
+    const render = (items: ActionGroup["items"]) => renderToStaticMarkup(
+      <ActivityRow group={{ kind: "activity", id: "g", items, activity }}
+        onReview={vi.fn()} renderCard={() => null} />);
+    expect(render([failed, tool])).not.toContain("activity-error");
+    expect(render([tool, failed])).toContain("activity-error");
+  });
+
+  it("places the checkpoint after the reply and keeps edit counts local", () => {
+    const lines = { added: 2, removed: 1, partial: false };
+    const changes = { count: 1, lines, checkpointId: "c", files: [{ path: "a.ts", lines }] };
+    const rows = groupTimeline([
+      { id: "u", kind: "user", createdAt: 0, content: "fix", activity: { ...activity, changes } },
+      { ...tool, action: { commands: 0, servers: [], paths: ["E:/proj/a.ts"] } },
+      { id: "t", kind: "assistant", content: "test", createdAt: 1 },
+      { ...tool, id: "b", name: "run_command" },
+      { id: "out", kind: "assistant", content: "done", createdAt: 2 },
+    ]);
+    expect(rows[1]).toMatchObject({ activity: { changes: { count: 1, lines }, commands: 0 } });
+    expect(rows[3]).toMatchObject({ activity: { commands: 1 } });
+    expect(rows[5]).toMatchObject({ kind: "edits", changes });
+  });
+
+  it("keeps per-write counts when the same script changes again", () => {
+    const edit = (added: number) => ({ ...tool, id: "e" + added, action: { commands: 0, servers: [],
+      paths: ["C:/ws/main.ts"], writtenLines: { added, removed: 0, partial: false } } });
+    const rows = groupTimeline([
+      { id: "u", kind: "user", content: "go", createdAt: 0, activity: { commands: 0, servers: [] } },
+      edit(4), { id: "a", kind: "assistant", content: "next", createdAt: 1 }, edit(2),
+    ]);
+    expect(rows[1]).toMatchObject({ activity: { changes: { lines: { added: 4 } } } });
+    expect(rows[3]).toMatchObject({ activity: { changes: { lines: { added: 2 } } } });
   });
 
   it("renders the reference counts in both languages with details initially closed", async () => {
@@ -71,11 +129,11 @@ describe("activity disclosure", () => {
     await edits.written("c:\\ws\\Main.rs");
     release({ added: 100, removed: 0, partial: false });
     await old;
-    expect(update).toHaveBeenCalledExactlyOnceWith({ count: 1, lines: { added: 3, removed: 2, partial: false } });
+    expect(update).toHaveBeenCalledExactlyOnceWith({ count: 1, files: [expect.objectContaining({ path: "main.rs" })], lines: { added: 3, removed: 2, partial: false } });
     await edits.written("C:/ws-other/main.rs");
     expect(probe).toHaveBeenCalledTimes(2);
     await edits.written("C:/ws/main.rs");
-    expect(update).toHaveBeenLastCalledWith({ count: 0, lines: { added: 0, removed: 0, partial: false } });
+    expect(update).toHaveBeenLastCalledWith({ count: 0, files: [], lines: { added: 0, removed: 0, partial: false } });
     const late = edits.written("C:/ws/main.rs");
     edits.close();
     await late;

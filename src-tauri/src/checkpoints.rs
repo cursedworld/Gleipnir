@@ -103,13 +103,43 @@ fn excluded(name: &str) -> bool {
 }
 
 #[derive(Default, Serialize)]
-struct LineStats {
+pub struct LineStats {
     added: usize,
     removed: usize,
     partial: bool,
 }
 
 impl LineStats {
+    // Count this write independently from the net checkpoint difference.
+    // Unavailable or oversized inputs must never block the write.
+    pub fn for_write(path: &Path, content: &str, append: bool) -> Self {
+        let unknown = Self {
+            partial: true,
+            ..Self::default()
+        };
+        if content.len() as u64 > MAX_BYTES {
+            return unknown;
+        }
+        let mut old = match fs::metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Ok(m) if m.is_file() && m.len() <= MAX_BYTES => match fs::read(path) {
+                Ok(data) if data.len() as u64 <= MAX_BYTES => data,
+                _ => return unknown,
+            },
+            _ => return unknown,
+        };
+        let mut stats = Self::default();
+        let deadline = Instant::now() + Duration::from_millis(80);
+        if append {
+            let len = old.len();
+            old.extend_from_slice(content.as_bytes());
+            stats.include(&old[..len], &old, deadline);
+        } else {
+            stats.include(&old, content.as_bytes(), deadline);
+        }
+        stats
+    }
+
     fn include(&mut self, old: &[u8], new: &[u8], deadline: Instant) {
         let (Ok(old), Ok(new)) = (std::str::from_utf8(old), std::str::from_utf8(new)) else {
             self.partial = true;
@@ -396,22 +426,33 @@ impl Store {
         Ok(json!(undo.id))
     }
 
-    fn line_stats(&self, before: &Files, after: &Files, names: &BTreeSet<String>) -> LineStats {
+    fn line_stats(
+        &self,
+        before: &Files,
+        after: &Files,
+        names: &BTreeSet<String>,
+    ) -> (LineStats, Vec<Value>) {
         let mut stats = LineStats::default();
+        let mut files = Vec::with_capacity(names.len());
         let deadline = Instant::now() + Duration::from_millis(600);
         for path in names {
+            let mut lines = LineStats::default();
             if Instant::now() >= deadline {
-                stats.partial = true;
-                break;
-            }
-            match (self.blob(before.get(path)), self.blob(after.get(path))) {
-                (Ok(old), Ok(new)) => {
-                    stats.include(&old.unwrap_or_default(), &new.unwrap_or_default(), deadline)
+                lines.partial = true;
+            } else {
+                match (self.blob(before.get(path)), self.blob(after.get(path))) {
+                    (Ok(old), Ok(new)) => {
+                        lines.include(&old.unwrap_or_default(), &new.unwrap_or_default(), deadline)
+                    }
+                    _ => lines.partial = true,
                 }
-                _ => stats.partial = true,
             }
+            stats.added += lines.added;
+            stats.removed += lines.removed;
+            stats.partial |= lines.partial;
+            files.push(json!({"path": path, "lines": lines}));
         }
-        stats
+        (stats, files)
     }
 
     fn run(&self, action: Action) -> Result<Value> {
@@ -428,7 +469,7 @@ impl Store {
                 let mut after = self.scan(true)?;
                 let names = changed(&item.before, &after);
                 let count = names.len();
-                let lines = self.line_stats(&item.before, &after, &names);
+                let (lines, files) = self.line_stats(&item.before, &after, &names);
                 item.skipped = item.skipped.max(after.values().filter(|s|s.is_empty()).count());
                 if count==0 {
                     fs::remove_file(self.manifest(&id)?).map_err(|e|e.to_string())?;
@@ -439,7 +480,7 @@ impl Store {
                     self.save(&item)?;
                 }
                 self.prune()?;
-                Ok(json!({"count":count,"skipped":item.skipped,"lines":lines}))
+                Ok(json!({"count":count,"skipped":item.skipped,"lines":lines,"files":files}))
             }
             Action::FileStats { id, path } => {
                 let item = self.load(&id)?;
@@ -606,6 +647,8 @@ mod tests {
         fs::remove_file(p.store.root.join("deleted.bin")).unwrap();
         let result = p.store.run(Action::Finish { id: id.clone() }).unwrap();
         assert_eq!(result["count"], 3);
+        assert_eq!(result["files"][0]["path"], "created");
+        assert_eq!(result["files"][1]["lines"]["partial"], true);
         assert_eq!(
             result["lines"],
             json!({"added":1,"removed":1,"partial":true})
@@ -643,6 +686,20 @@ mod tests {
     }
 
     #[test]
+    fn each_write_compares_with_the_current_version() {
+        let p = Project::new();
+        let path = p.store.root.join("file");
+        let count = |content, append| json!(LineStats::for_write(&path, content, append));
+        assert_eq!(count("a\nb\n", false)["added"], 2);
+        p.write("file", b"a\nb\n");
+        assert_eq!(count("c\n", true)["added"], 1);
+        assert_eq!(
+            count("a\nx\n", false),
+            json!({"added":1,"removed":1,"partial":false})
+        );
+    }
+
+    #[test]
     fn live_stats_compare_to_original_and_finish_includes_indirect_edits() {
         let p = Project::new();
         p.write("src/a", b"a\r\nb\r\nc\r\n");
@@ -666,6 +723,10 @@ mod tests {
         fs::remove_file(p.store.root.join("removed")).unwrap();
         let result = p.store.run(Action::Finish { id }).unwrap();
         assert_eq!(result["count"], 3);
+        assert_eq!(result["files"][0]["path"], "new");
+        assert_eq!(result["files"][0]["lines"]["added"], 2);
+        assert_eq!(result["files"][1]["lines"]["removed"], 2);
+        assert_eq!(result["files"][2]["lines"]["added"], 1);
         assert_eq!(
             result["lines"],
             json!({"added":3,"removed":2,"partial":false})

@@ -69,6 +69,7 @@ export class NodeBridge implements HostBridge {
   private mcpProcs = new Map<string, ChildProcess>();
   private mcpMsgListeners = new Set<(ev: McpMessageEvent) => void>();
   private mcpExitListeners = new Set<(ev: McpExitEvent) => void>();
+  private logging = false;
   private modelPid: number | null = null;
 
   constructor(dataDir?: string) {
@@ -461,16 +462,18 @@ export class NodeBridge implements HostBridge {
     };
   }
 
-  async modelStart(scriptPath: string, args: string[]): Promise<number> {
+  async modelStart(scriptPath: string, args: string[], writeLogs?: boolean): Promise<number> {
     if (this.modelPid) return this.modelPid;
     if (!fs.existsSync(scriptPath)) {
       throw new Error(`Model launch script not found: ${scriptPath}`);
     }
-    const logsDir = path.join(await this.getAppDataDir(), "logs");
-    await fsp.mkdir(logsDir, { recursive: true });
-    const logPath = path.join(logsDir, "model.log");
-    const logFd = fs.openSync(logPath, "w");
-    fs.writeSync(logFd, `=== Starting model: ${scriptPath} ${args.join(" ")} ===\n`);
+    this.logging = writeLogs === true;
+    let logFd: number | "ignore" = "ignore";
+    if (this.logging) {
+      const logsDir = path.join(await this.getAppDataDir(), "logs");
+      await fsp.mkdir(logsDir, { recursive: true });
+      logFd = fs.openSync(path.join(logsDir, "model.log"), "w");
+    }
 
     const ext = path.extname(scriptPath).toLowerCase();
     let proc: ChildProcess;
@@ -492,7 +495,7 @@ export class NodeBridge implements HostBridge {
         stdio: ["ignore", logFd, logFd],
       });
     }
-    fs.closeSync(logFd);
+    if (typeof logFd === "number") fs.closeSync(logFd);
     proc.unref();
     const pid = proc.pid ?? 0;
     this.modelPid = pid;
@@ -511,6 +514,7 @@ export class NodeBridge implements HostBridge {
   }
 
   async modelLogTail(lines = 100): Promise<string> {
+    if (!this.logging) return "";
     const logPath = path.join(await this.getAppDataDir(), "logs", "model.log");
     if (!fs.existsSync(logPath)) return "";
     const text = await fsp.readFile(logPath, "utf8");

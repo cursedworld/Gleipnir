@@ -110,6 +110,8 @@
     "turboDesc": "Run all commands and file writes without asking."
   },
   "effort": {
+    "auto": "Auto",
+    "autoDesc": "Choose thinking effort based on task complexity",
     "title": "Reasoning",
     "off": "Off",
     "offDesc": "No thinking tokens. Fastest replies.",
@@ -155,6 +157,11 @@
     "eco": "Eco will start with a VRAM reserve of {{size}}."
   },
   "activity": {
+    "undo": "Undo",
+    "read": "read {{name}}",
+    "more": "Show {{count}} more",
+    "less": "Show less",
+    "restored": "Already restored",
     "files_one": "edited {{count}} file",
     "files_other": "edited {{count}} files",
     "commands_one": "ran {{count}} command",
@@ -245,6 +252,10 @@
     "noLogs": "Log is empty"
   },
   "monitor": {
+    "response": "Latest request",
+    "prep": "Preparation",
+    "firstText": "To text",
+    "cached": "Cached tokens",
     "offline": "Model is stopped. Start it above to monitor GPU, VRAM, and speed.",
     "model": "Model",
     "speed": "Speed",
@@ -350,6 +361,8 @@
     "baseUrl": "Base URL (OpenAI API)",
     "scriptPath": "Launch script",
     "scriptArgs": "Launch arguments (space-separated)",
+    "writeLogs": "Save model output to the Gleipnir log (next model start)",
+    "basaltLogs": "Save the Basalt-Ada engine log (next model start)",
     "autoStart": "Auto-start model on app launch",
     "ecoMode": "Eco mode (2.5 GB VRAM reserve, lower CPU priority)",
     "maxContext": "Context window (tokens)",

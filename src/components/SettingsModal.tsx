@@ -205,6 +205,13 @@ export const SettingsModal: React.FC = () => {
                 />
                 <span>{t("settings.autoStart")}</span>
               </label>
+              {(["writeLogs", "basaltLogs"] as const).map(key => (
+                <label key={key} className="checkbox-row">
+                  <input type="checkbox" checked={draft.model[key] === true}
+                    onChange={e => setDraft({ ...draft, model: { ...draft.model, [key]: e.target.checked } })} />
+                  <span>{t(`settings.${key}`)}</span>
+                </label>
+              ))}
 
               <div className="form-row-3">
                 <label className="form-field">
@@ -444,6 +451,7 @@ export const SettingsModal: React.FC = () => {
                       })
                     }
                   >
+                    <option value="auto">{t("effort.auto")}</option>
                     <option value="off">off</option>
                     <option value="low">low</option>
                     <option value="high">high</option>

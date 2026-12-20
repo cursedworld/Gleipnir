@@ -18,7 +18,12 @@ describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
     entries.push({ ...entries[0], server: "UnityMCP", name: "get_scene", description: "Scene tree" });
     const hub = { callToolRich: vi.fn(async () => ({ text: "result" })) };
     const catalog = planMcp(entries, "Unity get_scene", 8192, hub);
-    expect(catalog.direct.some(t => t.name === "get_scene")).toBe(true);
+    expect(catalog.direct).toEqual([]);
+    expect(catalog.hint).toContain("get_scene");
+    const other = planMcp(entries, "unused_1", 8192, hub);
+    expect(other.section).toEqual(catalog.section);
+    expect(other.tools.map(t => t.name)).toEqual(catalog.tools.map(t => t.name));
+    expect(other.hint).not.toEqual(catalog.hint);
     expect(catalog.direct.reduce((n, t) => n + t.tokens, 0)).toBeLessThanOrEqual(614);
     expect(catalog.section).not.toContain("unrelated");
     const search = catalog.tools.find(t => t.name === "search_mcp_tools")!;

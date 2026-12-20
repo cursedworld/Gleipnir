@@ -1,3 +1,4 @@
+import type { LineStats } from "../core/checkpoints";
 import { homeDir } from "@tauri-apps/api/path";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -33,8 +34,12 @@ export class TauriBridge implements HostBridge {
     });
   }
 
-  fsWriteText(path: string, content: string, overwrite = false, append = false, atomic = false): Promise<void> {
-    return invoke<void>("fs_write_text", { path, content, overwrite, append, atomic });
+  async fsWriteText(path: string, content: string, overwrite = false, append = false, atomic = false,
+    onStats?: (lines: LineStats) => void): Promise<void> {
+    const stats = await invoke<LineStats | null>("fs_write_text", {
+      path, content, overwrite, append, atomic, track: !!onStats,
+    });
+    if (stats) onStats?.(stats);
   }
 
   fsListDir(path: string): Promise<DirEntry[]> {
@@ -162,8 +167,8 @@ export class TauriBridge implements HostBridge {
     return invoke("system_resources");
   }
 
-  modelStart(scriptPath: string, args: string[]): Promise<number> {
-    return invoke<number>("model_start", { scriptPath, args });
+  modelStart(scriptPath: string, args: string[], writeLogs?: boolean): Promise<number> {
+    return invoke<number>("model_start", { scriptPath, args, writeLogs });
   }
 
   modelStop(): Promise<boolean> {

@@ -14,6 +14,7 @@ import {
   loadSettings,
   MODEL_TEMPLATES,
   qwenDraftPreset,
+  taskEffort,
   syncActiveModelSettings,
 } from "../settings";
 
@@ -417,6 +418,16 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
 });
 
 describe("Basalt-Ada Qwen4", () => {
+  it("keeps logging opt-in and respects manual thinking choices", () => {
+    expect(getDefaultSettings("C:/mock").model).toMatchObject({ writeLogs: false, basaltLogs: false });
+    expect(taskEffort("auto", "привет")).toBe("off");
+    expect(taskEffort("auto", "исправь ошибку")).toBe("low");
+    expect(taskEffort("auto", "найди причину зависания")).toBe("high");
+    expect(taskEffort("auto", "plan", true)).toBe("high");
+    expect(taskEffort("off", "debug", true)).toBe("off");
+    expect(taskEffort("xhigh", "hi")).toBe("xhigh");
+  });
+
   function fixture() {
     const { bridge, files } = makeMockBridge();
     const calls: unknown[][] = [];
@@ -427,6 +438,7 @@ describe("Basalt-Ada Qwen4", () => {
       minVramMiB: null, minRamMiB: 2048, customVramReserveMib: 768,
     };
     const memory = { ramFree: 20000, ramTotal: 32768, vramFree: 10100, vramTotal: 12282 };
+    files.set("E:/Basalt Ada/.venv/Scripts/python.exe", "");
     files.set(config.scriptPath, "");
     files.set(config.basaltModelPath, "");
     Object.assign(bridge, {
@@ -513,12 +525,34 @@ describe("Basalt-Ada Qwen4", () => {
     expect(calls).toEqual([]);
   });
 
+  it("does not silently enable engine logging when the bundled runtime is missing", async () => {
+    const { bridge, config, calls, files } = fixture();
+    files.delete("E:/Basalt Ada/.venv/Scripts/python.exe");
+    const result = await new ModelManager(bridge, config).start();
+    expect(result.state).toBe("error");
+    expect(calls).toEqual([]);
+  });
+
+  it.each([true, false])("controls Gleipnir output independently from engine logging (%s)", async writeLogs => {
+    const { bridge, config, calls } = fixture();
+    await new ModelManager(bridge, { ...config, writeLogs, basaltLogs: !writeLogs }).start();
+    expect(calls[0][2]).toBe(writeLogs);
+    expect(calls[0][0]).toBe(writeLogs ? "E:/Basalt Ada/.venv/Scripts/python.exe" : config.scriptPath);
+  });
+
+  it("allows logging through the standard launcher only when enabled", async () => {
+    const { bridge, config, calls } = fixture();
+    await new ModelManager(bridge, { ...config, writeLogs: true, basaltLogs: true }).start();
+    expect(calls).toEqual([[config.scriptPath, ["serve", "--config", expect.any(String)], true]]);
+  });
+
   it("passes a validated v2 config as one argument, using RAM for long KV only with headroom", async () => {
     const { bridge, config, calls, files, memory } = fixture();
     const path = "C:\\AppData\\com.denis.gleipnir\\profiles\\basalt-active.json";
     const manager = new ModelManager(bridge, config);
     expect((await manager.start()).state).toBe("starting");
-    expect(calls).toEqual([[config.scriptPath, ["serve", "--config", path]]]);
+    expect(calls).toEqual([["E:/Basalt Ada/.venv/Scripts/python.exe",
+      ["-I", "-B", "-X", "utf8", "-c", expect.stringContaining('cfg["log"] = None'), config.scriptPath, path], false]]);
     expect(JSON.parse(files.get(path)!)).toMatchObject({
       version: 2, server: { host: "127.0.0.1", port: 8090 },
       models: [{

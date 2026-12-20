@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ThinkingEffort } from "../core/settings";
 
 const EffortIcon: React.FC<{ effort: ThinkingEffort; size?: number }> = ({ effort, size = 14 }) => {
+  if (effort === "auto") return <span aria-hidden="true">A</span>;
   if (effort === "off") {
     return (
       <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -58,6 +59,7 @@ const EFFORT_OPTIONS: Array<{
   labelKey: string;
   descKey: string;
 }> = [
+  { value: "auto", labelKey: "effort.auto", descKey: "effort.autoDesc" },
   { value: "off", labelKey: "effort.off", descKey: "effort.offDesc" },
   { value: "low", labelKey: "effort.low", descKey: "effort.lowDesc" },
   { value: "high", labelKey: "effort.high", descKey: "effort.highDesc" },

@@ -2,6 +2,9 @@ import type { ChangeSummary, LineStats } from "./checkpoints";
 import type { UiTimelineItem } from "./conversations";
 
 export interface TurnActivity {
+  paths?: string[];
+  writtenLines?: LineStats;
+  reads?: string[];
   commands: number;
   servers: string[];
   changes?: ChangeSummary;
@@ -15,30 +18,86 @@ export interface ActionGroup {
   items: ActionItem[];
 }
 
-// Keep original tool cards in the saved timeline for recovery and older clients.
-// Anchor the disclosure at the latest tool, before the final assistant reply.
-export function groupTimeline(items: UiTimelineItem[]): (UiTimelineItem | ActionGroup)[] {
-  const rows: (UiTimelineItem | ActionGroup)[] = [];
-  let group: ActionGroup | undefined;
-  let last = -1;
-  function flush() {
-    if (group && group.items.length) rows.splice(last, 0, group);
+interface EditRow {
+  kind: "edits";
+  id: string;
+  changes: ChangeSummary;
+}
+
+function summarize(items: ActionItem[], total: TurnActivity, single: boolean): TurnActivity {
+  const servers: string[] = [];
+  const paths = new Set<string>();
+  const reads = new Set<string>();
+  const written = { added: 0, removed: 0, partial: false };
+  let measured = false;
+  let commands = 0;
+  for (const item of items) {
+    commands += item.action?.commands ?? (item.kind === "tool" && item.name === "run_command" ? 1 : 0);
+    servers.push(...item.action?.servers ?? []);
+    if (item.action?.writtenLines) {
+      const stats = item.action.writtenLines;
+      measured = true;
+      written.added += stats.added;
+      written.removed += stats.removed;
+      written.partial ||= stats.partial;
+    }
+    for (const path of item.action?.paths ?? []) paths.add(path.toLowerCase());
+    if (item.kind === "tool" && item.name === "read_file" && item.done && !item.isError) {
+      try {
+        const { Path, path } = JSON.parse(item.argumentsRaw);
+        const name = String(Path ?? path ?? "").split(/[\\/]/).pop();
+        if (name) reads.add(name);
+      } catch { /* Keep malformed calls available in the expanded row. */ }
+    }
+  }
+  const summary: TurnActivity = { commands, servers, reads: [...reads] };
+  if (single && (!measured || total.changes?.checkpointId)) return { ...summary, ...total, servers: servers.length ? servers : total.servers };
+  if (paths.size) {
+    const files = measured ? [] : total.changes?.files?.filter(file => [...paths].some(path =>
+      path.endsWith("/" + file.path.toLowerCase()))) ?? [];
+    const lines = { added: 0, removed: 0, partial: false };
+    for (const file of files) {
+      lines.added += file.lines.added;
+      lines.removed += file.lines.removed;
+      lines.partial ||= file.lines.partial;
+    }
+    summary.changes = { count: paths.size, lines: measured ? written : lines, checkpointId: total.changes?.checkpointId };
+  }
+  return summary;
+}
+
+// Preserve text/notice order and legacy cards. Only adjacent actions collapse.
+// Build the final card from the checkpoint, including edits made by shell or MCP.
+export function groupTimeline(items: UiTimelineItem[]): (UiTimelineItem | ActionGroup | EditRow)[] {
+  const rows: (UiTimelineItem | ActionGroup | EditRow)[] = [];
+  let turn: Extract<UiTimelineItem, { kind: "user" }> | undefined;
+  let groups: ActionGroup[] = [];
+  function finish() {
+    if (!turn?.activity) return;
+    const { changes } = turn.activity;
+    for (const group of groups) group.activity = summarize(group.items, turn.activity, groups.length === 1);
+    if (changes?.checkpointId && changes.files?.length) {
+      rows.push({ kind: "edits", id: "edits-" + turn.id, changes });
+    }
+    groups = [];
   }
   for (const item of items) {
     if (item.kind === "user") {
-      flush();
-      group = item.activity
-        ? { kind: "activity", id: "activity-" + item.id, activity: item.activity, items: [] }
-        : undefined;
+      finish();
+      turn = item;
     }
-    if (group && (item.kind === "tool" || item.kind === "subagent")) {
-      group.items.push(item);
-      last = rows.length;
-    } else {
-      rows.push(item);
-    }
+    if (turn?.activity && (item.kind === "tool" || item.kind === "subagent")) {
+      const prev = rows[rows.length - 1];
+      if (prev?.kind === "activity") prev.items.push(item);
+      else {
+        const group: ActionGroup = { kind: "activity", id: "activity-" + item.id,
+          activity: turn.activity, items: [item] };
+        groups.push(group);
+        rows.push(group);
+      }
+    } else rows.push(item);
   }
-  flush();
+  finish();
   return rows;
 }
 
@@ -74,7 +133,7 @@ export function trackEdits(workspace: string, probe: (path: string) => Promise<L
         lines.removed += row.removed;
         lines.partial ||= row.partial;
       }
-      update({ count: files.size, lines });
+      update({ count: files.size, lines, files: Array.from(files, ([path, lines]) => ({ path, lines })) });
     },
   };
 }

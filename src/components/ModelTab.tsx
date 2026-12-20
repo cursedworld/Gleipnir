@@ -87,11 +87,11 @@ export const ModelTab: React.FC = () => {
   }, [refreshStrataMetrics, activeModelId]);
 
   useEffect(() => {
-    if (!logsOpen) return;
+    if (!logsOpen || !modelSettings.writeLogs) return;
     void refreshLogs();
     const timer = setInterval(() => void refreshLogs(), 3000);
     return () => clearInterval(timer);
-  }, [logsOpen, refreshLogs]);
+  }, [logsOpen, refreshLogs, modelSettings.writeLogs]);
 
   const applyTemplate = (tplId: string) => {
     const tpl = MODEL_TEMPLATES.find((x) => x.id === tplId);
@@ -497,7 +497,7 @@ export const ModelTab: React.FC = () => {
 
       {modelSettings.provider !== "openai-compatible" && <HardwareMonitor metrics={monitorMetrics} />}
 
-      <div className="log-collapsible">
+      {modelSettings.writeLogs && <div className="log-collapsible">
         <button className="pane-toolbar log-toggle-btn" onClick={() => setLogsOpen((v) => !v)}>
           <span>
             {logsOpen ? "▾" : "▸"} {t("model.logs")}
@@ -516,7 +516,7 @@ export const ModelTab: React.FC = () => {
           )}
         </button>
         {logsOpen && <pre className="log-pre log-pre-compact">{logs || t("model.noLogs")}</pre>}
-      </div>
+      </div>}
     </div>
   );
 };

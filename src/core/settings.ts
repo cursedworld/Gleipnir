@@ -6,7 +6,7 @@ export type ApprovalPolicy = "ask" | "auto";
 export type ExecutionPolicy = "review" | "auto" | "turbo";
 export type UiLanguage = "ru" | "en";
 export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
-export type ThinkingEffort = "off" | "low" | "high" | "xhigh";
+export type ThinkingEffort = "auto" | "off" | "low" | "high" | "xhigh";
 export type UndeclaredToolCallsMode = "text" | "call";
 export type LocalModelProvider = "strata" | "basalt" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
@@ -239,6 +239,8 @@ export interface AppSettings {
     basaltModelPath?: string;
     fastRouting?: boolean;
     scriptArgs: string[];
+    writeLogs?: boolean;
+    basaltLogs?: boolean;
     autoStart: boolean;
     minRamMiB: number;
     minVramMiB: number | null;
@@ -451,6 +453,8 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
     scriptPath: DEFAULT_MODEL_CONFIG.scriptPath,
     scriptArgs: [...DEFAULT_MODEL_CONFIG.scriptArgs],
+    writeLogs: false,
+    basaltLogs: false,
     autoStart: false,
     minRamMiB: 8192,
     minVramMiB: 8192,
@@ -528,9 +532,21 @@ function joinPath(base: string, ...parts: string[]): string {
   );
 }
 
+// Resolve once per task so tool iterations use the same request template.
+export function taskEffort(choice: ThinkingEffort, task: string, planning = false): Exclude<ThinkingEffort, "auto"> {
+  if (choice !== "auto") return choice;
+  const text = task.trim().toLowerCase();
+  if (planning || text.length > 800 ||
+    /архитект|миграц|рефактор|оптимиз|безопасн|отлад|исследуй|проанализ|взаимоблок|причин|регресси|debug|architect|refactor|migrat|deadlock|race condition|security|optim[ia]z|root cause/.test(text)) {
+    return "high";
+  }
+  if (text.length <= 100 && !/исправ|баг|ошиб|реализ|добав|напиши|создай|почини|fix|bug|implement|build|create|write|error/.test(text)) return "off";
+  return "low";
+}
+
 function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): ThinkingEffort {
   if (raw === "medium") return "high";
-  if (raw === "off" || raw === "low" || raw === "high" || raw === "xhigh") return raw;
+  if (raw === "auto" || raw === "off" || raw === "low" || raw === "high" || raw === "xhigh") return raw;
   return fallback;
 }
 

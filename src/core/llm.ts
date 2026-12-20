@@ -81,7 +81,7 @@ export interface LlmCallOptions {
   topP?: number;
   topK?: number;
   minP?: number;
-  reasoningEffort?: ThinkingEffort;
+  reasoningEffort?: Exclude<ThinkingEffort, "auto">;
   reasoningBudgetTokens?: number;
   maxTokens?: number;
   signal?: AbortSignal;

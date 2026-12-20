@@ -82,7 +82,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const systemPromptTokens = estimateTokens(basePrompt);
 
   const smart = input.smartContext !== false;
-  const formattedSkills = formatSkillsForPrompt(input.skills, skillBudget(maxContext, smart), input.task);
+  const formattedSkills = formatSkillsForPrompt(input.skills, skillBudget(maxContext, smart), smart ? "" : input.task);
   const skillsTokens = formattedSkills.text
     ? estimateTokens(`${SKILLS_HEADER}${formattedSkills.text}`)
     : 0;

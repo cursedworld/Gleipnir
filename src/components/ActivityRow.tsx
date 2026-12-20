@@ -1,6 +1,37 @@
 import { memo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { parseToolArguments } from "../core/toolParse";
 import type { ActionGroup } from "../core/activity";
+
+// Show the applied replacements at this step, even if another step edits
+// the file again. Reuse saved tool arguments without storing extra code.
+export function ScriptPreview({ item }: { item: ActionGroup["items"][number] }) {
+  if (item.kind !== "tool" || !item.done || item.isError ||
+      (item.name !== "edit_file" && item.name !== "write_file")) return null;
+  const parsed = parseToolArguments(item.argumentsRaw);
+  if (!parsed.ok) return null;
+  const args = parsed.value;
+  const excerpt = (text: string) => {
+    const part = text.slice(0, 1200).split(/\r?\n/, 10).join("\n");
+    return part.length < text.replace(/\r\n/g, "\n").length ? part + "\n…" : part;
+  };
+  if (item.name === "write_file") {
+    const content = args.Content ?? args.content;
+    return typeof content === "string" && content
+      ? <pre className="script-preview"><code>{excerpt(content)}</code></pre> : null;
+  }
+  const edits = args.Edits ?? args.edits;
+  const list = Array.isArray(edits) ? edits : [args];
+  return <div className="script-preview">{list.slice(0, 5).map((edit, i) => {
+    const before = edit?.Target ?? edit?.target;
+    const after = edit?.Replacement ?? edit?.replacement;
+    if (typeof before !== "string" || typeof after !== "string" || before === after) return null;
+    return <pre key={i}>
+      {before && <code className="script-before">− {excerpt(before)}</code>}
+      {after && <code className="script-after">+ {excerpt(after)}</code>}
+    </pre>;
+  })}{list.length > 5 && <small>…</small>}</div>;
+}
 
 interface Props {
   group: ActionGroup;
@@ -17,14 +48,23 @@ export const ActivityRow = memo(function ActivityRow({ group, onReview, renderCa
   const parts: string[] = [];
   if (changes?.count) parts.push(t("activity.files", { count: changes.count }));
   if (commands) parts.push(t("activity.commands", { count: commands }));
-  if (servers.length) parts.push(t("activity.servers", { names: servers.join(", ") }));
+  const reads = group.activity.reads;
+  if (reads?.length) parts.push(t("activity.read", { name: reads.length === 1 ? reads[0] : reads.length }));
+  if (servers.length) {
+    const names = [...new Set(servers)].map(name => {
+      const count = servers.filter(s => s === name).length;
+      return count > 1 ? `${name} ×${count}` : name;
+    });
+    parts.push(t("activity.servers", { names: names.join(", ") }));
+  }
   const running = group.items.find(item => !item.done);
   if (running) parts.push(running.kind === "tool" ? running.name : running.role);
   if (!parts.length) parts.push(t("activity.actions", { count: group.items.length }));
   const label = parts.join(", ");
   const caption = running && parts.length === 1 ? label : label.charAt(0).toUpperCase() + label.slice(1);
-  const errors = group.items.some(item => item.kind === "tool"
-    ? item.isError : item.nestedTools.some(tool => tool.isError));
+  const latest = group.items[group.items.length - 1];
+  const errors = latest?.done && (latest.kind === "tool" ? latest.isError
+    : latest.nestedTools[latest.nestedTools.length - 1]?.isError);
 
   return (
     <div className="activity-row">

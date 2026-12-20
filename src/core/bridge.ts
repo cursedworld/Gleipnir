@@ -1,3 +1,4 @@
+import type { LineStats } from "./checkpoints";
 export interface ReadTextResult {
   content: string;
   total_lines: number;
@@ -80,7 +81,8 @@ export interface HostBridge {
   getHomeDir?(): Promise<string>;
 
   fsReadText(path: string, startLine?: number, endLine?: number): Promise<ReadTextResult>;
-  fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean, atomic?: boolean): Promise<void>;
+  fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean, atomic?: boolean,
+    onStats?: (lines: LineStats) => void): Promise<void>;
   fsListDir(path: string): Promise<DirEntry[]>;
   fsStat(path: string): Promise<FileStat>;
   fsRemoveFile(path: string): Promise<void>;
@@ -117,7 +119,7 @@ export interface HostBridge {
   onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn>;
 
   systemResources?(): Promise<import("./resourceGuard").Resources>;
-  modelStart(scriptPath: string, args: string[]): Promise<number>;
+  modelStart(scriptPath: string, args: string[], writeLogs?: boolean): Promise<number>;
   modelStop(): Promise<boolean>;
   modelLogTail(lines?: number): Promise<string>;
 

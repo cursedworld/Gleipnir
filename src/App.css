@@ -777,6 +777,41 @@ body,
   padding-left: 12px;
 }
 
+.edit-summary {
+  max-width: 580px;
+  width: 100%;
+  border: 1px solid #2b2b31;
+  border-radius: 12px;
+  font-size: 13px;
+  overflow: hidden;
+  background: #19191c;
+}
+.edit-summary header, .edit-summary button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.edit-summary header { justify-content: space-between; border-bottom: 1px solid #28282d; padding: 5px; }
+.edit-summary button {
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 10px;
+  text-align: left;
+  cursor: pointer;
+}
+.edit-summary header button:first-child { flex-wrap: wrap; }
+.edit-summary header button:last-child, .edit-summary svg { color: var(--text-muted); flex-shrink: 0; }
+.edit-summary button:disabled { opacity: .55; cursor: default; }
+.edit-summary button:hover:enabled { background: #303036; }
+.edit-summary .edit-file { width: 100%; padding-inline: 15px; }
+.edit-summary .edit-more { width: calc(100% - 8px); margin: 4px; background: #28282d; padding-left: 34px; }
+.edit-caption::first-letter { text-transform: uppercase; }
+.edit-summary small { display: block; padding: 8px 15px; overflow-wrap: anywhere; }
+.edit-bars { margin-left: auto; min-width: 58px; display: flex; gap: 2px; }
+.edit-bars i { height: 3px; border-radius: 2px; background: var(--ok); }
 .activity-row { min-width: 0; }
 .activity-toggle {
   display: flex;
@@ -884,6 +919,17 @@ body,
   background: rgba(251, 191, 36, 0.14);
   color: var(--warn);
 }
+
+.script-preview, .script-preview pre {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  font: 12px/1.55 var(--mono);
+}
+.script-preview:empty { display: none; }
+.script-preview code { display: block; padding: 4px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.script-before { background: #361e25; color: #ffb6b6; }
+.script-after { background: #142e27; color: #a2eac8; }
 
 .tool-card-body {
   border-top: 1px solid var(--border);
@@ -2251,9 +2297,10 @@ body,
 }
 
 /* Local model hardware monitor */
-.hw-grid {
+.hw-response { grid-column: 1 / -1; }
+.hw-grid, .hw-response {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
   gap: 7px;
 }
 

@@ -44,6 +44,7 @@ import { DEFAULT_MODEL_CONFIG, ModelManager, type ModelStatusSnapshot } from "..
 import { recordResponse, sampleHardware, startBasaltMonitor } from "../core/basaltMetrics";
 import { fetchStrataMetrics, type StrataMetricsSnapshot } from "../core/strataMetrics";
 import {
+  taskEffort,
   applyProfileToModelSettings,
   basaltProfile,
   samePack,
@@ -63,6 +64,7 @@ import {
   createSkillSearchTool,
   formatSkillsForPrompt,
   skillBudget,
+  searchSkills,
   getSkillRootsForWorkspace,
   loadSkills,
   skillRootRevision,
@@ -105,6 +107,8 @@ const approvalStatesByChat = new Map<string, ApprovalState>();
 function syncModelManagerConfig(m: AppSettings["model"]): void {
   modelManager.updateConfig({
     provider: m.provider,
+    writeLogs: m.writeLogs,
+    basaltLogs: m.basaltLogs,
     minRamMiB: m.minRamMiB,
     minVramMiB: m.minVramMiB,
     modelIdOverride: m.modelIdOverride,
@@ -142,6 +146,8 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
 function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model"]): boolean {
   return (
     a.provider !== b.provider ||
+    a.writeLogs !== b.writeLogs ||
+    (a.provider === "basalt" && a.basaltLogs !== b.basaltLogs) ||
     a.basaltModelPath !== b.basaltModelPath ||
     a.fastRouting !== b.fastRouting ||
     a.scriptPath !== b.scriptPath ||
@@ -198,7 +204,8 @@ interface AppStoreState {
   checkpointBusy: boolean;
   checkpointId: string | null;
   checkpointRevision: number;
-  showCheckpoint: (id: string) => void;
+  checkpointPath?: string;
+  showCheckpoint: (id: string, path?: string) => void;
   resources: Resources | null;
   guardAlert: string | null;
   refreshResources: () => Promise<void>;
@@ -218,6 +225,7 @@ interface AppStoreState {
   modelStatus: ModelStatusSnapshot;
   monitorMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
+  responseTiming?: { prepMs: number; firstTokenMs?: number; textMs?: number; cached?: number };
   performanceSamples: LlmMetrics[];
   liveTps: number;
   liveGeneratedTokens: number;
@@ -367,7 +375,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   checkpointBusy: false,
   checkpointId: null,
   checkpointRevision: 0,
-  showCheckpoint: (id) => set((s) => ({
+  showCheckpoint: (id, checkpointPath) => set((s) => ({
+    checkpointPath,
     rightPanelOpen: true, rightTab: "changes", checkpointId: id,
     checkpointRevision: s.checkpointRevision + 1,
   })),
@@ -449,7 +458,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     modelManager.subscribe((status) => {
       if (status.state !== "ready") {
-        set({ modelStatus: status, monitorMetrics: null, performanceSamples: [], lastTps: 0 });
+        set({ modelStatus: status, monitorMetrics: null, responseTiming: undefined, performanceSamples: [], lastTps: 0 });
       } else {
         const { settings, monitorMetrics, resources } = get();
         if (settings.model.provider === "basalt" && !monitorMetrics) {
@@ -701,6 +710,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   sendMessage: (rawText, attachments = [], options = {}) => withRunLock(get, set, async (controller) => {
+    const sentAt = performance.now();
     const text = rawText.trim();
     if (!text && attachments.length === 0) return;
     const { planItemId, resume } = options;
@@ -734,7 +744,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     await chatContextReady;
-    await get().reloadSkills(true);
     if (controller.signal.aborted) return;
     const state0 = get();
     const conv0 = state0.activeConversation;
@@ -877,14 +886,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     options.onAccepted?.();
     const settings = get().settings;
+    const [initialMemory, report] = await Promise.all([
+      loadMemoryBundle(bridge, convUpdated.workspacePath, convUpdated.pinnedMemory ?? ""),
+      history && settings.smartContext && task
+        ? projectIndex(convUpdated.workspacePath, task.slice(0, 4096)).catch(() => undefined)
+        : undefined,
+      get().reloadSkills(true),
+    ]);
     const skills = get().skills;
     const skillsPrompt = formatSkillsForPrompt(skills,
-      skillBudget(settings.model.maxContext, settings.smartContext), task);
-    const initialMemory = await loadMemoryBundle(
-      bridge,
-      convUpdated.workspacePath,
-      convUpdated.pinnedMemory ?? "",
-    );
+      skillBudget(settings.model.maxContext, settings.smartContext), settings.smartContext ? "" : task);
     set({ memoryBundle: initialMemory });
 
     const extraTools = [
@@ -902,23 +913,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         },
       }),
     ];
-    let projectContext = "";
-    let environment: string | undefined;
-    if (history) {
-      extraTools.push(createIndexTool());
-      if (settings.smartContext && task) {
-        try {
-          const report = await projectIndex(convUpdated.workspacePath, task.slice(0, 4096));
-          environment = report.environment?.join(" · ");
-          projectContext = formatIndex({ ...report, hits: report.hits.slice(0, 8) },
-            Math.min(3800, Math.floor(settings.model.maxContext * 0.12)));
-        } catch {
-          // An unavailable workspace must not prevent chatting or manual search.
-        }
-      }
-    }
+    const environment = report?.environment?.join(" · ");
+    const projectContext = report ? formatIndex({ ...report, hits: report.hits.slice(0, 8) },
+      Math.min(3800, Math.floor(settings.model.maxContext * 0.12))) : "";
+    if (history) extraTools.push(createIndexTool());
     if (settings.webSearchEnabled) {
       extraTools.push(...createWebTools());
+    }
+    const hints: string[] = [];
+    if (settings.smartContext && skillsPrompt.omittedCount) {
+      const related = searchSkills(skills, task.slice(0, 500), 4)
+        .filter(s => !skillsPrompt.included.some(i => i.name === s.name));
+      if (related.length) hints.push("Try skill_search for " + related.map(s => s.name).join(", "));
     }
     let mcpSection = "";
     if (effectiveMode !== "plan" && mcpHub.hasReadyServers()) {
@@ -926,6 +932,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const catalog = planMcp(mcpHub.listAllTools(), task, settings.model.maxContext, mcpHub);
         extraTools.push(...catalog.tools);
         mcpSection = catalog.section;
+        if (catalog.hint) hints.push(catalog.hint);
       } else {
         extraTools.push(...createMcpDirectTools(mcpHub, 40), createCallMcpTool(mcpHub));
         mcpSection = mcpHub.describeForPrompt();
@@ -938,6 +945,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       approvalStatesByChat.set(convUpdated.id, approvalState);
     }
 
+    let timing: AppStoreState["responseTiming"];
+    let firstRequest = true;
     let visionNoticeEmitted = false;
     let reportedError = false;
 
@@ -951,13 +960,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         },
       }));
     };
+    // Tool calls run sequentially. Capture the originating row before any
+    // asynchronous checkpoint probe, even for a nested subagent.
+    const markAction = (patch: (a: TurnActivity) => TurnActivity) => {
+      const row = [...get().activeConversation.uiItems].reverse()
+        .find(item => (item.kind === "tool" || item.kind === "subagent") && !item.done);
+      if (!row) return;
+      set(({ activeConversation }) => ({
+        activeConversation: { ...activeConversation, uiItems: activeConversation.uiItems.map(item =>
+          item.id === row.id && (item.kind === "tool" || item.kind === "subagent")
+            ? { ...item, action: patch(item.action ?? { commands: 0, servers: [] }) } : item) },
+      }));
+    };
     let edits: ReturnType<typeof trackEdits> | undefined;
     const handleEvent = (ev: AgentEvent) => {
       switch (ev.type) {
         case "text-delta":
+          if (timing && timing.textMs === undefined && ev.delta.trim()) {
+            timing = { ...timing, textMs: performance.now() - sentAt };
+            set({ responseTiming: timing });
+          }
           set((s) => ({ streamingText: s.streamingText + ev.delta }));
           break;
         case "stream-stats":
+          if (firstRequest && timing && timing.firstTokenMs === undefined && ev.ttftMs != null) {
+            timing = { ...timing, firstTokenMs: ev.ttftMs };
+            set({ responseTiming: timing });
+          }
           set({
             liveTps: ev.liveTps,
             liveGeneratedTokens: ev.generatedTokens,
@@ -994,13 +1023,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }));
           break;
         case "command-started":
+          markAction(a => ({ ...a, commands: a.commands + 1 }));
           updateActivity(a => ({ ...a, commands: a.commands + 1 }));
           break;
         case "mcp-used":
+          markAction(a => ({ ...a, servers: [...a.servers, ev.server] }));
           updateActivity(a => a.servers.includes(ev.server) ? a : { ...a, servers: [...a.servers, ev.server] });
           break;
         case "file-written":
-          void edits?.written(ev.path);
+          markAction(a => ({
+            ...a, paths: [...(a.paths ?? []), ev.path.replace(/\\/g, "/")],
+            writtenLines: ev.lines && {
+              added: (a.writtenLines?.added ?? 0) + ev.lines.added,
+              removed: (a.writtenLines?.removed ?? 0) + ev.lines.removed,
+              partial: !!a.writtenLines?.partial || ev.lines.partial,
+            },
+          }));
+          if (!ev.lines) void edits?.written(ev.path);
           break;
         case "tool-start":
           set((s) => ({
@@ -1186,6 +1225,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           void get().reloadMemory();
           break;
         case "usage":
+          if (firstRequest && timing) {
+            firstRequest = false;
+            timing = { ...timing, firstTokenMs: ev.metrics.ttftMs ?? timing.firstTokenMs, cached: ev.metrics.cachedTokens };
+            set({ responseTiming: timing });
+          }
           set(s => ({
             lastTps: ev.metrics.decodeTps,
             monitorMetrics: s.settings.model.provider === "basalt" && s.monitorMetrics
@@ -1279,6 +1323,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         skillsSection: skillsPrompt.text,
         smartContext: settings.smartContext,
         projectContext,
+        discoveryHints: hints.join("\n").slice(0, 500),
         environment,
         mcpSection: mcpSection || undefined,
         memorySection: initialMemory.promptSection || undefined,
@@ -1301,7 +1346,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         topP: settings.model.topP,
         topK: settings.model.topK,
         minP: settings.model.minP,
-        reasoningEffort: settings.model.thinkingEffort,
+        reasoningEffort: taskEffort(settings.model.thinkingEffort, task, effectiveMode === "plan"),
+        onRequest: () => {
+          if (timing) return;
+          timing = { prepMs: performance.now() - sentAt };
+          set({ responseTiming: timing });
+        },
         reasoningBudgetTokens: settings.model.reasoningBudgetTokens,
         modelSupportsVision:
           settings.model.provider === "strata"
@@ -1353,8 +1403,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     edits?.close();
     if (history && checkpointId) {
       try {
-        const { count, skipped, lines } = await history.finish(checkpointId);
-        updateActivity(a => ({ ...a, changes: count ? { count, lines, checkpointId } : undefined }));
+        const { count, skipped, lines, files } = await history.finish(checkpointId);
+        updateActivity(a => ({ ...a, changes: count ? { count, lines, files, checkpointId } : undefined }));
         if (!count) checkpointId = undefined;
         else if (completed && settings.selfReview && effectiveMode !== "plan") reviewId = checkpointId;
         if (count || skipped) {
@@ -1596,7 +1646,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     syncModelManagerConfig(next.model);
     set({
       settings: next,
-      performanceSamples: [], lastTps: 0,
+      responseTiming: undefined, performanceSamples: [], lastTps: 0,
       pendingRestartForContext: false,
       monitorMetrics: null,
     });

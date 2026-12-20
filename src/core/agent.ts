@@ -185,10 +185,12 @@ export interface RunAgentOptions {
   skillsSection?: string;
   smartContext?: boolean;
   projectContext?: string;
+  discoveryHints?: string;
   environment?: string;
   mcpSection?: string;
   memorySection?: string;
   autoLearnEnabled?: boolean;
+  onRequest?: () => void;
   getMemorySection?: () => Promise<string>;
   extraTools?: AgentTool[];
   toolFilter?: (tool: AgentTool) => boolean;
@@ -201,7 +203,7 @@ export interface RunAgentOptions {
   topP?: number;
   topK?: number;
   minP?: number;
-  reasoningEffort?: ThinkingEffort;
+  reasoningEffort?: Exclude<ThinkingEffort, "auto">;
   reasoningBudgetTokens?: number;
   modelSupportsVision?: boolean;
   visionTokensPerImage?: number;
@@ -442,7 +444,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           messages: msgs, saved: 0, files: 0,
           used: estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens,
         })
-      : createContextSelector(maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "");
+      : createContextSelector(maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "", opts.discoveryHints);
 
     let anchoredServerPromptTokens: number | null = null;
     let anchoredHeuristicAtPrompt = 0;
@@ -522,6 +524,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         opts.reasoningEffort,
       );
 
+      opts.onRequest?.();
       const res = await opts.llm.chatCompletion({
         baseUrl: opts.baseUrl,
         model: opts.model,

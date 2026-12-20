@@ -22,7 +22,13 @@ export interface LineStats {
   partial: boolean;
 }
 
+export interface FileEdit {
+  path: string;
+  lines: LineStats;
+}
+
 export interface ChangeSummary {
+  files?: FileEdit[];
   count: number;
   lines: LineStats;
   checkpointId?: string;

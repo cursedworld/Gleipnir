@@ -198,7 +198,8 @@ mod tests {
     use std::env;
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = env::temp_dir().join(format!("gleipnir_search_{}_{}", name, uuid::Uuid::new_v4()));
+        let dir =
+            env::temp_dir().join(format!("gleipnir_search_{}_{}", name, uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

@@ -17,6 +17,7 @@ function ProjectChanges({ workspace }: { workspace: string }) {
   const api = useMemo(() => checkpoints(workspace), [workspace]);
   const running = useAppStore((s) => s.isRunning || s.checkpointBusy);
   const requested = useAppStore((s) => s.checkpointId);
+  const requestedPath = useAppStore(s => s.checkpointPath);
   const revision = useAppStore((s) => s.checkpointRevision);
   const [items, setItems] = useState<Checkpoint[]>([]);
   const [id, setId] = useState("");
@@ -48,7 +49,11 @@ function ProjectChanges({ workspace }: { workspace: string }) {
       if (!active) return;
       setItems(list);
       const match = list.find((s) => s.id === requested);
-      if (requested && !match) setError(t("changes.expired"));
+      if (requested && !match) {
+        setError(t("changes.expired"));
+        setLoading(false);
+        return;
+      }
       setId(match?.id ?? list[0]?.id ?? "");
       if (!list.length) setLoading(false);
     }).catch((e) => {
@@ -66,11 +71,11 @@ function ProjectChanges({ workspace }: { workspace: string }) {
     api.changes(id).then((rows) => {
       if (!active) return;
       setChanges(rows);
-      setFile(rows[0]);
+      setFile((id === requested && rows.find(row => row.path === requestedPath)) || rows[0]);
     }).catch((e) => { if (active) setError(String(e)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [id, api, items]);
+  }, [id, api, items, requested, requestedPath]);
 
   useEffect(() => {
     let active = true;
@@ -158,9 +163,10 @@ function ProjectChanges({ workspace }: { workspace: string }) {
         <div className="snap-pick">
           <select className="text-input" aria-label={t("changes.title")} value={id} disabled={dirty}
             onChange={(e) => { setId(e.target.value); setError(""); }}>
+            {!id && <option disabled value="">—</option>}
             {items.map((s) => <option key={s.id} value={s.id}>{format(s)}</option>)}
           </select>
-          <button className="icon-btn" disabled={running || dirty} title={t("changes.delete")}
+          <button className="icon-btn" disabled={running || dirty || !id} title={t("changes.delete")}
             onClick={async () => {
               if (await ask(t("changes.deleteAsk"), { kind: "warning" })) {
                 await perform(async () => { await api.remove(id); return null; });
@@ -170,7 +176,7 @@ function ProjectChanges({ workspace }: { workspace: string }) {
       )}
       {!!current?.skipped && <div className="guard-warning">{t("changes.skipped", { n: current.skipped })}</div>}
       {loading ? <div className="empty-pane">{t("changes.loading")}</div> :
-        !file ? <div className="empty-pane">{t(items.length ? "changes.clean" : "changes.empty")}</div> :
+        !file && error ? null : !file ? <div className="empty-pane">{t(items.length ? "changes.clean" : "changes.empty")}</div> :
           <>
             <div className="snap-heading">
               <span>{t("changes.summary", { n: changes.length })}</span>

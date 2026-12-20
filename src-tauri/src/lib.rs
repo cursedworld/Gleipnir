@@ -1,10 +1,10 @@
 mod basalt;
 mod checkpoints;
-mod project_index;
-mod resources;
 pub mod fs;
 pub mod mcp;
 pub mod model;
+mod project_index;
+mod resources;
 pub mod search;
 pub mod shell;
 
@@ -16,8 +16,7 @@ fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app_data_dir: {}", e))?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Failed to create app_data_dir: {}", e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create app_data_dir: {}", e))?;
     Ok(dir.to_string_lossy().to_string())
 }
 

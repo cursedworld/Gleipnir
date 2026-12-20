@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -218,10 +218,14 @@ pub async fn fs_write_text(
     overwrite: Option<bool>,
     append: Option<bool>,
     atomic: Option<bool>,
-) -> Result<(), String> {
+    track: Option<bool>,
+) -> Result<Option<crate::checkpoints::LineStats>, String> {
     let ow = overwrite.unwrap_or(false);
     let ap = append.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
+        let stats = track
+            .unwrap_or(false)
+            .then(|| crate::checkpoints::LineStats::for_write(Path::new(&path), &content, ap));
         if atomic.unwrap_or(false) {
             if !ow || ap {
                 return Err("Atomic writes require overwrite without append".into());
@@ -229,7 +233,8 @@ pub async fn fs_write_text(
             atomic_write(Path::new(&path), content.as_bytes())
         } else {
             write_text_impl(&path, &content, ow, ap)
-        }
+        }?;
+        Ok(stats)
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?

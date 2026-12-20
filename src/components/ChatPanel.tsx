@@ -4,7 +4,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
 import { groupTimeline } from "../core/activity";
-import { ActivityRow } from "./ActivityRow";
+import { EditSummary } from "./EditSummary";
+import { ActivityRow, ScriptPreview } from "./ActivityRow";
 import { ReviewCard } from "./ReviewCard";
 import { findSafeCompactionSplit } from "../core/context";
 import { computeContextBreakdown, liveBreakdown } from "../core/contextBreakdown";
@@ -176,6 +177,7 @@ const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = 
           </span>
           <span className="caret">{expanded ? "▾" : "▸"}</span>
         </button>
+        {!expanded && <ScriptPreview item={item} />}
         {imgEntries.length > 0 && (
           <div className="tool-result-images">
             {imgEntries.map((entry, idx) => (
@@ -942,6 +944,8 @@ export const ChatPanel: React.FC = () => {
 
           {timeline.map((item) => item.kind === "activity" ? (
             <ActivityRow key={item.id} group={item} onReview={openChanges} renderCard={actionCard} />
+          ) : item.kind === "edits" ? (
+            <EditSummary key={item.id} changes={item.changes} />
           ) : (
             <TimelineItemRow
               key={item.id}
