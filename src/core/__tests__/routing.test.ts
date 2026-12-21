@@ -157,3 +157,72 @@ it("never exposes hidden MCP calls via load_tools and requires approval even in 
   expect(approval).toHaveBeenCalledOnce();
   expect(s.hub.callToolRich).not.toHaveBeenCalled();
 });
+
+it("isolates project settings, honors opt-in feedback and ranks ambiguous tasks by role and project",()=>{
+  const pool=skills.map(s=>({...s,id:skillId(s.name),version:"v1"}));
+  const pref={ [skillId("rust-debug")]:{rating:{version:"v1",value:1 as const}} };
+  const base={task:"исправь ошибку",role:"main" as const,prefs:pref};
+  const first=(context:Parameters<typeof rank>[1])=>rank(pool,context)[0].item.name;
+  expect(first({...base,environment:"Python"})).toBe("python-debug");
+  expect(first({...base,environment:"Python",remember:true})).toBe("rust-debug");
+  pref[skillId("rust-debug")].rating.version="v0";
+  expect(first({...base,environment:"Python",remember:true})).toBe("python-debug");
+  expect(first({...base,prefs:{[skillId("rust-debug")]:{pin:true}}})).toBe("rust-debug");
+  expect(first({task:"git review",role:"review"})).toBe("git-review");
+});
+it("caps a large trusted skill and makes no extra reads in suggestion mode",async()=>{
+  const body="safe reference ".repeat(3000);
+  const s=setup({bridge:{fsReadText:vi.fn(async()=>({content:body,total_lines:1}))}});
+  s.prefs[skillId(skills[0].name)]={trust:await skillVersion(skills[0],body)};
+  s.input.mode="suggest";
+  const hint=await s.route("main","main","$unity-audio",8192);
+  expect(s.input.bridge.fsReadText).not.toHaveBeenCalled();
+  expect(hint.skills).toContain("SKILL.md");
+  s.input.mode="auto";
+  const result=await s.route("main","main","$unity-audio",8192);
+  expect(result.skills).toContain('"truncated":true');
+  expect(estimateTokens(result.skills)).toBeLessThanOrEqual(409);
+  expect(s.input.bridge.fsReadText).toHaveBeenCalledOnce();
+});
+it("passes only the trusted read to a real worker loop, preserving the task and reviewer evidence",async()=>{
+  const s=setup();
+  s.prefs[op]={trust:await toolVersion(read)};
+  const task="Check the scene in Unity. Never edit files.";
+  let main=0,worker=0,review=0;
+  const answer=(content:string,name?:string,args?:object)=>({content,reasoningContent:"",finishReason:"stop",
+    metrics:{},usage:{completionTokens:1,promptTokens:1,totalTokens:2},
+    toolCalls:name?[{id:"a",name,argumentsRaw:JSON.stringify(args)}]:[]});
+  const llm={chatCompletion:async(request:{messages:{content:string}[];tools:{function:{name:string}}[]})=>{
+    const names=request.tools.map(t=>t.function.name);
+    const input=JSON.stringify(request.messages);
+    if(input.includes("Subagent Role: search")){
+      worker++;
+      expect(names).toContain("mcp__UnityMCP__get_scene");
+      expect(names).not.toContain("mcp__UnityMCP__delete_scene");
+      expect(names).not.toContain("run_command");
+      return worker===1?answer("","mcp__UnityMCP__get_scene",{}):answer("read scene");
+    }
+    if(input.includes("Subagent Role: review")){
+      expect(input).toContain(task);
+      expect(input).toContain("sample diff");
+      expect(names).not.toContain("call_mcp_tool");
+      review++;
+      return answer("reviewed");
+    }
+    expect(input).toContain(task);
+    main++;
+    if(main===1)return answer("","background_task",{Action:"start",Role:"search",Prompt:"Read Unity scene"});
+    if(main===2)return answer("","background_task",{Action:"start",Role:"review",Prompt:"Verify changes"});
+    if(main===3)return answer("","background_task",{Action:"wait"});
+    expect(input).toContain("reviewed");
+    return answer("verified");
+  }};
+  const result=await runAgent({llm:llm as never,bridge:{} as never,baseUrl:"mock",model:"mock",conversationId:"t",
+    workspacePath:"X:/",artifactsDir:"",mode:"auto",task,messages:[{role:"user",content:task}],
+    criticContext:async()=>"sample diff",route:s.route,turnId:"test",intelligence:"off"});
+  expect(result.finalText).toBe("verified");
+  expect(worker).toBe(2);
+  expect(review).toBe(1);
+  expect(s.hub.callToolRich).toHaveBeenCalledOnce();
+  expect(s.traces["test/t1"].items.find(i=>i.id===op)?.state).toBe("returned");
+});
