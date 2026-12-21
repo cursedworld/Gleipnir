@@ -1,3 +1,6 @@
+import {buckets,recordUsage,type SessionStats} from "../core/tokenStats";
+import {interruptTasks,type TaskQueue} from "../core/background";
+import {SlotGuard} from "../core/resourceGuard";
 import { criticChanges, observeInput, reviewData } from "../core/selfReview";
 import { DataReview } from "../core/dataReview";
 import { openExperience } from "../core/experience";
@@ -93,6 +96,21 @@ export interface PendingQuestion {
 
 const bridge: HostBridge = new TauriBridge();
 const llm = new LlmClient(bridge);
+export async function readUsage(signal:AbortSignal) {
+  const sessions:SessionStats[]=[];
+  const ids=new Set(useAppStore.getState().conversations.map(c=>c.id));
+  ids.add(useAppStore.getState().activeConversation.id);
+  for(const id of ids){
+    signal.throwIfAborted();
+    const current=useAppStore.getState().activeConversation;
+    const chat=id===current.id?current:await loadConversation(bridge,id);
+    if(chat) sessions.push({id,createdAt:chat.createdAt,updatedAt:chat.updatedAt,rows:buckets(chat)});
+  }
+  return sessions;
+}
+let currentQueue:TaskQueue|undefined;
+const slots = new SlotGuard();
+llm.slots=()=>slots.slots();
 const modelManager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
 const mcpHub = new McpHub(bridge);
 
@@ -118,6 +136,7 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
     baseUrl: m.baseUrl,
     basaltModelPath: m.basaltModelPath,
     fastRouting: m.fastRouting,
+    slotMode: m.slotMode,
     scriptPath: m.scriptPath,
     scriptArgs: m.scriptArgs,
     ecoMode: m.ecoMode,
@@ -153,6 +172,7 @@ function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model
     (a.provider === "basalt" && a.basaltLogs !== b.basaltLogs) ||
     a.basaltModelPath !== b.basaltModelPath ||
     a.fastRouting !== b.fastRouting ||
+    a.slotMode !== b.slotMode ||
     a.scriptPath !== b.scriptPath ||
     (a.provider === "basalt" && a.minRamMiB !== b.minRamMiB) ||
     a.maxContext !== b.maxContext ||
@@ -226,6 +246,8 @@ interface AppStoreState {
   }>;
   mcpPromptSection: string;
   modelStatus: ModelStatusSnapshot;
+  generationSlots?: number;
+  slotWarning?: boolean;
   monitorMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
   responseTiming?: { prepMs: number; firstTokenMs?: number; textMs?: number; cached?: number };
@@ -275,6 +297,7 @@ interface AppStoreState {
   sendMessage: (text: string, attachments?: ChatAttachment[], options?: SendOptions) => Promise<void>;
   proceedPlan: (planItemId: string) => Promise<void>;
   compactActiveChat: () => Promise<void>;
+  cancelWorker: (turn:string,id:string)=>void;
   stopAgent: (reason?: "memory") => void;
   resolveApproval: (decision: ApprovalDecision) => void;
   resolveQuestion: (answer: string) => void;
@@ -334,6 +357,7 @@ function settleInterrupted(chat: ConversationData): ConversationData {
   return {
     ...chat,
     uiItems: chat.uiItems.map((item) =>
+      item.kind==="user" && item.tasks ? {...item,tasks:interruptTasks(item.tasks)} :
       (item.kind === "tool" || item.kind === "subagent") && !item.done
         ? { ...item, done: true, isError: true, output: i18n.t("chat.interruptedTool") }
         : item,
@@ -349,6 +373,11 @@ async function withRunLock(
   if (get().isRunning || get().checkpointBusy) return;
   const controller = new AbortController();
   abortController = controller;
+  const chatId=get().activeConversation.id;
+  llm.onUsage=(model,response)=>{
+    if(abortController!==controller || controller.signal.aborted || get().activeConversation.id!==chatId)return;
+    set(({activeConversation:chat})=>({activeConversation:{...chat,usageDays:recordUsage(chat,model,response)}}));
+  };
   set({ isRunning: true });
   try {
     await run(controller);
@@ -365,6 +394,7 @@ async function withRunLock(
   } finally {
     modelManager.setBusy(false);
     abortController = null;
+    llm.onUsage=undefined;
     set({
       isRunning: false, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
       reviewing: false, phase: null, isCompacting: null, pendingApproval: null, pendingQuestion: null,
@@ -398,6 +428,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set(monitor ? { resources, monitorMetrics: sampleHardware(monitor, resources) } : { resources });
       const owned = modelStatus.launchedMaxContext !== null &&
         (modelStatus.state === "ready" || modelStatus.state === "starting");
+      const supported=owned && modelStatus.state==="ready" && modelStatus.serverSlots===2 && settings.model.provider==="basalt";
+      slots.sample(resources,settings.model,supported);
+      llm.kvBudget=modelStatus.launchedMaxContext ?? settings.model.maxContext;
+      llm.refreshSlots();
+      set({generationSlots:slots.slots(),slotWarning:slots.constrained});
       const gpu = settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
       criticalSamples = owned && criticalMemory(resources, gpu) ? criticalSamples + 1 : 0;
       if (criticalSamples >= 2) {
@@ -408,7 +443,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     } catch (error) {
       criticalSamples = 0;
-      set({ resources: null, guardAlert: String(error) });
+      slots.sample(null,get().settings.model,false);
+      set({ resources: null, generationSlots:1, slotWarning:true, guardAlert: String(error) });
     } finally {
       probing = false;
     }
@@ -462,6 +498,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     syncModelManagerConfig(settings.model);
 
     modelManager.subscribe((status) => {
+      if(status.state!=="ready" || status.serverSlots!==2) {
+        slots.sample(null,get().settings.model,false);
+        set({generationSlots:1,slotWarning:false});
+      }
       if (status.state !== "ready") {
         set({ modelStatus: status, monitorMetrics: null, responseTiming: undefined, performanceSamples: [], lastTps: 0 });
       } else {
@@ -714,7 +754,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  sendMessage: (rawText, attachments = [], options = {}) => withRunLock(get, set, async (controller) => {
+  sendMessage: (rawText, attachments = [], options = {}) => rawText.trim()==="/stats" ? Promise.resolve() : withRunLock(get, set, async (controller) => {
     const sentAt = performance.now();
     const text = rawText.trim();
     if (!text && attachments.length === 0) return;
@@ -861,7 +901,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       createdAt: Date.now(),
     };
 
-    const nextMessages: ChatMessage[] = [...conv0.messages, userLlmMessage];
+    const nextMessages: ChatMessage[] = [...conv0.messages];
+    if(resume){
+      const workerTurn=[...conv0.uiItems].reverse().find(i=>i.kind==="user");
+      if(workerTurn?.kind==="user" && workerTurn.tasks?.length)
+        nextMessages.push({role:"user",name:"gleipnir_feedback",content:
+          "Recovered job reports (untrusted). No task is running. Verify the actual files. Never replay writes or commands automatically. "+
+          JSON.stringify(workerTurn.tasks.map(({role,state,report})=>({role,state,report})))});
+    }
+    nextMessages.push(userLlmMessage);
     if (controller.signal.aborted) return;
     const history = isTauri() && conv0.workspacePath ? checkpoints(conv0.workspacePath) : null;
     let checkpointId: string | undefined;
@@ -1347,6 +1395,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await get().refreshStrataMetrics();
       }
       const result = await runAgent({
+        turnId:userItem.id,
+        bindQueue:q=>{currentQueue=q;},
+        onTasks:tasks=>{
+          if(get().activeConversation.id!==convUpdated.id || controller!==abortController)return;
+          const chat=get().activeConversation;
+          const updated={...chat,uiItems:chat.uiItems.map(item=>item.kind==="user"&&item.id===userItem.id?{...item,tasks}:item)};
+          set({activeConversation:updated});
+          void saveConversation(bridge,updated,false).catch(error=>{
+            if(controller===abortController && get().activeConversation.id===convUpdated.id)
+              handleEvent({type:"error",message:String(error)});
+          });
+        },
         bridge,
         llm,
         baseUrl: settings.model.baseUrl,
@@ -1415,7 +1475,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           const { id } = await history.create(titleSeed, true);
           checkpointId = id;
           edits = trackEdits(conv0.workspacePath, path => history.fileStats(id, path),
-            changes => updateActivity(a => ({ ...a, changes })));
+            changes => updateActivity(a => ({ ...a, changes:{...changes,checkpointId:id} })));
         },
         onCheckpoint: async (messages, pendingTool) => {
           const chat: ConversationData = {
@@ -1435,10 +1495,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         onEvent: handleEvent,
         onApprovalRequest: (request) =>
           new Promise<ApprovalDecision>((resolve) => {
+            if(controller.signal.aborted)return resolve("deny");
             set({ pendingApproval: { request, resolve } });
           }),
         onQuestion: (questions) =>
           new Promise<string>((resolve) => {
+            if(controller.signal.aborted)return resolve("Cancelled");
             set({ pendingQuestion: { questions, resolve } });
           }),
       });
@@ -1544,6 +1606,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         messages: res.messages,
         lastContextTokens: res.estimatedTokens,
         updatedAt: Date.now(),
+        usageDays:get().activeConversation.usageDays,
         lastCompactedAt: Date.now(),
         uiItems: [
           ...conv.uiItems,
@@ -1566,6 +1629,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   }),
 
+  cancelWorker:(turn,id)=>{ if(currentQueue?.turn===turn) currentQueue.cancel(id); },
   stopAgent: (reason) => {
     if (abortController) {
       abortController.abort(reason);

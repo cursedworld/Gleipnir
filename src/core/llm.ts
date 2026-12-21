@@ -1,3 +1,4 @@
+import {RequestPool} from "./scheduler";
 import type { HostBridge } from "./bridge";
 import type { ThinkingEffort } from "./settings";
 import { extractFallbackToolCalls, type ParsedToolCall } from "./toolParse";
@@ -47,6 +48,7 @@ export interface LlmMetrics {
   decodeTps: number;
   engineSpeed?: boolean;
   cachedTokens?: number;
+  cacheWriteTokens?: number;
   prefillTps?: number;
   draftAcceptedPercent?: number;
   drafts?: { accepted: number; offered: number };
@@ -168,7 +170,7 @@ export interface SseAccumulator {
   content: string;
   reasoningContent: string;
   toolCallsByIndex: Map<number, { id: string; name: string; argumentsRaw: string }>;
-  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
+  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: {cached_tokens?:number}; cache_creation_input_tokens?:number; cache_read_input_tokens?:number } | null;
   finishReason: string | null;
   firstTokenAtMs: number | null;
   streamedChars: number;
@@ -228,7 +230,7 @@ export function processSseDataLine(
       finish_reason?: string | null;
     }>;
     timings?: EngineTimings;
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: {cached_tokens?:number}; cache_creation_input_tokens?:number; cache_read_input_tokens?:number };
   };
 
   try {
@@ -300,14 +302,24 @@ export function processSseDataLine(
 
 export class LlmClient {
   private readonly bridge: HostBridge;
-  private readonly mutex = new AsyncMutex();
+  private readonly pool = new RequestPool(()=>this.slots(),()=>this.kvBudget);
+  slots:()=>number = ()=>1;
+  kvBudget=Infinity;
+  onUsage?: (model:string, response:LlmResponse)=>void;
+  refreshSlots(){this.pool.pump();}
 
   constructor(bridge: HostBridge) {
     this.bridge = bridge;
   }
 
   async chatCompletion(opts: LlmCallOptions): Promise<LlmResponse> {
-    return this.mutex.runExclusive(() => this.chatCompletionUnlocked(opts, false));
+    const report=this.onUsage;
+    const cost=Math.ceil(estimateTokens(JSON.stringify([opts.messages,opts.tools]))*1.2)+(opts.maxTokens ?? 16384);
+    return this.pool.run(cost,opts.signal,async ()=>{
+      const response=await this.chatCompletionUnlocked(opts,false);
+      report?.(opts.model,response);
+      return response;
+    });
   }
 
   private async chatCompletionUnlocked(
@@ -412,6 +424,9 @@ export class LlmClient {
     };
 
     if (reader) {
+      const cancel=()=>{void reader.cancel().catch(()=>{});};
+      opts.signal?.addEventListener("abort",cancel,{once:true});
+      if(opts.signal?.aborted)cancel();
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
       try {
@@ -435,6 +450,7 @@ export class LlmClient {
           maybeEmitStats(now, true);
         }
       } finally {
+        opts.signal?.removeEventListener("abort",cancel);
         reader.releaseLock();
         flush();
       }
@@ -450,6 +466,7 @@ export class LlmClient {
       maybeEmitStats(Date.now(), true);
     }
 
+    opts.signal?.throwIfAborted();
     // A clean HTTP EOF can still be a truncated SSE turn. Never execute partial calls.
     if (!acc.done && !acc.finishReason) {
       throw new Error("Response stream ended before completion.");
@@ -511,10 +528,11 @@ export class LlmClient {
 
     const decodeMs =
       acc.firstTokenAtMs !== null ? Math.max(1, endedAt - acc.firstTokenAtMs) : totalMs;
-    const { predicted_per_second: speed, cache_n: cached, draft_n: offered, draft_n_accepted: accepted } =
+    const { predicted_per_second: speed, cache_n: reused, draft_n: offered, draft_n_accepted: accepted } =
       acc.timings ?? {};
     const prefill = acc.timings?.prompt_per_second;
     const windows = acc.timings?.decode_windows;
+    const cached = acc.usage?.prompt_tokens_details?.cached_tokens ?? acc.usage?.cache_read_input_tokens ?? reused;
     const tokens = acc.timings?.decode_window_tokens;
     const engineSpeed = typeof speed === "number" && Number.isFinite(speed) && speed > 0;
     const decodeTps = engineSpeed ? Number(speed.toFixed(1))
@@ -535,6 +553,7 @@ export class LlmClient {
         totalMs,
         decodeTps,
         engineSpeed,
+        cacheWriteTokens: acc.usage?.cache_creation_input_tokens,
         ...(typeof prefill === "number" && Number.isFinite(prefill) && prefill > 0 && { prefillTps: prefill }),
         ...(typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && { cachedTokens: cached }),
         ...(typeof offered === "number" && Number.isSafeInteger(offered) && offered > 0 &&

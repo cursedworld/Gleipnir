@@ -1833,12 +1833,6 @@ body,
   color: var(--ok);
 }
 
-.tps-badge.live,
-.speed-pill.live {
-  color: #5eead4;
-  animation: pulse-soft 1.2s ease-in-out infinite;
-}
-
 .speed-pill {
   display: inline-flex;
   align-items: center;
@@ -1996,15 +1990,6 @@ body,
   }
 }
 
-@keyframes pulse-soft {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.65;
-  }
-}
 
 .send-circle {
   width: 30px;
@@ -3421,3 +3406,69 @@ body,
 .basalt-actions progress { width: 100%; }
 .basalt-path { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .basalt-box .muted { margin-top: 5px; line-height: 1.4; }
+
+.activity-head { display:flex; flex-wrap:wrap; gap:4px; align-items:center; color:#a1a1aa }
+button.activity-counts { background:none; border:none; border-radius:4px; padding:3px; cursor:pointer; }
+button.activity-counts:hover { background:#ffffff0f; text-decoration:underline; }
+
+.worker-group,.usage-card {
+  border:1px solid #2c2d31; border-radius:12px; color:#e8e8eb;
+  background:#19191b; font-size:13px; line-height:1.55; min-width:0;
+}
+.worker-group { margin:6px 0; padding:9px 14px; }
+.worker-group summary { cursor:pointer; color:#bcbfc6; }
+.worker-job { padding:9px 0; border-top:1px solid #303034; overflow-wrap:anywhere; }
+.worker-job>div { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.worker-job strong { margin-right:auto; }
+.worker-job pre { white-space:pre-wrap; font:12px/1.5 var(--mono); }
+.worker-job [data-state=running] { color:#7bb8ff; }
+.worker-job [data-state=complete] { color:var(--ok); }
+.worker-job [data-state=failed],.worker-job [data-state=blocked] { color:var(--err); }
+.local-stats { width:100%; margin:14px 0; }
+.local-stats .msg-bubble { color:#87baff; }
+.usage-card {
+  margin-top:13px; padding:20px clamp(12px,3%,24px);
+  width:min(100%,444px); box-sizing:border-box; container-type:inline-size;
+  font-variant-numeric:tabular-nums;
+}
+.usage-card header,.usage-controls,.usage-scale,.usage-overview>div,.usage-totals>div {
+  display:flex; gap:6px; align-items:center; justify-content:space-between;
+}
+.usage-card header strong { margin-right:auto; font-weight:600; }
+.usage-card :is(button,select) {
+  min-width:0; background:transparent; color:inherit; border:none; padding:0;
+  cursor:pointer; font:inherit; color-scheme:dark;
+}
+.usage-card option { background:#242428; }
+.usage-card button:not(:disabled):hover { color:#87baff; }
+.usage-card header button,.usage-scale button { display:grid; place-items:center; width:21px; height:22px; font-size:19px; }
+.usage-controls { margin-top:25px; }
+.usage-controls select:first-child { max-width:62%; }
+.usage-card p,.usage-card small,.usage-scale,.usage-overview span,.usage-totals span { color:#afaeb6; }
+.usage-card p { margin:16px 0 13px; }
+.usage-grid {
+ display:grid; grid-template-columns:29px repeat(26,minmax(0,1fr)); gap:2px;
+ align-items:center; font-size:12px;
+}
+.usage-grid button { aspect-ratio:1; width:100%; border-radius:3px; }
+.usage-grid button:disabled { opacity:.34; cursor:default; }
+.usage-grid button:enabled:hover { outline:1px solid #fff; }
+.usage-grid small { font-size:11px; line-height:1; }
+.usage-grid small[style*="grid-row: 8"] { margin-top:8px; }
+.usage-scale { font-size:11px; margin:14px 0 19px; gap:3px; }
+.usage-scale span { margin-right:auto; }
+.usage-scale button:disabled { opacity:.25; cursor:default; }
+.usage-scale i { width:11px; height:11px; border-radius:3px; }
+.usage-overview { display:grid; grid-template-columns:1fr 1fr; column-gap:17px; }
+.usage-overview>div,.usage-totals>div { border-bottom:1px solid #303034; min-width:0; padding:2px 0; }
+.usage-card b { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.usage-overview span { white-space:nowrap; }
+.usage-totals { margin:20px 0 10px; }
+.usage-totals>div:first-child { margin-bottom:4px; color:#afafb6; }
+.usage-totals strong { font-weight:500; color:#eee; }
+@container (max-width:350px) {
+ .usage-overview { grid-template-columns:1fr; }
+ .usage-grid { gap:1px; }
+ .usage-grid small { font-size:9px; }
+ .usage-scale { flex-wrap:wrap; }
+}

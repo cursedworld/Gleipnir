@@ -72,7 +72,11 @@ function ProjectChanges({ workspace }: { workspace: string }) {
     api.changes(id).then((rows) => {
       if (!active) return;
       setChanges(rows);
-      setFile((id === requested && rows.find(row => row.path === requestedPath)) || rows[0]);
+      setFile((id === requested && rows.find(row => {
+        const target=requestedPath?.replace(/\\/g,"/").toLowerCase();
+        const path=row.path.replace(/\\/g,"/").toLowerCase();
+        return target===path || target===workspace.replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase()+"/"+path;
+      })) || rows[0]);
     }).catch((e) => { if (active) setError(String(e)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -198,6 +202,8 @@ function ProjectChanges({ workspace }: { workspace: string }) {
             </div>
             <div className="snap-heading">
               <span className="truncate" title={file.path}>{t("changes.before")} → {t(current?.count == null ? "changes.disk" : "changes.after")}</span>
+              {preview && <><button className="btn btn-secondary btn-xs" title={t("workers.prev")} onClick={()=>editor.current?.goToDiff("previous")}>↑</button>
+              <button className="btn btn-secondary btn-xs" title={t("workers.next")} onClick={()=>editor.current?.goToDiff("next")}>↓</button></>}
               <button className="btn btn-secondary btn-xs" disabled={running || dirty || file.status !== "ready"}
                 onClick={() => void restore([file])}>{t("changes.one")}</button>
             </div>
@@ -207,6 +213,16 @@ function ProjectChanges({ workspace }: { workspace: string }) {
                   language={detectLanguage(file.path)} theme="vs-dark"
                   onMount={(instance) => {
                     editor.current = instance;
+                    const reveal=()=>{
+                      const first=instance.getLineChanges()?.[0];
+                      if(!first)return;
+                      instance.getModifiedEditor().revealLineInCenter(Math.max(1,first.modifiedStartLineNumber));
+                      instance.getModifiedEditor().setPosition({lineNumber:Math.max(1,first.modifiedStartLineNumber),column:1});
+                      return true;
+                    };
+                    if(!reveal()){
+                      const ready=instance.onDidUpdateDiff(()=>{if(reveal())ready.dispose();});
+                    }
                     const model = instance.getModifiedEditor().getModel();
                     const initial = model?.getValue();
                     model?.onDidChangeContent(() => setDirty(model.getValue() !== initial));

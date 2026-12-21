@@ -50,7 +50,7 @@ function summarize(items: ActionItem[], total: TurnActivity, single: boolean): T
       } catch { /* Keep malformed calls available in the expanded row. */ }
     }
   }
-  const summary: TurnActivity = { commands, servers, reads: [...reads] };
+  const summary: TurnActivity = { commands, servers, reads: [...reads], ...(paths.size && {paths:[...paths]}) };
   if (single && (!measured || total.changes?.checkpointId)) return { ...summary, ...total, servers: servers.length ? servers : total.servers };
   if (paths.size) {
     const files = measured ? [] : total.changes?.files?.filter(file => [...paths].some(path =>

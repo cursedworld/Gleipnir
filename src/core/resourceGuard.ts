@@ -61,3 +61,33 @@ export function criticalMemory(memory: Resources, checkGpu: boolean): boolean {
   return memory.ramFree < 1024 ||
     (checkGpu && memory.vramFree !== null && memory.vramFree < 256);
 }
+
+export type SlotMode = "single" | "auto" | "two";
+
+// Admission for a second request is stricter than emergency shutdown.
+// Re-enable only after three healthy polls. Never change the user's reserve.
+export class SlotGuard {
+  private good = 0;
+  private last = 0;
+  private configured = false;
+  private cooldown = false;
+  sample(resources:Resources|null, limits:MemoryLimits, enabled:boolean, now=Date.now()){
+    if(!enabled || now-this.last>11000) this.good=0;
+    this.configured=enabled;
+    const healthy=enabled && resources && resources.vramFree!==null &&
+      resources.ramFree >= Math.max(4096,limits.minRamMiB ?? 8192)+2048 &&
+      resources.vramFree >= vramReserve(limits)+256;
+    if(!healthy) {
+      this.good=0;
+      this.cooldown=enabled;
+    } else {
+      this.good++;
+      if(this.good>=3) this.cooldown=false;
+    }
+    this.last=now;
+  }
+  slots(now=Date.now()){
+    return this.configured && this.good>=3 && now-this.last<=11000 ? 2 : 1;
+  }
+  get constrained(){return this.cooldown;}
+}

@@ -149,6 +149,15 @@ export const SettingsModal: React.FC = () => {
         <div className="modal-body">
           {section === "model" && (
             <div className="form-grid">
+              {basalt && <label className="form-field">
+                <span>{t("workers.mode")}</span>
+                <select value={draft.model.slotMode ?? "single"} onChange={e=>setDraft({...draft,model:{...draft.model,slotMode:e.target.value as "single"|"auto"|"two"}})}>
+                  <option value="single">{t("workers.single")}</option>
+                  <option value="auto">{t("workers.auto")}</option>
+                  <option value="two">{t("workers.two")}</option>
+                </select>
+                <small>{t("workers.hint")}</small>
+              </label>}
               <label className="form-field">
                 <span>{t("settings.baseUrl")}</span>
                 <input

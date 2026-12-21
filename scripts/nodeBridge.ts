@@ -122,6 +122,7 @@ export class NodeBridge implements HostBridge {
     overwrite = false,
     append = false,
     atomic = false,
+    _onStats?: unknown, expected?:string,
   ): Promise<void> {
     if (overwrite && append) {
       throw new Error("Cannot set both overwrite and append");
@@ -142,6 +143,8 @@ export class NodeBridge implements HostBridge {
         } finally {
           await file.close();
         }
+        if (expected!==undefined && await fsp.readFile(filePath,"utf8")!==expected)
+          throw Error("Patch conflict. Re-analyze the file.");
         await fsp.rename(temp, filePath);
       } catch (error) {
         await fsp.unlink(temp).catch(() => {});

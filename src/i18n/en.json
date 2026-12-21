@@ -1,4 +1,28 @@
 {
+  "workers": {
+    "mode": "Basalt-Ada generation",
+    "single": "Sequential",
+    "auto": "Auto · experimental",
+    "two": "2 slots · experimental",
+    "hint": "Restart the model to apply. Eco and low memory use one slot.",
+    "warning": "Second slot paused. If memory stays low, select sequential mode and restart after tasks finish.",
+    "slots": "Generation slots",
+    "title": "Background tasks",
+    "search": "Search",
+    "analysis": "Analysis",
+    "review": "Review",
+    "patch": "Patch",
+    "queued": "Queued",
+    "running": "Running",
+    "complete": "Complete",
+    "failed": "Failed",
+    "blocked": "Blocked",
+    "cancelled": "Cancelled",
+    "interrupted": "Interrupted",
+    "result": "Report",
+    "prev": "Previous change",
+    "next": "Next change"
+  },
   "app": {
     "title": "Gleipnir",
     "newChat": "New Conversation",

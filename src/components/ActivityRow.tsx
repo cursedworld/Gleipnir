@@ -35,7 +35,7 @@ export function ScriptPreview({ item }: { item: ActionGroup["items"][number] }) 
 
 interface Props {
   group: ActionGroup;
-  onReview: (id: string) => void;
+  onReview: (id: string,path?:string) => void;
   renderCard: (item: ActionGroup["items"][number]) => ReactNode;
 }
 
@@ -68,22 +68,31 @@ export const ActivityRow = memo(function ActivityRow({ group, onReview, renderCa
 
   return (
     <div className="activity-row">
+      <div className="activity-head">
       <button type="button" className="activity-toggle" aria-expanded={expanded}
         onClick={() => setExpanded(value => !value)}>
         {running && <span className="spin-glyph" aria-label={t("chat.toolRunning")}>⟳</span>}
         <span className="activity-label">{caption}</span>
         {errors && <span className="activity-error">{t("chat.toolError")}</span>}
+      </button>
         {lines && (lines.added > 0 || lines.removed > 0) && (
-          <span className="activity-counts">
+          <button type="button" className="activity-counts" title={t("changes.review")}
+            onClick={()=>{
+              if(!checkpoint){setExpanded(true);return;}
+              const full=group.activity.paths?.[0]?.replace(/\\/g,"/");
+              onReview(checkpoint,full ?? changes?.files?.find(f=>f.lines.added+f.lines.removed)?.path);
+            }}>
             <span className="activity-added">+{lines.added}</span>
             <span className="activity-removed">−{lines.removed}</span>
-          </span>
+          </button>
         )}
         {lines?.partial && <span title={t("activity.partial")}>{t("activity.incomplete")}</span>}
+      <button type="button" className="activity-toggle" aria-label={caption} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
         <svg className="activity-arrow" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12">
           <path d="m4.5 3 3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
+      </div>
       {expanded && (
         <div className="activity-details">
           {checkpoint && <button type="button" className="btn btn-secondary btn-xs"

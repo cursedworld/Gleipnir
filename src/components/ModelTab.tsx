@@ -17,6 +17,8 @@ import { HardwareMonitor } from "./HardwareMonitor";
 
 export const ModelTab: React.FC = () => {
   const { t } = useTranslation();
+  const generationSlots=useAppStore(s=>s.generationSlots??1);
+  const slotWarning=useAppStore(s=>s.slotWarning);
   const modelStatus = useAppStore((s) => s.modelStatus);
   const monitorMetrics = useAppStore((s) => s.monitorMetrics);
   const modelSettings = useAppStore((s) => s.settings.model);
@@ -192,6 +194,11 @@ export const ModelTab: React.FC = () => {
 
   return (
     <div className="model-tab">
+      {modelSettings.provider==="basalt" && modelSettings.slotMode && modelSettings.slotMode!=="single" &&
+        <div className="info-card">
+          {t("workers.slots")} · {generationSlots}/{modelStatus.serverSlots??1}
+          <small style={{display:"block"}}>{slotWarning?t("workers.warning"):t("workers.hint")}</small>
+        </div>}
       <div className="info-card">
         <div className="model-switcher-row">
           <select

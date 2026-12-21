@@ -18,6 +18,7 @@ export interface ModelStatusSnapshot {
   launchedMaxContext: number | null;
   launchedEcoMode: boolean | null;
   basaltPlan?: BasaltPlan;
+  serverSlots?: number;
 }
 
 export interface StrataLaunchSettings {
@@ -74,6 +75,7 @@ export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits
   baseUrl: string;
   basaltModelPath?: string;
   fastRouting?: boolean;
+  slotMode?: import("./resourceGuard").SlotMode;
   scriptPath: string;
   writeLogs?: boolean;
   basaltLogs?: boolean;
@@ -542,7 +544,7 @@ export class ModelManager {
             error: null,
             launchedMaxContext: this.snapshot.launchedMaxContext,
             launchedEcoMode: this.snapshot.launchedEcoMode,
-            basaltPlan: this.snapshot.basaltPlan,
+            basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots,
           });
           return this.getSnapshot();
         }
@@ -579,7 +581,7 @@ export class ModelManager {
           error: null,
           launchedMaxContext: this.snapshot.launchedMaxContext,
           launchedEcoMode: this.snapshot.launchedEcoMode,
-          basaltPlan: this.snapshot.basaltPlan,
+          basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots,
         });
       }
     } else if (this.snapshot.state === "ready" && !opts?.forceImmediate) {
@@ -699,7 +701,7 @@ export class ModelManager {
         }
         await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
         if (epoch !== this.epoch || this.startingSince === null || this.transitioning) return this.getSnapshot();
-        this.emit({ ...this.snapshot, basaltPlan: plan.models[0] });
+        this.emit({ ...this.snapshot, basaltPlan: plan.models[0], serverSlots: plan.server["max-running"] ?? 1 });
         if (config.basaltLogs === true) {
           launchArgs = ["serve", "--config", path];
         } else {

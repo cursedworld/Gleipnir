@@ -51,13 +51,19 @@ export function basaltConfig(
   const ceiling = constrained ? 4 : available < 7168 ? 6 : 8;
   const spec = requested === 0 ? 0 : Math.min(ceiling, Math.max(2, Math.floor(requested)));
   const freeHost = spare - (stream ? hostMiB : 0);
+  // Resident memory is per slot. Budget for a second window plus staging.
+  const secondWindow = Math.ceil((stream ? hotTokens : context) * bytesPerToken / 1048576);
+  const supported = tuned || /basalt-v0\.10\.[^\\/]+[\\/]bin[\\/]basalt\.exe$/i.test(config.scriptPath);
+  const two = supported && !eco && context >= 16384 && freeHost >= 6144 + hostMiB &&
+    available >= 7168 + secondWindow && (config.slotMode === "two" ||
+    (config.slotMode === "auto" && freeHost>=10240 && available>=9216+secondWindow));
   const cache = !eco && freeHost >= 12288 ? 256 : 0;
   // The hot expert tier still uses the engine's measured fit. Bound host
   // staging and PCIe churn separately, including long-context KV spill.
   const swaps = constrained || freeHost < 6144 ? 8 : freeHost < 10240 || available < 7168 ? 16 : 32;
   return {
     version: 2,
-    server: { host: "127.0.0.1", port: Number(endpoint.port), ...(config.lazyLoad && { lazy: true }) },
+    server: { ...(two && { "max-running": 2 }), host: "127.0.0.1", port: Number(endpoint.port), ...(config.lazyLoad && { lazy: true }) },
     models: [{
       model,
       kv,

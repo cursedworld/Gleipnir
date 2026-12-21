@@ -23,6 +23,7 @@ export type UiTimelineItem =
       kind: "user";
       continuation?: boolean;
       activity?: TurnActivity;
+      tasks?: import("./background").TaskRow[];
       content: string;
       attachments?: ChatAttachment[];
       createdAt: number;
@@ -65,6 +66,7 @@ export type UiTimelineItem =
   | { id: string; kind: "notice"; text: string; isError?: boolean; action?: "continue"; checkpointId?: string };
 
 export interface ConversationData {
+  usageDays?: import("./tokenStats").Bucket[];
   id: string;
   title: string;
   workspacePath: string;

@@ -1,3 +1,5 @@
+import {UsageCard} from "./UsageCard";
+import {WorkerGroup} from "./WorkerGroup";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -252,7 +254,7 @@ const SubagentCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "subagent" 
   },
 );
 
-const openChanges = (id: string) => useAppStore.getState().showCheckpoint(id);
+const openChanges = (id: string,path?:string) => useAppStore.getState().showCheckpoint(id,path);
 
 function actionCard(item: Extract<UiTimelineItem, { kind: "tool" | "subagent" }>) {
   return item.kind === "tool" ? <ToolCard key={item.id} item={item} /> : <SubagentCard key={item.id} item={item} />;
@@ -268,7 +270,7 @@ const TimelineItemRow: React.FC<{
   const { t } = useTranslation();
 
   if (item.kind === "user") {
-    return (
+    return (<>
       <div className="msg msg-user">
         <div className="msg-bubble">
           {item.attachments && item.attachments.length > 0 && (
@@ -295,6 +297,7 @@ const TimelineItemRow: React.FC<{
           {item.content && <div className="msg-user-text">{item.content}</div>}
         </div>
       </div>
+      {item.tasks?.length ? <WorkerGroup tasks={item.tasks}/> : null}</>
     );
   }
   if (item.kind === "assistant") {
@@ -859,10 +862,18 @@ export const ChatPanel: React.FC = () => {
     }
   };
 
+  const [statsKey,setStatsKey]=useState(0);
+  useEffect(()=>setStatsKey(0),[activeConversation.id]);
   const handleSend = useCallback(() => {
+    if(input.trim()==="/stats"){
+      setStatsKey(n=>n+1);
+      updateDraft(d=>({...d,input:""}));
+      return;
+    }
     if ((!input.trim() && attachments.length === 0) || isRunning) return;
     isPinnedRef.current = true;
     setShowScrollBottom(false);
+    setStatsKey(0);
     void sendMessage(input, attachments, {
       onAccepted: () => {
         updateDraft((draft) => ({
@@ -903,7 +914,7 @@ export const ChatPanel: React.FC = () => {
   );
 
   const timeline = useMemo(() => groupTimeline(activeConversation.uiItems), [activeConversation.uiItems]);
-  const isEmpty = activeConversation.uiItems.length === 0;
+  const isEmpty = activeConversation.uiItems.length === 0 && !statsKey;
   const recovery = !isRunning && activeConversation.recovery;
 
   return (
@@ -954,6 +965,7 @@ export const ChatPanel: React.FC = () => {
             />
           ))}
 
+          {statsKey>0 && <UsageCard key={statsKey} close={()=>setStatsKey(0)}/>}
           {phase && (
             <div role="status" className="compacting-banner">
               <span className="spin-glyph">⟳</span> {t(`quality.${phase}`)}
@@ -1138,13 +1150,14 @@ export const ChatPanel: React.FC = () => {
                   onChange={(eff) => void setThinkingEffort(eff)}
                 />
 
-                {isRunning ? (
+                {isRunning && (
                   <button className="send-circle stop" title={t("chat.stop")} onClick={() => stopAgent()}>
                     <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
                       <rect x="1.5" y="1.5" width="9" height="9" rx="1.8" fill="currentColor" />
                     </svg>
                   </button>
-                ) : (
+                )}
+                {(!isRunning || input.trim()==="/stats") && (
                   <button
                     className="send-circle"
                     title={t("chat.send")}

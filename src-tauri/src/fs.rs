@@ -100,6 +100,10 @@ pub fn read_text_impl(
 
 // Keep the previous revision readable until the entire new file is on disk.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_revision(path, bytes, None)
+}
+
+fn write_revision(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -113,7 +117,16 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("{} — {e}", temp.display()))?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
-    if let Err(e) = result.and_then(|_| fs::rename(&temp, path)) {
+    if let Err(e) = result.and_then(|_| {
+        if let Some(old) = expected
+            && (fs::metadata(path)?.len() != old.len() as u64 || fs::read(path)? != old.as_bytes())
+        {
+            return Err(std::io::Error::other(
+                "Patch conflict. Re-analyze the file.",
+            ));
+        }
+        fs::rename(&temp, path)
+    }) {
         let _ = fs::remove_file(temp);
         return Err(format!("{} — {e}", path.display()));
     }
@@ -245,6 +258,7 @@ pub async fn fs_write_text(
     append: Option<bool>,
     atomic: Option<bool>,
     track: Option<bool>,
+    expected: Option<String>,
 ) -> Result<Option<crate::checkpoints::LineStats>, String> {
     let ow = overwrite.unwrap_or(false);
     let ap = append.unwrap_or(false);
@@ -256,7 +270,7 @@ pub async fn fs_write_text(
             if !ow || ap {
                 return Err("Atomic writes require overwrite without append".into());
             }
-            atomic_write(Path::new(&path), content.as_bytes())
+            write_revision(Path::new(&path), content.as_bytes(), expected.as_deref())
         } else {
             write_text_impl(&path, &content, ow, ap)
         }?;
@@ -344,6 +358,17 @@ mod tests {
         let dir = env::temp_dir().join(format!("gleipnir_fs_{}_{}", name, uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn revision_conflict_preserves_external_edit() {
+        let dir = temp_dir("revision");
+        let path = dir.join("file");
+        atomic_write(&path, b"external").unwrap();
+        assert!(write_revision(&path, b"proposed", Some("original")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -38,6 +38,7 @@ export interface LocalModelProfile {
   scriptPath: string;
   basaltModelPath?: string;
   fastRouting?: boolean;
+  slotMode?: import("./resourceGuard").SlotMode;
   scriptArgs: string[];
   modelIdOverride?: string;
   ecoMode: boolean;
@@ -239,6 +240,7 @@ export interface AppSettings {
     scriptPath: string;
     basaltModelPath?: string;
     fastRouting?: boolean;
+  slotMode?: import("./resourceGuard").SlotMode;
     scriptArgs: string[];
     writeLogs?: boolean;
     basaltLogs?: boolean;
@@ -338,6 +340,7 @@ export function profileFromModelSettings(
     baseUrl: m.baseUrl,
     basaltModelPath: m.basaltModelPath,
     fastRouting: m.fastRouting,
+    slotMode: m.slotMode ?? "single",
     scriptPath: m.scriptPath,
     scriptArgs: [...m.scriptArgs],
     modelIdOverride: m.modelIdOverride,
@@ -378,6 +381,7 @@ export function applyProfileToModelSettings(
     baseUrl: profile.baseUrl,
     basaltModelPath: profile.basaltModelPath,
     fastRouting: profile.fastRouting,
+    slotMode: profile.slotMode ?? "single",
     scriptPath: profile.scriptPath,
     scriptArgs: [...profile.scriptArgs],
     ecoMode: profile.ecoMode,

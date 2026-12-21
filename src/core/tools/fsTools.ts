@@ -169,8 +169,8 @@ export function createFsTools(): AgentTool[] {
       }
       const start = typeof args.StartLine === "number" ? args.StartLine : 1;
       const end = typeof args.EndLine === "number" ? args.EndLine : undefined;
-      const res = await ctx.bridge.fsReadText(fullPath, start, end);
-      if (start === 1 && end === undefined) ctx.observeRead?.(fullPath, res.content);
+      const res = start===1 && end===undefined ? await ctx.bridge.fsReadText(fullPath) : await ctx.bridge.fsReadText(fullPath, start, end);
+      if (start === 1 && end === undefined) ctx.observeRead?.(fullPath, res.content, res.has_bom);
       const lines = res.content ? res.content.split("\n") : [];
       const numbered = lines.map((l, i) => `${start + i}: ${l}`).join("\n");
       return `File: ${fullPath} (total lines: ${res.total_lines})\n${numbered}`;

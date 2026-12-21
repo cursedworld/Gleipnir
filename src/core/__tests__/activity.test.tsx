@@ -107,6 +107,7 @@ describe("activity disclosure", () => {
     try {
       const html = render();
       expect(html).toContain("Edited 5 files, ran 2 commands, used UnityMCP");
+      expect(html).toMatch(/<\/button>\s*<button[^>]*class="activity-counts"/);
       expect(html).toContain("+12");
       expect(html).toContain("−5");
       expect(html).toContain('aria-expanded="false"');

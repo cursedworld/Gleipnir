@@ -84,7 +84,7 @@ export interface HostBridge {
 
   fsReadText(path: string, startLine?: number, endLine?: number): Promise<ReadTextResult>;
   fsWriteText(path: string, content: string, overwrite?: boolean, append?: boolean, atomic?: boolean,
-    onStats?: (lines: LineStats) => void): Promise<void>;
+    onStats?: (lines: LineStats) => void, expected?: string): Promise<void>;
   fsListDir(path: string): Promise<DirEntry[]>;
   insideWorkspace?(root: string, path: string): Promise<boolean>;
   publicGet?(url: string, agent: string, signal?: AbortSignal): Promise<Response>;

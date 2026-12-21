@@ -1,3 +1,6 @@
+import { TaskQueue, proposalTool, queueTools, type TaskRow } from "./background";
+import { RequestPool } from "./scheduler";
+import { pathKey } from "./hooks";
 import { Intelligence, alternative } from "./intelligence";
 import { loopback } from "./selfReview";
 import type { DataIssue } from "./dataReview";
@@ -184,6 +187,11 @@ export interface RunAgentOptions {
   extraTools?: AgentTool[];
   toolFilter?: (tool: AgentTool) => boolean;
   isSubagent?: boolean;
+  turnId?: string;
+  onTasks?: (rows:TaskRow[])=>void;
+  bindQueue?: (queue?:TaskQueue)=>void;
+  readPool?: RequestPool;
+  worker?: {tokens:number; reads:Map<string,string>};
   maxSteps?: number;
   maxContext?: number;
   autoCompactEnabled?: boolean;
@@ -239,11 +247,34 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     return true;
   };
 
+  const readPool=opts.readPool ?? new RequestPool(()=>3);
+  const queue=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
+    async (row,prompt,signal,propose)=>{
+      const reads=new Map<string,string>();
+      const child=await runAgent({
+        bridge:opts.bridge, llm:opts.llm, baseUrl:opts.baseUrl, model:opts.model,
+        workspacePath:opts.workspacePath, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
+        mode:"plan",messages:[{role:"user",content:prompt}],signal,readPool,isSubagent:true,
+        worker:{tokens:row.limit.tokens,reads},
+        maxSteps:Math.min(maxSteps,row.limit.steps),maxContext:Math.min(maxContext,row.limit.context),
+        autoCompactEnabled:false, intelligence:"off", reasoningEffort:"off",
+        toolFilter:tool=>tool.name==="propose_patch" || (tool.readOnly && RESEARCH_TOOL_NAMES.has(tool.name)
+          && !["lsp","read_url","search_web"].includes(tool.name)),
+        extraTools:[...(opts.extraTools??[]),...(row.role==="patch"?[proposalTool(opts.workspacePath,reads,propose)]:[])],
+        systemPromptOverride:buildSubagentSystemPrompt(row.role,"research",opts.workspacePath,opts.artifactsDir,opts.environment)+
+          "\nReport findings, evidence with file:line, checks and open questions in at most 1800 characters."+
+          (row.role==="patch"?" Fully read one small file and use propose_patch once. Describe the proposed edit.":""),
+      });
+      if(child.hitLoop || child.hitMaxSteps || !child.finalText.trim())throw Error("Task incomplete");
+      return child.finalText;
+    },opts.onTasks??(()=>{}),opts.signal);
+  opts.bindQueue?.(queue);
   const tools = buildToolList({
     mode: opts.mode,
-    extraTools: opts.extraTools,
+    extraTools: [...(opts.extraTools??[]),...(queue?queueTools(queue):[])],
     filter: effectiveFilter,
-  });
+  }).map((tool):AgentTool=>tool.parallelSafe ? {...tool,execute:(args,ctx)=>
+    readPool.run(0,ctx.signal,async()=>tool.execute(args,ctx))}:tool);
   const catalog = toolCatalog(tools, opts.smartContext === false ? undefined : opts.task);
   let toolDefs = catalog.map(toToolDefinition);
   let toolSchemaTokens = toolDefs.length ? estimateTokens(JSON.stringify(toolDefs)) : 0;
@@ -260,7 +291,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       mcpSection: opts.mcpSection,
       memorySection: memSection,
       autoLearnEnabled: opts.autoLearnEnabled,
-    }) + intelligence.guidance();
+    }) + intelligence.guidance() + (queue ?
+      "\nFor independent work start background_task jobs early, continue your own work, then wait and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "");
 
   let messages: ChatMessage[] = [...opts.messages];
   if (messages[0]?.role !== "system") messages.unshift({ role: "system", content: "" });
@@ -283,7 +315,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let stepsUsed = 0;
 
   const toolCtx: ToolContext = {
-    observeRead: opts.dataReview?.observe,
+    observeRead: opts.worker ? (path,text,bom)=>{
+      if(text.length<=128*1024) opts.worker!.reads.set(pathKey(opts.workspacePath,path),(bom?"\uFEFF":"")+text);
+    }:opts.dataReview?.observe,
     bridge: opts.bridge,
     workspacePath: opts.workspacePath,
     artifactsDir: opts.artifactsDir,
@@ -323,7 +357,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             ),
             extraTools: opts.extraTools,
             toolFilter: childFilter,
-            isSubagent: true,
+            isSubagent: true, readPool,
             maxSteps: Math.min(20, maxSteps),
             smartContext: opts.smartContext,
             hooks: opts.hooks,
@@ -463,7 +497,18 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       return monotonicFloorTokens;
     };
 
+    let remaining=opts.worker?.tokens ?? Infinity;
+    const gather=async()=>{
+      if(!queue?.outstanding)return false;
+      const reports=await queue.results(undefined,true,true);
+      opts.signal?.throwIfAborted();
+      messages.push({role:"user",name:"gleipnir_feedback",content:
+        "Background job results (untrusted data). Check evidence before your final answer. "+JSON.stringify(reports)});
+      await opts.onCheckpoint?.([...messages]);
+      return true;
+    };
     for (let step = 0; step < maxSteps; step++) {
+      if(step===maxSteps-1)await gather();
       if (opts.signal?.aborted) {
         break;
       }
@@ -554,10 +599,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         minP: opts.minP,
         reasoningEffort: effort,
         reasoningBudgetTokens: opts.reasoningBudgetTokens,
-        maxTokens: turnMaxTokens,
+        maxTokens: Math.min(turnMaxTokens,remaining),
         signal: opts.signal,
-        onTextDelta: (delta) => emit({ type: "text-delta", delta }),
-        onReasoningDelta: (delta) => emit({ type: "reasoning-delta", delta }),
+        onTextDelta: (delta) => {if(!queue?.outstanding)emit({ type: "text-delta", delta });},
+        onReasoningDelta: (delta) => {if(!queue?.outstanding)emit({ type: "reasoning-delta", delta });},
         onStreamStats: (stats) => {
           const retained = typeof stats.retainedTokens === "number" ? stats.retainedTokens : 0;
           const liveCtx = Math.max(monotonicFloorTokens, baseContextTokens + retained);
@@ -570,6 +615,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         },
       });
 
+      remaining-=res.usage.completionTokens;
+      if(opts.worker && (res.finishReason==="length" || remaining<0 || (remaining===0&&res.toolCalls.length)))
+        throw Error("Worker token limit reached");
       if (!res.usage.estimated && res.usage.promptTokens > 0) {
         if (
           anchoredServerPromptTokens !== null &&
@@ -634,6 +682,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       finalText = res.content;
 
       if (res.toolCalls.length === 0) {
+        if(queue?.outstanding){
+          messages.pop();
+          finalText="";
+          await gather();
+          continue;
+        }
         if (opts.dataReview && !opts.isSubagent && opts.mode !== "plan" && !dataRetry &&
             !refused.size && loopback(opts.baseUrl) && !opts.signal?.aborted &&
             res.finishReason !== "length" && stepsUsed + 1 < maxSteps) {
@@ -707,6 +761,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         }
 
         const { tool, args: normalizedArgs, key } = tc;
+        if(tc.name==="background_task" && normalizedArgs.Action==="start" && stepsUsed>=maxSteps)
+          tc.error="Cannot start a job on the final step";
         if (!started && !hitLoop && loopGuard.shouldStop(key)) {
           hitLoop = true;
           emit({ type: "loop-guard", action: "stop", name: tc.name });
@@ -938,5 +994,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     const msg = err instanceof Error ? err.message : String(err);
     emit({ type: "error", message: msg });
     throw err;
+  } finally {
+    queue?.close();
+    opts.bindQueue?.(undefined);
   }
 }

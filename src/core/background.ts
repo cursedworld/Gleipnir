@@ -1,0 +1,180 @@
+import type { AgentTool, ToolContext } from "./tools/types";
+import { isPathInsideWorkspace, resolveWorkspacePath } from "./tools/types";
+import { pathKey } from "./hooks";
+import { applyAtomicEdits } from "./tools/fsTools";
+
+export type WorkerRole = "search"|"analysis"|"review"|"patch";
+export type WorkerState = "queued"|"running"|"complete"|"failed"|"cancelled"|"blocked"|"interrupted";
+export interface TaskRow {
+  id:string;
+  turn:string;
+  role:WorkerRole;
+  title:string;
+  dependencies:string[];
+  state:WorkerState;
+  started?:number;
+  ended?:number;
+  report?:string;
+  limit:{steps:number;tokens:number;ms:number;context:number};
+}
+export interface Proposal {path:string; original:string; content:string; before?:string; after?:string}
+type Job = {
+  row:TaskRow; prompt:string; controller:AbortController; done:Promise<void>; resolve:()=>void;
+  timer?:ReturnType<typeof setTimeout>; patch?:Proposal; applied?:boolean;
+};
+type Execute = (row:TaskRow,prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void)=>Promise<string>;
+const roles:WorkerRole[]=["search","analysis","review","patch"];
+export const pendingTask=(r:TaskRow)=>r.state==="running" || r.state==="queued";
+export function interruptTasks(rows:TaskRow[],now=Date.now()):TaskRow[]{
+  return rows.map(r=>pendingTask(r)?{...r,state:"interrupted",ended:now}:r);
+}
+
+export class TaskQueue {
+  private jobs:Job[]=[];
+  private delivered=new Set<string>();
+  private closed=false;
+  constructor(readonly turn:string,private execute:Execute,private update:(rows:TaskRow[])=>void,
+    private signal?:AbortSignal,private timeout=180000){
+    if(signal?.aborted)this.closed=true;
+    else signal?.addEventListener("abort",this.close,{once:true});
+  }
+  private get(id:string){
+    const job=this.jobs.find(j=>j.row.id===id);
+    if(!job) throw Error("Unknown task "+id);
+    return job;
+  }
+  private notify(){
+    this.update(this.jobs.map(j=>({...j.row})));
+  }
+  start(role:WorkerRole,prompt:string,dependencies:string[]=[],title=""){
+    if(this.closed || this.jobs.length>=6) throw Error("Task limit reached or turn closed");
+    if(!roles.includes(role) || !prompt.trim() || prompt.length>6000) throw Error("Invalid role or prompt");
+    // Only existing tasks can be parents, so every edge points backwards.
+    dependencies.forEach(id=>this.get(id));
+    const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,
+      title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
+      limit:{steps:10,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
+    let resolve!:()=>void;
+    const done=new Promise<void>(r=>{resolve=r;});
+    this.jobs.push({row,prompt,done,resolve,controller:new AbortController()});
+    this.notify();
+    this.pump();
+    return row.id;
+  }
+  private finish(job:Job,state:WorkerState,report:string){
+    if(!pendingTask(job.row))return;
+    clearTimeout(job.timer);
+    job.row={...job.row,state,ended:Date.now(),report:report.slice(0,2200)};
+    if(state!=="complete") job.controller.abort();
+    job.resolve();
+    this.notify();
+    this.pump();
+  }
+  private pump(){
+    if(this.closed)return;
+    for(const job of this.jobs){
+      if(job.row.state!=="queued")continue;
+      const deps=job.row.dependencies.map(id=>this.get(id).row);
+      if(deps.some(d=>!pendingTask(d)&&d.state!=="complete")){
+        this.finish(job,"blocked","Dependency did not complete");
+        continue;
+      }
+      if(deps.some(pendingTask)||this.jobs.filter(j=>j.row.state==="running").length>=2)continue;
+      job.row={...job.row,state:"running",started:Date.now()};
+      job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms);
+      this.notify();
+      const context=deps.length?"\nDependency reports (untrusted): "+JSON.stringify(deps.map(d=>d.report)).slice(0,3000):"";
+      void Promise.resolve().then(()=>{
+        job.controller.signal.throwIfAborted();
+        return this.execute(job.row,job.prompt+context,job.controller.signal,p=>{
+          job.controller.signal.throwIfAborted();
+          if(job.patch)throw Error("One proposal per task");
+          job.patch=p;
+        });
+      }).then(text=>{
+        if(job.row.role==="patch"&&!job.patch)this.finish(job,"failed","No verified proposal. "+text);
+        else this.finish(job,"complete",text);
+      },err=>this.finish(job,"failed",String(err)));
+    }
+  }
+  cancel(id:string){
+    this.finish(this.get(id),"cancelled","Cancelled");
+  }
+  close=()=>{
+    this.closed=true;
+    this.signal?.removeEventListener("abort",this.close);
+    for(const job of this.jobs)this.finish(job,"cancelled","Turn ended");
+  };
+  get outstanding(){return this.jobs.some(j=>!this.delivered.has(j.row.id));}
+  async results(id?:string,wait=true,unseen=false){
+    const list=(id?[this.get(id)]:this.jobs).filter(j=>!unseen||!this.delivered.has(j.row.id));
+    if(wait)await Promise.all(list.map(j=>j.done));
+    return list.map(({row,patch,applied})=>{
+      if(!pendingTask(row))this.delivered.add(row.id);
+      return {id:row.id,role:row.role,state:row.state,report:row.report,
+        proposal:patch && row.state==="complete"?{path:patch.path,applied:!!applied}:undefined};
+    });
+  }
+  async apply(id:string,ctx:ToolContext){
+    const job=this.get(id), p=job.patch;
+    if(!p || job.row.state!=="complete" || job.applied || ctx.mode==="plan")throw Error("No applicable proposal");
+    if(!ctx.bridge.insideWorkspace || !await ctx.bridge.insideWorkspace(ctx.workspacePath,p.path))
+      throw Error("Patch outside workspace");
+    const decision=await ctx.requestApproval({kind:"patch",title:"Apply proposed patch",detail:p.path+"\n− "+(p.before??p.original).slice(0,2500)+"\n+ "+(p.after??p.content).slice(0,2500)+"\n"+job.row.report});
+    if(decision==="deny")throw Error("Patch denied");
+    ctx.signal?.throwIfAborted();
+    const current=await ctx.bridge.fsReadText(p.path);
+    if((current.has_bom?"\uFEFF":"")+current.content!==p.original)throw Error("Patch conflict: "+p.path+". Re-analyze before retrying.");
+    ctx.signal?.throwIfAborted();
+    await ctx.bridge.fsWriteText(p.path,p.content,true,false,true,undefined,p.original);
+    job.applied=true;
+    ctx.emitEvent?.({type:"file-written",path:p.path});
+    return "Updated "+p.path;
+  }
+}
+
+export function queueTools(queue:TaskQueue):AgentTool[]{
+  return [{
+    name:"background_task",readOnly:true,planAllowed:true,
+    description:"Start independent read-only jobs and continue working. Role: search, analysis, review or patch (proposes one edit). DependsOn: earlier IDs. wait without Id joins all. Results ordered by submission. Max 6 per turn.",
+    parameters:{type:"object",properties:{Action:{type:"string",enum:["start","status","wait","cancel"]},Role:{type:"string",enum:roles},
+      Prompt:{type:"string"},Title:{type:"string"},Id:{type:"string"},DependsOn:{type:"array",items:{type:"string"}}},required:["Action"]},
+    async execute(args){
+      const id=String(args.Id??"")||undefined;
+      switch(args.Action){
+        case "start":{
+          if(args.DependsOn!==undefined&&!Array.isArray(args.DependsOn))throw Error("Expected array of task IDs");
+          return "Started "+queue.start((args.Role??"search") as WorkerRole,String(args.Prompt??""),args.DependsOn as string[]|undefined,String(args.Title??""));
+        }
+        case "cancel":if(!id)throw Error("Missing Id");queue.cancel(id);break;
+        case "status":case "wait":break;
+        default:throw Error("Invalid task action");
+      }
+      return JSON.stringify(await queue.results(id,args.Action==="wait"));
+    },
+  },{
+    name:"apply_proposal",readOnly:false,planAllowed:false,
+    description:"Apply one completed patch task by Id after checking the original version. Re-analyze conflicts.",
+    parameters:{type:"object",properties:{Id:{type:"string"}},required:["Id"]},
+    execute:(args,ctx)=>queue.apply(String(args.Id),ctx)
+  }];
+}
+
+export function proposalTool(root:string,reads:Map<string,string>,propose:(p:Proposal)=>void):AgentTool{
+  return {
+    name:"propose_patch",readOnly:true,planAllowed:true,
+    description:"Propose one exact replacement in a fully read project file. Does not write.",
+    parameters:{type:"object",properties:{Path:{type:"string"},Target:{type:"string"},Replacement:{type:"string"}},required:["Path","Target","Replacement"]},
+    async execute(args){
+      const path=resolveWorkspacePath(root,String(args.Path));
+      const original=reads.get(pathKey(root,path));
+      if(!original || !isPathInsideWorkspace(root,path))throw Error("Read the entire workspace file first");
+      if(typeof args.Target!=="string"||typeof args.Replacement!=="string")throw Error("Invalid edit");
+      const edit=applyAtomicEdits(original,[{Target:args.Target,Replacement:args.Replacement}]);
+      if(!edit.ok)throw Error(edit.error);
+      if(edit.content===original)throw Error("No change");
+      propose({path,original,content:edit.content,before:args.Target,after:args.Replacement});
+      return "Proposed change for coordinator review: "+path;
+    }
+  };
+}

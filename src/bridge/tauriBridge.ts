@@ -43,9 +43,9 @@ export class TauriBridge implements HostBridge {
   }
 
   async fsWriteText(path: string, content: string, overwrite = false, append = false, atomic = false,
-    onStats?: (lines: LineStats) => void): Promise<void> {
+    onStats?: (lines: LineStats) => void, expected?: string): Promise<void> {
     const stats = await invoke<LineStats | null>("fs_write_text", {
-      path, content, overwrite, append, atomic, track: !!onStats,
+      path, content, overwrite, append, atomic, expected, track: !!onStats,
     });
     if (stats) onStats?.(stats);
   }

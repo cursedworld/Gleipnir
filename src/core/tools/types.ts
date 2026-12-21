@@ -7,7 +7,7 @@ export type ApprovalDecision = "allow" | "deny" | "allow-always";
 
 export interface ApprovalRequest {
   id: string;
-  kind: "command" | "write-outside" | "lsp" | "verification";
+  kind: "command" | "write-outside" | "lsp" | "verification" | "patch";
   title: string;
   detail: string;
 }
@@ -30,7 +30,7 @@ export interface ArtifactInfo {
 }
 
 export interface ToolContext {
-  observeRead?: (path: string, text: string) => void;
+  observeRead?: (path: string, text: string, bom?:boolean) => void;
   bridge: HostBridge;
   workspacePath: string;
   artifactsDir: string;
