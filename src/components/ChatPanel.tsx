@@ -1,3 +1,4 @@
+import {RouteCard} from "./Routes";
 import {duration} from "../core/duration";
 import {UsageCard} from "./UsageCard";
 import {WorkerGroup} from "./WorkerGroup";
@@ -300,6 +301,7 @@ const TimelineItemRow: React.FC<{
           {item.content && <div className="msg-user-text">{item.content}</div>}
         </div>
       </div>
+      <RouteCard trace={item.routes?.main}/>
       {item.tasks?.length ? <WorkerGroup tasks={item.tasks}/> : null}</>
     );
   }
@@ -431,6 +433,13 @@ const ContextControl: React.FC = () => {
   const mode = useAppStore((s) => s.activeConversation.mode);
   const lastCompactedAt = useAppStore((s) => s.activeConversation.lastCompactedAt);
   const skills = useAppStore((s) => s.skills);
+  const route = useAppStore(s=>{
+    const items=s.activeConversation.uiItems;
+    for(let i=items.length-1;i>=0;i--){
+      const item=items[i];
+      if(item.kind==="user")return item.routes?.main;
+    }
+  });
   const memoryBundle = useAppStore((s) => s.memoryBundle);
   const smartContext = useAppStore(s => s.settings.smartContext);
   const task = useAppStore(s => {
@@ -468,7 +477,7 @@ const ContextControl: React.FC = () => {
         messages,
         workspacePath,
         mode,
-        skills,
+        skills, route,
         smartContext,
         task,
         mcpSection: mcpPromptSection,
@@ -489,7 +498,7 @@ const ContextControl: React.FC = () => {
       messages,
       workspacePath,
       mode,
-      skills,
+      skills, route,
       smartContext,
       task,
       mcpPromptSection,
@@ -1031,12 +1040,12 @@ export const ChatPanel: React.FC = () => {
                 <button className="btn btn-primary btn-sm" onClick={() => resolveApproval("allow")}>
                   {t("chat.allow")}
                 </button>
-                <button
+                {pendingApproval.request.kind!=="mcp" && <button
                   className="btn btn-secondary btn-sm"
                   onClick={() => resolveApproval("allow-always")}
                 >
                   {t("chat.allowAlways")}
-                </button>
+                </button>}
                 <button className="btn btn-danger btn-sm" onClick={() => resolveApproval("deny")}>
                   {t("chat.deny")}
                 </button>

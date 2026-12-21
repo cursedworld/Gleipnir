@@ -144,7 +144,7 @@ export async function loadSkills(
         // Imported workflow skills can depend on commands only provided by their host.
         const hostSpecific = /\b(?:OMX|OMC|CLAUDE_PLUGIN_ROOT|CODEX_HOME)\b|oh-my-(?:codex|claudecode)/i
           .test(description);
-        const enabled = overrides.has(key) || (!deprecated && !hostSpecific && !disabled.has(key));
+        const enabled = !disabled.has(key) && (overrides.has(key) || (!deprecated && !hostSpecific));
         const previous = byName.get(key);
         if (previous?.enabled && !enabled) continue;
 
@@ -276,7 +276,7 @@ export function taskSkills(skills: SkillEntry[], task: string, maxContext: numbe
   return { ...selected, omittedCount: skills.filter(s=>s.enabled).length - selected.included.length };
 }
 
-export function createSkillSearchTool(getSkills: () => SkillEntry[]): AgentTool {
+export function createSkillSearchTool(getSkills: () => SkillEntry[], find = searchSkills): AgentTool {
   return {
     name: "skill_search",
     description: "Search installed skills by keyword and return matching SKILL.md paths.",
@@ -291,7 +291,7 @@ export function createSkillSearchTool(getSkills: () => SkillEntry[]): AgentTool 
     },
     async execute(args) {
       const query = String(args.Query ?? "");
-      const matches = searchSkills(getSkills(), query, 10);
+      const matches = find(getSkills(), query, 10);
       if (matches.length === 0) {
         return `No skills matched '${query}'.`;
       }

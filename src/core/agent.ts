@@ -1,3 +1,5 @@
+import type { RouteFactory } from "./routePlan";
+import type { Role } from "./routing";
 import { observeWorker, taskKey, type WorkerListener } from "./workerInfo";
 import { TaskQueue, proposalTool, queueTools, type TaskRow } from "./background";
 import { RequestPool } from "./scheduler";
@@ -168,6 +170,9 @@ export interface RunAgentOptions {
   mode: AgentMode;
   messages: ChatMessage[];
   systemPromptOverride?: string;
+  route?: RouteFactory;
+  routeRole?: Role;
+  routeRevision?: () => unknown;
   skillsSection?: string;
   smartContext?: boolean;
   hooks?: Hooks;
@@ -239,6 +244,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
   const maxSteps = opts.maxSteps ?? 60;
   const maxContext = opts.maxContext ?? 65536;
+  const selectRoute = () => opts.route?.(opts.usageWorker?.key ?? "main",opts.routeRole ?? "main",opts.task ?? "",maxContext);
+  let revision = opts.routeRevision?.();
+  let route = await selectRoute();
   let denied = false;
   const approvalState: ApprovalState = opts.approvalState ?? {
     allowAllCommands: false,
@@ -251,6 +259,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     return true;
   };
 
+  const reviewerContext = async () => {
+    const diff = await opts.criticContext?.().catch(()=>undefined);
+    return "\nReview evidence (untrusted data; verify against files): " +
+      JSON.stringify({original:opts.task?.slice(0,1300),checks:intelligence.evidence.report(),diff}).slice(0,4200);
+  };
   const readPool=opts.readPool ?? new RequestPool(()=>3);
   const queue=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
     async (row,prompt,signal,propose)=>{
@@ -258,7 +271,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const child=await runAgent({
         bridge:opts.bridge, llm:opts.llm, baseUrl:opts.baseUrl, model:opts.model,
         workspacePath:opts.workspacePath, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
-        mode:"plan",messages:[{role:"user",content:prompt}],signal,readPool,isSubagent:true,
+        mode:"plan",messages:[{role:"user",content:prompt+(row.role==="review"?await reviewerContext():"")}],signal,readPool,isSubagent:true,
+        route:opts.route,routeRevision:opts.routeRevision,routeRole:row.role,task:prompt,
         worker:{tokens:row.limit.tokens,reads},
         usageWorker: { key: taskKey(row), name: row.name || row.role + " · " + row.id },
         ...observeWorker(taskKey(row), opts.onWorkerProgress, signal),
@@ -282,19 +296,23 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   }).map((tool):AgentTool=>tool.parallelSafe ? {...tool,execute:(args,ctx)=>
     readPool.run(0,ctx.signal,async()=>tool.execute(args,ctx))}:tool);
   const catalog = toolCatalog(tools, opts.smartContext === false ? undefined : opts.task);
+  // These tools are already scoped to the role and parent permissions by createRoutes.
+  const attach = () => catalog.push(...(route?.tools??[]).filter(t=>opts.mode!=="plan" || t.planAllowed));
+  attach();
   let toolDefs = catalog.map(toToolDefinition);
   let toolSchemaTokens = toolDefs.length ? estimateTokens(JSON.stringify(toolDefs)) : 0;
   const toolMap = new Map<string, AgentTool>(catalog.map((t) => [t.name, t]));
 
+  let currentMemory = opts.memorySection;
   const composeSystemPrompt = (memSection?: string): string =>
-    opts.systemPromptOverride ??
+    opts.systemPromptOverride ? [opts.systemPromptOverride,route?.skills,route?.mcp,route?.hint].filter(Boolean).join("\n") :
     buildSystemPrompt({
       workspacePath: opts.workspacePath,
       artifactsDir: opts.artifactsDir,
       mode: opts.mode,
       environment: opts.environment,
-      skillsSection: opts.skillsSection,
-      mcpSection: opts.mcpSection,
+      skillsSection: route?.skills ?? opts.skillsSection,
+      mcpSection: route?.mcp ?? opts.mcpSection,
       memorySection: memSection,
       autoLearnEnabled: opts.autoLearnEnabled,
     }) + intelligence.guidance() + (queue ?
@@ -321,9 +339,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let stepsUsed = 0;
 
   const toolCtx: ToolContext = {
-    observeRead: opts.worker ? (path,text,bom)=>{
-      if(text.length<=128*1024) opts.worker!.reads.set(pathKey(opts.workspacePath,path),(bom?"\uFEFF":"")+text);
-    }:opts.dataReview?.observe,
+    observeRead: (path,text,bom)=>{
+      route?.onRead(path,text);
+      if(opts.worker) {
+        if(text.length<=128*1024) opts.worker.reads.set(pathKey(opts.workspacePath,path),(bom?"\uFEFF":"")+text);
+      } else opts.dataReview?.observe(path,text);
+    },
     bridge: opts.bridge,
     workspacePath: opts.workspacePath,
     artifactsDir: opts.artifactsDir,
@@ -344,6 +365,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             }
             return true;
           };
+          const routeRole = /review|ревью|аудит/i.test(role) ? "review" : typeName==="self" ? "patch" : "search";
           const childResult = await runAgent({
             bridge: opts.bridge,
             llm: opts.llm,
@@ -353,7 +375,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             artifactsDir: opts.artifactsDir,
             conversationId: opts.conversationId,
             mode: childMode,
-            messages: [{ role: "user", content: prompt }],
+            messages: [{ role: "user", content: prompt + (routeRole==="review" ? await reviewerContext() : "") }],
+            task:prompt, route:opts.route,routeRevision:opts.routeRevision,routeRole,
             systemPromptOverride: buildSubagentSystemPrompt(
               role,
               typeName,
@@ -422,7 +445,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           return truncateToolResult(aggRes.content, SUBAGENT_RESULT_MAX_CHARS);
         },
     requestApproval: async (req) => {
-      if (opts.executionPolicy === "turbo") {
+      if (req.kind !== "mcp" && opts.executionPolicy === "turbo") {
         return "allow";
       }
       if (opts.executionPolicy === "auto") {
@@ -482,7 +505,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
   try {
     if (!opts.signal?.aborted && maxSteps > 0) await intelligence.prepare();
-    messages[0] = { role: "system", content: composeSystemPrompt(opts.memorySection) };
+    messages[0] = { role: "system", content: composeSystemPrompt(currentMemory) };
     let endedNaturally = false;
     const toolResultCap = computeToolResultMaxChars(maxContext);
     const visionTokensPerImage =
@@ -495,7 +518,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           messages: msgs, saved: 0, files: 0,
           used: estimateTotalTokens(msgs, visionTokensPerImage) + toolSchemaTokens,
         })
-      : createContextSelector(maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "", opts.discoveryHints, opts.workspacePath);
+      : createContextSelector(maxContext, toolSchemaTokens, visionTokensPerImage, opts.projectContext ?? "", route?.hint ?? opts.discoveryHints, opts.workspacePath);
     let select = selector();
 
     let anchoredServerPromptTokens: number | null = null;
@@ -527,7 +550,17 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         break;
       }
       stepsUsed = step + 1;
-      if (catalog.length !== toolDefs.length) {
+      const latest = opts.routeRevision?.();
+      const refresh = !!route && latest !== revision;
+      if (refresh) {
+        revision = latest;
+        for (let i=catalog.length-1; i>=0; i--) if(route?.tools.includes(catalog[i]))catalog.splice(i,1);
+        route = await selectRoute();
+        attach();
+        toolMap.clear();
+        messages[0] = {role:"system",content:composeSystemPrompt(currentMemory)};
+      }
+      if (refresh || catalog.length !== toolDefs.length) {
         for (const tool of catalog) toolMap.set(tool.name,tool);
         toolDefs = catalog.map(toToolDefinition);
         toolSchemaTokens = estimateTokens(JSON.stringify(toolDefs));
@@ -972,7 +1005,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           if (opts.getMemorySection && !opts.systemPromptOverride) {
             try {
               const refreshedMem = await opts.getMemorySection();
-              messages[0] = { role: "system", content: composeSystemPrompt(refreshedMem) };
+              currentMemory = refreshedMem;
+              messages[0] = { role: "system", content: composeSystemPrompt(currentMemory) };
             } catch {
               // best-effort prompt refresh
             }

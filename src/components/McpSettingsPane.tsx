@@ -1,3 +1,4 @@
+import {McpPermissions} from "./Routes";
 import React, { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
@@ -238,6 +239,7 @@ export const McpSettingsPane: React.FC = () => {
         {notice && <span className="status-pill">{notice}</span>}
       </div>
 
+      <McpPermissions/>
       <div className="mcp-presets-block">
         <div className="mcp-subhead">{t("mcp.quickPresets")}</div>
         <div className="mcp-preset-row">

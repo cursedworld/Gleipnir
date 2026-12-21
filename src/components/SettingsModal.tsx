@@ -1,3 +1,4 @@
+import {SkillControls} from "./Routes";
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { VRAM_PRESETS, vramReserve } from "../core/resourceGuard";
@@ -68,6 +69,8 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
+  const ru=draft.language==="ru";
+  const routing=draft.skills.routing;
   const basalt = draft.model.provider === "basalt";
   const enabledSkillsCount = skills.filter((s) => s.enabled).length;
   const compactThresholdTokens = Math.floor(
@@ -91,6 +94,7 @@ export const SettingsModal: React.FC = () => {
       },
       skills: {
         ...settings.skills,
+        routing:{...settings.skills.routing,mode:routing?.mode??"suggest",remember:!!routing?.remember},
         roots: rootsText
           .split(/\r?\n/)
           .map((l) => l.trim())
@@ -745,6 +749,20 @@ export const SettingsModal: React.FC = () => {
 
           {section === "skills" && (
             <div className="skills-settings">
+              <div className="selection-mode" role="group" aria-label={ru?"Выбор скиллов и MCP":"Skill and MCP selection"}>
+                {(["manual","suggest","auto"] as const).map((mode,i)=>
+                  <button type="button" key={mode} aria-pressed={(routing?.mode??"suggest")===mode}
+                    onClick={()=>setDraft({...draft,skills:{...draft.skills,routing:{...routing,mode}}})}>
+                    {(ru?["Вручную","Подсказки","Автовыбор"]:["Manual","Suggestions","Automatic"])[i]}
+                  </button>)}
+              </div>
+              <div className="route-note">{routing?.mode==="auto"
+                ? (ru?"При уверенном совпадении загружается один доверенный SKILL.md. После правки файла отзови доверие и выдай заново.":"One trusted skill loads on a confident match. Revoke and renew trust after edits.")
+                : routing?.mode==="manual"?(ru?"Назови скилл через $имя. Остальные доступны через поиск.":"Use $name to select a skill. Others remain searchable.")
+                :(ru?"Подбор по задаче и роли. Полные инструкции агент запрашивает сам.":"Match by task and role. The agent can request full instructions.")}</div>
+              <label className="route-note"><input type="checkbox" checked={!!routing?.remember}
+                onChange={e=>setDraft({...draft,skills:{...draft.skills,routing:{...routing,remember:e.target.checked}}})}/>
+                {ru?" Запоминать мои оценки для проекта на этом ПК":" Remember my ratings locally for this project"}</label>
               <label className="form-field">
                 <span>{t("settings.skillRoots")}</span>
                 <textarea
@@ -773,9 +791,10 @@ export const SettingsModal: React.FC = () => {
               </div>
               <div className="skills-list">
                 {filteredSkills.map((skill) => (
-                  <label key={skill.path} className="skill-row">
+                  <div key={skill.path} className="skill-row">
                     <input
                       type="checkbox"
+                      aria-label={skill.name}
                       checked={skill.enabled}
                       onChange={(e) => void toggleSkill(skill, e.target.checked)}
                     />
@@ -790,8 +809,9 @@ export const SettingsModal: React.FC = () => {
                         )}
                       </div>
                       <div className="skill-desc">{skill.description}</div>
+                      <SkillControls skill={skill}/>
                     </div>
-                  </label>
+                  </div>
                 ))}
               </div>
             </div>

@@ -50,7 +50,7 @@ export function UsageCard({close}:{close:()=>void}){
     [ru?"Частая модель":"Favorite model",stats.favorite??"—"],
     [stats.partial?(ru?"Учтено":"Recorded"):(ru?"Всего токенов":"Total tokens"),numeric(stats.total)],
     [ru?"Чаты":"Sessions",String(stats.chats)],
-    [ru?"Долгий чат":"Longest session",time>=1440?Math.floor(time/1440)+(ru?" д ":"d ")+Math.floor(time/60)%24+(ru?" ч":"h"):Math.floor(time/60)+(ru?" ч ":"h ")+time%60+(ru?" мин":"m")],
+    [ru?"Макс. чат":"Longest session",time>=1440?Math.floor(time/1440)+(ru?" д ":"d ")+Math.floor(time/60)%24+(ru?" ч":"h"):Math.floor(time/60)+(ru?" ч ":"h ")+time%60+(ru?" мин":"m")],
     [ru?"Активные дни":"Active days",String(stats.days.size)],
     [ru?"Пик":"Most active day",date(stats.peak)],
     [ru?"Макс. задача":"Longest task",stats.longestTaskMs?duration(stats.longestTaskMs):"—"]

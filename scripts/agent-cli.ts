@@ -4,13 +4,15 @@ import crypto from "node:crypto";
 import { NodeBridge } from "./nodeBridge";
 import { runAgent } from "../src/core/agent";
 import { estimateTokens, LlmClient } from "../src/core/llm";
-import { createCallMcpTool, McpHub } from "../src/core/mcp";
+import { McpHub } from "../src/core/mcp";
+import { createRoutes } from "../src/core/routePlan";
+import { McpGate } from "../src/core/mcpPolicy";
+import { projectKey } from "../src/core/routing";
 import { loadMcpConfig, type McpConfigFile } from "../src/core/mcpConfig";
 import { DEFAULT_MODEL_CONFIG, ModelManager } from "../src/core/model";
 import { buildSystemPrompt, type AgentMode } from "../src/core/systemPrompt";
 import { loadSettings } from "../src/core/settings";
 import {
-  createSkillSearchTool,
   formatSkillsForPrompt,
   getSkillRootsForWorkspace,
   loadSkills,
@@ -146,23 +148,26 @@ async function main() {
   await mcpHub.startAll(mcpCfg);
 
   try {
-    const extraTools = [createSkillSearchTool(() => skills), ...createWebTools()];
-    if (mcpHub.hasReadyServers()) {
-      extraTools.push(createCallMcpTool(mcpHub));
-    }
-    const mcpSection = mcpHub.describeForPrompt();
+    const extraTools = createWebTools();
+    const routing = settings.skills.routing;
+    const route = createRoutes({
+      bridge,hub:mcpHub,skills:()=>skills,mode:routing?.mode??"suggest",
+      prefs:()=>routing?.projects?.[projectKey(args.workspace)]??{},remember:routing?.remember,
+      gate:new McpGate(),denied:new Set(),plan:args.mode==="plan",ru:false,publish:()=>{},
+    });
+    const initial = await route("main","main",args.prompt,settings.model.maxContext);
     const sysPrompt = buildSystemPrompt({
       workspacePath: args.workspace,
       artifactsDir,
       mode: args.mode,
-      skillsSection: skillsPrompt.text,
-      mcpSection: mcpSection || undefined,
+      skillsSection: initial.skills,
+      mcpSection: initial.mcp,
     });
-    const toolDefs = buildToolList({ mode: args.mode, extraTools }).map(toToolDefinition);
+    const toolDefs = buildToolList({ mode: args.mode, extraTools: [...extraTools,...initial.tools] }).map(toToolDefinition);
     const sysTokens = estimateTokens(sysPrompt);
     const toolTokens = estimateTokens(JSON.stringify(toolDefs));
     console.log(
-      `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys+skills=${sysTokens} tok, tools=${toolTokens} tok, total=${sysTokens + toolTokens} tok, skills=${skillsPrompt.includedCount}/${skills.length})`,
+      `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys+skills=${sysTokens} tok, tools=${toolTokens} tok, total=${sysTokens + toolTokens} tok)`,
     );
 
     let streamedOnLine = false;
@@ -176,8 +181,7 @@ async function main() {
       conversationId,
       mode: args.mode,
       messages: [{ role: "user", content: args.prompt }],
-      skillsSection: skillsPrompt.text,
-      mcpSection: mcpSection || undefined,
+      route,task:args.prompt,maxContext:settings.model.maxContext,
       extraTools,
       commandPolicy: args.yes ? "auto" : "ask",
       outsideWorkspaceWritePolicy: args.yes ? "auto" : "ask",

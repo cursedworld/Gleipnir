@@ -281,6 +281,7 @@ export interface AppSettings {
     showGpuInHeader: boolean;
   };
   skills: {
+    routing?: import("./routing").RoutingOptions;
     roots: string[];
     disabled: Record<string, boolean>;
     enabledOverrides: Record<string, boolean>;

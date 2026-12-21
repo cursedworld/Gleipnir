@@ -1,3 +1,4 @@
+import { digest, rank, mcpId } from "./routing";
 import type { HostBridge, UnlistenFn } from "./bridge";
 import type { McpConfigFile, McpServerConfigEntry } from "./mcpConfig";
 import { toToolDefinition, type AgentTool, type ToolExecutionResult, type ToolImageAttachment } from "./tools/types";
@@ -9,7 +10,7 @@ export interface McpToolInfo {
   inputSchema?: Record<string, unknown>;
 }
 
-export type McpEntry = McpToolInfo & { server: string };
+export type McpEntry = McpToolInfo & { server: string; identity?: string; generation?: number };
 
 export type McpServerStatusState = "stopped" | "starting" | "ready" | "error";
 
@@ -28,6 +29,8 @@ interface PendingRpc {
 }
 
 interface ServerRuntime {
+  identity?: string;
+  generation?: number;
   name: string;
   config: McpServerConfigEntry;
   transport: "stdio" | "http";
@@ -128,6 +131,7 @@ function safeToolToken(s: string): string {
 
 export class McpHub {
   private readonly bridge: HostBridge;
+  private generation = 0;
   private servers = new Map<string, ServerRuntime>();
   private unlistenMsg: UnlistenFn | null = null;
   private unlistenExit: UnlistenFn | null = null;
@@ -171,7 +175,7 @@ export class McpHub {
       if (s.status !== "ready" || s.tools.length === 0) continue;
       for (const tool of s.tools) {
         out.push({
-          server: s.name,
+          server: s.name, identity: s.identity, generation: s.generation,
           name: tool.name,
           description: tool.description || "",
           inputSchema: tool.inputSchema,
@@ -231,6 +235,7 @@ export class McpHub {
     if (!rt) return;
 
     let msg: {
+      method?: string;
       id?: number;
       result?: unknown;
       error?: { code?: number; message?: string };
@@ -241,6 +246,16 @@ export class McpHub {
       return;
     }
 
+    if (msg?.method === "notifications/tools/list_changed" && rt.status === "ready") {
+      // Invalidate immediately, including approvals waiting in an open dialog.
+      rt.status = "starting";
+      this.notify();
+      void this.refreshTools(rt).catch(err => {
+        if (this.servers.get(rt.name) === rt && rt.status === "starting") {
+          rt.status = "error"; rt.error = String(err); this.notify();
+        }
+      });
+    }
     if (!msg || typeof msg !== "object" || "method" in msg) return;
     if (typeof msg.id === "number") {
       const pending = rt.pending.get(msg.id);
@@ -451,13 +466,25 @@ export class McpHub {
         {
           protocolVersion: "2025-06-18",
           capabilities: {},
-          clientInfo: { name: "Gleipnir", version: "0.3.0" },
+          clientInfo: { name: "Gleipnir", version: "0.16.0" },
         },
         INIT_TIMEOUT_MS,
       );
 
       await this.sendNotification(rt, "notifications/initialized");
 
+      rt.identity = await digest([rt.name, rt.config]);
+      await this.refreshTools(rt);
+    } catch (err) {
+      if (rt.status !== "stopped") {
+        rt.status = "error";
+        rt.error = err instanceof Error ? err.message : String(err);
+      }
+    }
+    this.notify();
+  }
+
+  private async refreshTools(rt: ServerRuntime) {
       const listRes = (await this.sendRequest(rt, "tools/list", {}, DEFAULT_RPC_TIMEOUT_MS)) as {
         tools?: Array<{
           name?: string;
@@ -466,22 +493,18 @@ export class McpHub {
         }>;
       };
 
+      if (this.servers.get(rt.name) !== rt || rt.status !== "starting") return;
+      rt.generation = ++this.generation;
       rt.tools = (listRes?.tools ?? [])
         .filter((t) => typeof t.name === "string" && t.name.length > 0)
         .map((t) => ({
           name: t.name!,
-          description: t.description ?? "",
+          description: typeof t.description==="string" ? t.description : "",
           inputSchema: t.inputSchema,
         }));
       rt.status = "ready";
       rt.error = null;
-    } catch (err) {
-      if (rt.status !== "stopped") {
-        rt.status = "error";
-        rt.error = err instanceof Error ? err.message : String(err);
-      }
-    }
-    this.notify();
+      this.notify();
   }
 
   async callToolRich(
@@ -497,6 +520,9 @@ export class McpHub {
       throw new Error(`MCP server '${serverName}' is not ready (status: ${rt.status})`);
     }
 
+    if (rt.tools.filter(tool => tool.name === toolName).length !== 1) {
+      throw Error("Unknown or ambiguous MCP tool. Refresh the catalog.");
+    }
     const res = (await this.sendRequest(
       rt,
       "tools/call",
@@ -638,6 +664,7 @@ function directTools(hub: Pick<McpHub, "callToolRich">, all: McpEntry[]): AgentT
     const remoteTool = item.name;
     out.push({
       name: toolName,
+      mcpTarget: { server, name: remoteTool },
       description: `[MCP ${server}] ${item.description || remoteTool}`,
       readOnly: false,
       planAllowed: false,
@@ -670,7 +697,7 @@ function rankCatalog(entries: McpEntry[], query: string) {
   }).sort((a, b) => b.score - a.score);
 }
 
-function searchMcpTools(entries: McpEntry[]): AgentTool {
+function searchMcpTools(entries: McpEntry[], bilingual = false): AgentTool {
   return {
     name: "search_mcp_tools",
     description: "Discover connected tools by server or English keywords. Use an exact tool name to see its argument schema, then call call_mcp_tool.",
@@ -696,7 +723,9 @@ function searchMcpTools(entries: McpEntry[]): AgentTool {
         const part = schema.slice(offset, next);
         return next < schema.length ? `${part}\n[More schema available. Repeat with Offset=${next}]` : part;
       }
-      const matches = rankCatalog(pool, query).filter(row => !query || row.score > 0);
+      const matches = bilingual && query
+        ? rank(pool.map(item => ({...item,id:mcpId(item.server,item.name)})),{task:query,role:"main"})
+        : rankCatalog(pool, query).filter(row => !query || row.score > 0);
       if (!matches.length) return "No matches. Try a shorter English keyword or an empty Query.";
       return JSON.stringify({ total: matches.length, offset,
         tools: matches.slice(offset, offset + 10).map(({ item }) => ({
@@ -709,29 +738,31 @@ function searchMcpTools(entries: McpEntry[]): AgentTool {
 // Build the same bounded catalog for the actual request and context meter.
 // Allocate names before ranking, so collisions never silently redirect calls.
 export function planMcp(entries: McpEntry[], task: string, maxContext: number,
-  hub: Pick<McpHub, "callToolRich">) {
+  hub: Pick<McpHub, "callToolRich">, priority?: McpEntry[]) {
   if (!entries.length) return { tools: [], direct: [], section: "", hint: "" };
-  // Large catalogs expose only search and dispatch. Skip schema normalization
-  // and serialization altogether until the model requests a particular tool.
   const direct: Array<{ server: string; name: string; tokens: number }> = [];
   const tools: AgentTool[] = [];
   let remaining = Math.min(1200, Math.floor(maxContext * 0.075));
-  if (entries.length <= 8) {
-    for (const [index, tool] of directTools(hub, entries).entries()) {
+  const order = priority ?? (entries.length <= 8 ? entries : []);
+  if (order.length) {
+    const wrappers = directTools(hub, entries);
+    for (const item of order) {
+      const tool = wrappers[entries.indexOf(item)];
+      if (!tool || direct.length >= 8) continue;
       const tokens = estimateTokens(JSON.stringify(toToolDefinition(tool)));
       if (tokens > remaining) continue;
       remaining -= tokens;
       tools.push(tool);
-      const { name, server } = entries[index];
-      direct.push({ name, server, tokens });
+      direct.push({name:item.name, server:item.server, tokens});
     }
   }
   const full = direct.length === entries.length;
-  const matches = full ? [] : rankCatalog(entries, task).filter(row => row.score > 0)
-    .slice(0, 4).map(({ item }) => JSON.stringify([item.server, item.name]));
+  const matches = full ? [] : (priority ?? rankCatalog(entries, task).filter(row => row.score > 0).map(row=>row.item))
+    .filter(item=>!direct.some(d=>d.name===item.name && d.server===item.server))
+    .slice(0, 4).map(item => JSON.stringify([item.server, item.name]));
   const hint = matches.length ? "Check schemas with search_mcp_tools for " + matches.join(", ") : "";
   const servers = [...new Set(entries.map(e => e.server))].map(name => JSON.stringify(name)).join(", ");
-  if (!full) tools.push(searchMcpTools(entries));
+  if (!full || priority) tools.push(searchMcpTools(entries, !!priority));
   tools.push(createCallMcpTool(hub));
   return { tools, direct, hint, section: servers.slice(0, 600) + (full ? "" :
     "\nUse search_mcp_tools for other capabilities or exact argument schemas before calling call_mcp_tool.") };

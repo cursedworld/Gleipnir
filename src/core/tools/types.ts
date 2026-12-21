@@ -7,7 +7,7 @@ export type ApprovalDecision = "allow" | "deny" | "allow-always";
 
 export interface ApprovalRequest {
   id: string;
-  kind: "command" | "write-outside" | "lsp" | "verification" | "patch";
+  kind: "command" | "write-outside" | "lsp" | "verification" | "patch" | "mcp";
   title: string;
   detail: string;
 }
@@ -87,6 +87,7 @@ export interface AgentTool {
   parameters: Record<string, unknown>;
   readOnly: boolean;
   parallelSafe?: boolean;
+  mcpTarget?: { server: string; name: string };
   planAllowed: boolean;
   execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolOutput>;
 }

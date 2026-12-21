@@ -1,3 +1,4 @@
+import {WorkerRoute} from "./Routes";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { workersInChat, type WorkerInfo } from "../core/workerInfo";
@@ -122,6 +123,7 @@ function WorkerDetails({ worker, workers }: { worker: WorkerInfo; workers: Worke
           {[workers.find(w => w.key === job.turn + "/" + id)?.name, id].filter(Boolean).join(" · ")} ↗
         </button>)}
     </div>}
+    <WorkerRoute owner={worker.key}/>
     <h3>{t("workers.assignment")}</h3>
     <p>{worker.prompt}</p>
     {!!trace?.calls.length && <>

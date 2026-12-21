@@ -41,7 +41,10 @@ import {
   type DistilledLesson,
   type MemoryBundle,
 } from "../core/memory";
-import { createCallMcpTool, createMcpDirectTools, planMcp, McpHub, type McpServerStatus } from "../core/mcp";
+import { McpHub, type McpServerStatus } from "../core/mcp";
+import { createRoutes, skillVersion } from "../core/routePlan";
+import { McpGate } from "../core/mcpPolicy";
+import { projectKey, type Preference } from "../core/routing";
 import {
   importAntigravityPluginMcps,
   importExternalMcps,
@@ -71,9 +74,6 @@ import {
   type UiLanguage,
 } from "../core/settings";
 import {
-  createSkillSearchTool,
-  taskSkills,
-  searchSkills,
   getSkillRootsForWorkspace,
   loadSkills,
   skillRootRevision,
@@ -142,6 +142,7 @@ const slots = new SlotGuard();
 llm.slots=()=>slots.slots();
 const modelManager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
 const mcpHub = new McpHub(bridge);
+const mcpGate = new McpGate();
 
 let abortController: AbortController | null = null;
 let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -355,6 +356,9 @@ interface AppStoreState {
   refreshStrataMetrics: () => Promise<void>;
 
   reloadSkills: (onlyIfChanged?: boolean) => Promise<void>;
+  confirmResult:(entry:import("../core/routing").RouteItem)=>Promise<void>;
+  setRoutePreference:(id:string,patch?:Preference)=>Promise<void>;
+  trustSkill:(skill:SkillEntry)=>Promise<void>;
   toggleSkill: (skill: SkillEntry, enabled: boolean) => Promise<void>;
   reloadMemory: () => Promise<void>;
   saveProjectMemory: (content: string) => Promise<void>;
@@ -996,12 +1000,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ? openExperience(bridge, convUpdated.workspacePath).catch(() => undefined) : undefined,
       get().reloadSkills(true),
     ]);
-    const skills = get().skills;
-    const skillsPrompt = taskSkills(skills,task,settings.model.maxContext,settings.smartContext);
     set({ memoryBundle: initialMemory });
 
     const extraTools = [
-      createSkillSearchTool(() => get().skills),
       ...createMemoryTools({
         getChatPinned: () => get().activeConversation.pinnedMemory ?? "",
         setChatPinned: (pinnedText) => {
@@ -1022,25 +1023,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (settings.webSearchEnabled) {
       extraTools.push(...createWebTools());
     }
-    const hints: string[] = [];
-    if (settings.smartContext && skillsPrompt.omittedCount) {
-      const related = searchSkills(skills, task.slice(0, 500), 4)
-        .filter(s => !skillsPrompt.included.some(i => i.name === s.name));
-      if (related.length) hints.push("Try skill_search for " + related.map(s => s.name).join(", "));
-    }
-    let mcpSection = "";
-    if (effectiveMode !== "plan" && mcpHub.hasReadyServers()) {
-      if (settings.smartContext) {
-        const catalog = planMcp(mcpHub.listAllTools(), task, settings.model.maxContext, mcpHub);
-        extraTools.push(...catalog.tools);
-        mcpSection = catalog.section;
-        if (catalog.hint) hints.push(catalog.hint);
-      } else {
-        extraTools.push(...createMcpDirectTools(mcpHub, 40), createCallMcpTool(mcpHub));
-        mcpSection = mcpHub.describeForPrompt();
-      }
-    }
+    const project = projectKey(convUpdated.workspacePath);
+    const route = createRoutes({
+      bridge, gate:mcpGate, hub:mcpHub, denied:new Set(), skills:()=>get().skills,
+      prefs:()=>get().settings.skills.routing?.projects?.[project] ?? {},
+      environment, phase:effectiveMode==="plan"?"plan":planItemId?"implement":"",plan:effectiveMode==="plan",
+      unavailable:()=>Object.keys(get().mcpConfig.mcpServers).filter(name=>
+        !get().mcpStatuses.some(s=>s.name===name && s.status==="ready")),
+      ru:settings.language==="ru",missing:get().mcpStatuses.some(s=>s.status==="error"),
+      mode:settings.skills.routing?.mode??"suggest",remember:settings.skills.routing?.remember,
+      publish:(key,trace)=>{
+        if(get().activeConversation.id!==convUpdated.id || controller!==abortController)return;
+        set(({activeConversation:chat})=>({activeConversation:{...chat,uiItems:chat.uiItems.map(item=>
+          item.kind==="user" && item.id===userItem.id
+            ? {...item,routes:{...item.routes,[key]:trace}} : item)}}));
+      },
+    });
 
+    let revision = {tools:get().mcpTools,skills:get().skills,policy:get().settings.skills.routing};
+    const routeRevision = () => {
+      const state=get();
+      if(revision.tools!==state.mcpTools || revision.skills!==state.skills || revision.policy!==state.settings.skills.routing)
+        revision={tools:state.mcpTools,skills:state.skills,policy:state.settings.skills.routing};
+      return revision;
+    };
     let approvalState = approvalStatesByChat.get(convUpdated.id);
     if (!approvalState) {
       approvalState = { allowAllCommands: false, allowOutsideWrites: false };
@@ -1468,7 +1474,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         conversationId: convUpdated.id,
         mode: convUpdated.mode,
         messages: nextMessages,
-        skillsSection: skillsPrompt.text,
+        route, routeRevision,
         smartContext: settings.smartContext,
         hooks: settings.hooks,
         continuing: continuation || !!planItemId,
@@ -1482,9 +1488,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         language: settings.language,
         task,
         projectContext,
-        discoveryHints: hints.join("\n").slice(0, 500),
         environment,
-        mcpSection: mcpSection || undefined,
         memorySection: [initialMemory.promptSection, experience?.prompt].filter(Boolean).join("\n") || undefined,
         autoLearnEnabled: settings.memory.autoLearnEnabled,
         getMemorySection: async () => {
@@ -1950,6 +1954,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
     skillScan = { workspace, settings, promise, conditional:onlyIfChanged };
     return promise;
+  },
+
+  confirmResult:async entry=>{
+    if(get().isRunning || entry.state!=="returned")return;
+    const chat=get().activeConversation;
+    const updated={...chat,uiItems:chat.uiItems.map(item=>{
+      if(item.kind!=="user" || !item.routes)return item;
+      return {...item,routes:Object.fromEntries(Object.entries(item.routes).map(([k,trace])=>
+        [k,{...trace,items:trace.items.map(r=>r===entry?{...r,confirmed:true}:r)}]))};
+    })};
+    set({activeConversation:updated});
+    await saveConversation(bridge,updated);
+  },
+  setRoutePreference:async(id,patch)=>{
+    const settings=get().settings;
+    const routing=settings.skills.routing??{};
+    const key=projectKey(get().activeConversation.workspacePath);
+    const prefs={...routing.projects?.[key]};
+    if(!patch)delete prefs[id];
+    else prefs[id]={...prefs[id],...patch};
+    const next={...settings,skills:{...settings.skills,routing:{...routing,projects:{...routing.projects,[key]:prefs}}}};
+    await saveSettings(bridge,next);
+    set({settings:next});
+  },
+  trustSkill:async skill=>{
+    const path=get().activeConversation.workspacePath;
+    const trust=await skillVersion(skill,(await bridge.fsReadText(skill.path)).content);
+    if(path===get().activeConversation.workspacePath)
+      await get().setRoutePreference("skill:"+skill.name.toLowerCase(),{trust});
   },
 
   toggleSkill: async (skill, enabled) => {
