@@ -45,6 +45,7 @@ export interface ToolContext {
   signalStopAfterTool: () => void;
   emitEvent?: (ev: AgentEvent) => void;
   runSubagent?: (opts: {
+    name?: string;
     typeName: "research" | "self";
     role: string;
     prompt: string;

@@ -1,3 +1,4 @@
+import { observeWorker, taskKey, type WorkerListener } from "./workerInfo";
 import { TaskQueue, proposalTool, queueTools, type TaskRow } from "./background";
 import { RequestPool } from "./scheduler";
 import { pathKey } from "./hooks";
@@ -183,6 +184,8 @@ export interface RunAgentOptions {
   memorySection?: string;
   autoLearnEnabled?: boolean;
   onRequest?: () => void;
+  onAdmitted?: () => void;
+  onWorkerProgress?: WorkerListener;
   getMemorySection?: () => Promise<string>;
   extraTools?: AgentTool[];
   toolFilter?: (tool: AgentTool) => boolean;
@@ -256,6 +259,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         workspacePath:opts.workspacePath, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
         mode:"plan",messages:[{role:"user",content:prompt}],signal,readPool,isSubagent:true,
         worker:{tokens:row.limit.tokens,reads},
+        ...observeWorker(taskKey(row), opts.onWorkerProgress, signal),
         maxSteps:Math.min(maxSteps,row.limit.steps),maxContext:Math.min(maxContext,row.limit.context),
         autoCompactEnabled:false, intelligence:"off", reasoningEffort:"off",
         toolFilter:tool=>tool.name==="propose_patch" || (tool.readOnly && RESEARCH_TOOL_NAMES.has(tool.name)
@@ -292,7 +296,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       memorySection: memSection,
       autoLearnEnabled: opts.autoLearnEnabled,
     }) + intelligence.guidance() + (queue ?
-      "\nFor independent work start background_task jobs early, continue your own work, then wait and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "");
+      "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. For independent work start background_task jobs early, continue your own work, then wait and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "");
 
   let messages: ChatMessage[] = [...opts.messages];
   if (messages[0]?.role !== "system") messages.unshift({ role: "system", content: "" });
@@ -327,9 +331,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     emitEvent: emit,
     runSubagent: opts.isSubagent
       ? undefined
-      : async ({ typeName, role, prompt }) => {
+      : async ({ typeName, role, prompt, name }) => {
           const subId = `sub_${Date.now().toString(36)}_${++subagentSeq}`;
-          emit({ type: "subagent-start", id: subId, role, typeName, prompt });
+          emit({ type: "subagent-start", id: subId, name, role, typeName, prompt });
           const childMode: AgentMode = typeName === "self" ? "execute" : "plan";
           const childFilter = (tool: AgentTool): boolean => {
             if (SUBAGENT_EXCLUDED_TOOLS.has(tool.name)) return false;
@@ -376,12 +380,18 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             outsideWorkspaceWritePolicy: opts.outsideWorkspaceWritePolicy,
             onApprovalRequest: opts.onApprovalRequest,
             onQuestion: async () => "Subagents cannot ask the user; make a reasonable assumption.",
-            onEvent: (childEv) => emit({ type: "subagent-event", id: subId, event: childEv }),
+            ...observeWorker(subId, opts.onWorkerProgress, opts.signal,
+              (childEv) => emit({ type: "subagent-event", id: subId, event: childEv })),
+          }).catch((error) => {
+            emit({ type: "subagent-end", id: subId, name, role, output: String(error),
+              outcome: opts.signal?.aborted ? "cancelled" : "failed" });
+            throw error;
           });
           const truncated = childResult.hitLoop
             ? "Subagent stopped after repeating the same actions. Try a different approach."
             : truncateToolResult(childResult.finalText, SUBAGENT_RESULT_MAX_CHARS);
-          emit({ type: "subagent-end", id: subId, role, output: truncated });
+          emit({ type: "subagent-end", id: subId, name, role, output: truncated,
+            outcome: opts.signal?.aborted ? "cancelled" : childResult.hitLoop || childResult.hitMaxSteps ? "failed" : undefined });
           return truncated;
         },
     runAggregate: opts.isSubagent
@@ -600,6 +610,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         reasoningEffort: effort,
         reasoningBudgetTokens: opts.reasoningBudgetTokens,
         maxTokens: Math.min(turnMaxTokens,remaining),
+        onAdmitted: opts.onAdmitted,
         signal: opts.signal,
         onTextDelta: (delta) => {if(!queue?.outstanding)emit({ type: "text-delta", delta });},
         onReasoningDelta: (delta) => {if(!queue?.outstanding)emit({ type: "reasoning-delta", delta });},

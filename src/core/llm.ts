@@ -89,6 +89,7 @@ export interface LlmCallOptions {
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
+  onAdmitted?: () => void;
   onStreamStats?: (stats: StreamStats) => void;
 }
 
@@ -316,6 +317,7 @@ export class LlmClient {
     const report=this.onUsage;
     const cost=Math.ceil(estimateTokens(JSON.stringify([opts.messages,opts.tools]))*1.2)+(opts.maxTokens ?? 16384);
     return this.pool.run(cost,opts.signal,async ()=>{
+      opts.onAdmitted?.();
       const response=await this.chatCompletionUnlocked(opts,false);
       report?.(opts.model,response);
       return response;

@@ -1,3 +1,4 @@
+import { WorkerSidebar } from "./WorkersPanel";
 import React, { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
@@ -139,6 +140,7 @@ export const Sidebar: React.FC = () => {
         </nav>
       </div>
 
+      <WorkerSidebar />
       <div className="sidebar-projects">
         <div className="projects-header">
           <span className="section-label">{t("app.projects")}</span>

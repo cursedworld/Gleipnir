@@ -1,3 +1,4 @@
+import { assignedName, nameParameter } from "./workerInfo";
 import type { AgentTool, ToolContext } from "./tools/types";
 import { isPathInsideWorkspace, resolveWorkspacePath } from "./tools/types";
 import { pathKey } from "./hooks";
@@ -9,7 +10,10 @@ export interface TaskRow {
   id:string;
   turn:string;
   role:WorkerRole;
+  name?:string;
   title:string;
+  prompt?:string;
+  trace?:import("./workerInfo").WorkerTrace;
   dependencies:string[];
   state:WorkerState;
   started?:number;
@@ -46,13 +50,13 @@ export class TaskQueue {
   private notify(){
     this.update(this.jobs.map(j=>({...j.row})));
   }
-  start(role:WorkerRole,prompt:string,dependencies:string[]=[],title=""){
+  start(role:WorkerRole,prompt:string,dependencies:string[]=[],title="",name?:string){
     if(this.closed || this.jobs.length>=6) throw Error("Task limit reached or turn closed");
     if(!roles.includes(role) || !prompt.trim() || prompt.length>6000) throw Error("Invalid role or prompt");
     // Only existing tasks can be parents, so every edge points backwards.
     dependencies.forEach(id=>this.get(id));
-    const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,
-      title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
+    const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,
+      prompt,title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
       limit:{steps:10,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
     let resolve!:()=>void;
     const done=new Promise<void>(r=>{resolve=r;});
@@ -111,7 +115,7 @@ export class TaskQueue {
     if(wait)await Promise.all(list.map(j=>j.done));
     return list.map(({row,patch,applied})=>{
       if(!pendingTask(row))this.delivered.add(row.id);
-      return {id:row.id,role:row.role,state:row.state,report:row.report,
+      return {id:row.id,name:row.name,role:row.role,state:row.state,report:row.report,
         proposal:patch && row.state==="complete"?{path:patch.path,applied:!!applied}:undefined};
     });
   }
@@ -138,13 +142,13 @@ export function queueTools(queue:TaskQueue):AgentTool[]{
     name:"background_task",readOnly:true,planAllowed:true,
     description:"Start independent read-only jobs and continue working. Role: search, analysis, review or patch (proposes one edit). DependsOn: earlier IDs. wait without Id joins all. Results ordered by submission. Max 6 per turn.",
     parameters:{type:"object",properties:{Action:{type:"string",enum:["start","status","wait","cancel"]},Role:{type:"string",enum:roles},
-      Prompt:{type:"string"},Title:{type:"string"},Id:{type:"string"},DependsOn:{type:"array",items:{type:"string"}}},required:["Action"]},
+      Name:nameParameter,Prompt:{type:"string"},Title:{type:"string",description:"Short task summary"},Id:{type:"string"},DependsOn:{type:"array",items:{type:"string"}}},required:["Action"]},
     async execute(args){
       const id=String(args.Id??"")||undefined;
       switch(args.Action){
         case "start":{
           if(args.DependsOn!==undefined&&!Array.isArray(args.DependsOn))throw Error("Expected array of task IDs");
-          return "Started "+queue.start((args.Role??"search") as WorkerRole,String(args.Prompt??""),args.DependsOn as string[]|undefined,String(args.Title??""));
+          return "Started "+queue.start((args.Role??"search") as WorkerRole,String(args.Prompt??""),args.DependsOn as string[]|undefined,String(args.Title??""),assignedName(args));
         }
         case "cancel":if(!id)throw Error("Missing Id");queue.cancel(id);break;
         case "status":case "wait":break;

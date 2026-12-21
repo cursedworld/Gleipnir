@@ -55,6 +55,11 @@ export type UiTimelineItem =
       kind: "subagent";
       action?: TurnActivity;
       subagentId: string;
+      name?: string;
+      started?: number;
+      ended?: number;
+      outcome?: "failed" | "cancelled" | "interrupted";
+      trace?: import("./workerInfo").WorkerTrace;
       role: string;
       typeName: string;
       prompt: string;

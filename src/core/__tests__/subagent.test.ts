@@ -81,6 +81,7 @@ describe("subagents and run_workflow", () => {
             name: "invoke_subagent",
             argumentsRaw: JSON.stringify({
               TypeName: "research",
+              Name: "Лира",
               Role: "Explorer",
               Prompt: "List workspace files",
             }),
@@ -120,9 +121,9 @@ describe("subagents and run_workflow", () => {
     });
 
     expect(res.finalText).toBe("Subagent reported: hello.py.");
-    expect(events.some((e) => e.type === "subagent-start" && e.role === "Explorer")).toBe(true);
+    expect(events.some((e) => e.type === "subagent-start" && e.role === "Explorer" && e.name === "Лира")).toBe(true);
     expect(events.some((e) => e.type === "subagent-event")).toBe(true);
-    expect(events.some((e) => e.type === "subagent-end" && e.output.includes("hello.py"))).toBe(
+    expect(events.some((e) => e.type === "subagent-end" && e.name === "Лира" && e.output.includes("hello.py"))).toBe(
       true,
     );
 
@@ -179,7 +180,7 @@ describe("subagents and run_workflow", () => {
             name: "run_workflow",
             argumentsRaw: JSON.stringify({
               Tasks: [
-                { Role: "Audit A", Prompt: "Check A", TypeName: "research" },
+                { Name: "Север", Role: "Audit A", Prompt: "Check A", TypeName: "research" },
                 { Role: "Audit B", Prompt: "Check B", TypeName: "research" },
               ],
               Aggregate: "Combine A and B into one line.",
@@ -214,6 +215,8 @@ describe("subagents and run_workflow", () => {
     expect(calls[3].tools).toBeUndefined();
     const wfToolMsg = res.messages.find((m) => m.role === "tool" && m.tool_call_id === "wf_1");
     expect(wfToolMsg?.content).toContain("Combined: A ok + B ok.");
+    expect(wfToolMsg?.content).toContain("Север · Audit A");
+    expect(wfToolMsg?.content).toContain("Task 2: Audit B");
     expect(res.finalText).toBe("Workflow finished: A ok + B ok.");
   });
 });

@@ -48,6 +48,8 @@ it("respects a shared KV budget even with two available slots",async()=>{
 });
 it.each([1,2])("joins mandatory reports on %i slot(s), with no nested jobs or child writes",async slots=>{
   let main=0,child=0;
+  const phases: string[] = [];
+  let snapshots: TaskRow[] = [];
   let tools:string[]=[];
   const bridge={fetch:async(_url:string,init:RequestInit)=>{
     const body=JSON.parse(String(init.body));
@@ -58,15 +60,19 @@ it.each([1,2])("joins mandatory reports on %i slot(s), with no nested jobs or ch
     }
     main++;
     if(main===1)return stream("",[{id:"call1",type:"function",index:0,function:{
-      name:"background_task",arguments:JSON.stringify({Action:"start",Role:"search",Prompt:"check references"})
+      name:"background_task",arguments:JSON.stringify({Action:"start",Role:"search",Name:"Вега",Title:"References",Prompt:"check references"})
     }}]);
     return stream(JSON.stringify(body.messages).includes("src/example.ts:4")?"verified":"premature");
   }} as unknown as HostBridge;
   const llm=new LlmClient(bridge);
   llm.slots=()=>slots;
   const result=await runAgent({bridge,llm,baseUrl:opts.baseUrl,model:"fake",workspacePath:"C:/fixture",
+    onTasks: rows => { snapshots = rows; },
+    turnId: "test-turn", onWorkerProgress: (key, progress) => phases.push(key + ":" + progress.phase),
     artifactsDir:"C:/temp",conversationId:"test",mode:"auto",intelligence:"off",maxSteps:5,messages:[{role:"user",content:"Inspect"}]});
   expect(child).toBe(1);
+  expect(snapshots[0]).toMatchObject({ id: "t1", role: "search", name: "Вега", title: "References", state: "complete" });
+  expect(phases.slice(0, 3)).toEqual(["test-turn/t1:waiting", "test-turn/t1:request", "test-turn/t1:receiving"]);
   expect(tools).toContain("read_file");
   for(const tool of ["write_file","run_command","background_task","invoke_subagent","apply_proposal"])expect(tools).not.toContain(tool);
   expect(result.finalText).toBe("verified");

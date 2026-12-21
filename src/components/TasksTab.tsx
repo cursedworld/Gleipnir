@@ -1,3 +1,4 @@
+import { useWorkers, WorkersPanel, isActive } from "./WorkersPanel";
 import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../store/appStore";
@@ -5,6 +6,28 @@ import { useAppStore } from "../store/appStore";
 export const TasksTab: React.FC = () => {
   const { t } = useTranslation();
   const tasks = useAppStore((s) => s.tasks);
+  const workers = useWorkers();
+  const chatId = useAppStore(s => s.activeConversation.id);
+  const focus = useAppStore(s => s.workerFocus);
+  const show = useAppStore(s => s.showWorker);
+  const selected = workers.length > 0 && focus?.chat === chatId;
+  const active = workers.filter(isActive).length;
+  return <>
+    {workers.length > 0 && <div className="worker-segments">
+      <button aria-pressed={selected} onClick={() => show()}>
+        {t("workers.agents")} {active > 0 && <b>{active}</b>}
+      </button>
+      <button aria-pressed={!selected} onClick={() => useAppStore.setState({ workerFocus: undefined })}>
+        {t("workers.processes")} {tasks.some(task => task.running) && <b>{tasks.filter(task => task.running).length}</b>}
+      </button>
+    </div>}
+    {selected ? <WorkersPanel workers={workers} selected={focus.key} /> : <Processes />}
+  </>;
+};
+
+function Processes() {
+  const { t } = useTranslation();
+  const tasks = useAppStore(s => s.tasks);
   const refreshTasks = useAppStore((s) => s.refreshTasks);
   const killTask = useAppStore((s) => s.killTask);
 

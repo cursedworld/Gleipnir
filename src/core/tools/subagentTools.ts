@@ -1,6 +1,8 @@
+import { assignedName, nameParameter } from "../workerInfo";
 import type { AgentTool } from "./types";
 
-interface WorkflowTaskInput {
+interface WorkflowTaskInput extends Record<string, unknown> {
+  Name?: string;
   Role: string;
   Prompt: string;
   TypeName?: "research" | "self";
@@ -21,6 +23,7 @@ export function createSubagentTools(): AgentTool[] {
           enum: ["research", "self"],
           description: "Subagent type: 'research' (read-only) or 'self' (full execute)",
         },
+        Name: nameParameter,
         Role: { type: "string", description: "Short role title (e.g. 'Codebase Researcher')" },
         Prompt: { type: "string", description: "Clear task instructions and what to return" },
       },
@@ -39,7 +42,7 @@ export function createSubagentTools(): AgentTool[] {
       const prompt = String(args.Prompt ?? "").trim();
       if (!prompt) return "Error: Prompt must not be empty.";
 
-      const result = await ctx.runSubagent({ typeName, role, prompt });
+      const result = await ctx.runSubagent({ typeName, role, prompt, name: assignedName(args) });
       return result || "(Subagent returned empty response)";
     },
   };
@@ -59,6 +62,7 @@ export function createSubagentTools(): AgentTool[] {
           items: {
             type: "object",
             properties: {
+              Name: nameParameter,
               Role: { type: "string" },
               Prompt: { type: "string" },
               TypeName: { type: "string", enum: ["research", "self"] },
@@ -93,8 +97,9 @@ export function createSubagentTools(): AgentTool[] {
         const prompt = String(task.Prompt ?? "").trim();
         if (!prompt) continue;
 
-        const res = await ctx.runSubagent({ typeName, role, prompt });
-        outputs.push({ role, result: res });
+        const name = assignedName(task);
+        const res = await ctx.runSubagent({ typeName, role, prompt, name });
+        outputs.push({ role: name ? name + " · " + role : role, result: res });
       }
 
       const combined = outputs

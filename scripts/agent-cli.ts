@@ -214,10 +214,10 @@ async function main() {
             );
             break;
           case "subagent-start":
-            console.log(`\n[SUBAGENT START] ${ev.role} (${ev.typeName}): ${ev.prompt.slice(0, 120)}`);
+            console.log(`\n[SUBAGENT START] ${ev.name ? ev.name + " · " + ev.role : ev.role} (${ev.typeName}): ${ev.prompt.slice(0, 120)}`);
             break;
           case "subagent-end":
-            console.log(`\n[SUBAGENT END] ${ev.role}: ${ev.output.slice(0, 300)}`);
+            console.log(`\n[SUBAGENT END] ${ev.name ? ev.name + " · " + ev.role : ev.role}: ${ev.output.slice(0, 300)}`);
             break;
           case "loop-guard":
             console.warn(`[LOOP ${ev.action}] ${ev.name}`);

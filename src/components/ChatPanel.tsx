@@ -215,21 +215,23 @@ const SubagentCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "subagent" 
   ({ item }) => {
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
+    const showWorker = useAppStore(s => s.showWorker);
 
     return (
       <div className="subagent-card">
         <button className="tool-card-header" onClick={() => setExpanded((v) => !v)}>
           <span className="tool-badge subagent-badge">
-            {t("chat.subagent")}: {item.role} ({item.typeName})
+            {t("chat.subagent")}: {item.name && item.name + " · "}{item.role} ({item.typeName})
           </span>
           <span className="tool-summary">{item.prompt.slice(0, 80)}</span>
-          <span className={`tool-status ${item.done ? "ok" : "run"}`}>
-            {item.done ? t("chat.toolDone") : t("chat.toolRunning")}
+          <span className={`tool-status ${item.outcome ? "err" : item.done ? "ok" : "run"}`}>
+            {item.outcome ? t("workers." + item.outcome) : item.done ? t("chat.toolDone") : t("chat.toolRunning")}
           </span>
           <span className="caret">{expanded ? "▾" : "▸"}</span>
         </button>
         {expanded && (
           <div className="tool-card-body">
+            <button className="worker-open" onClick={() => showWorker(item.subagentId)}>{t("workers.details")} ↗</button>
             <div className="tool-sublabel">Prompt</div>
             <pre className="code-pre">{item.prompt}</pre>
             {item.nestedTools.length > 0 && (
