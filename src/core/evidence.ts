@@ -27,6 +27,7 @@ function category(command: string): Kind {
     )
   )
     return "test";
+  if (/^(?:cmake --build|msbuild \/m:1 \/t:build)(?:\s|$)/.test(cmd)) return "build";
   if (/^(?:(?:dotnet|cargo|go|vite|tauri) )?build(?:\s|$)/.test(stripped)) return "build";
   if (/^(?:type-?check|tsc|cargo check)(?:\s|$)/.test(stripped)) return "types";
   if (/^(?:lint|eslint|ruff check)(?:\s|$)/.test(stripped)) return "lint";

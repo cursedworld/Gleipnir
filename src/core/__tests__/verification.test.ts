@@ -39,6 +39,42 @@ describe("verification boundaries", () => {
     expect(checks.map(c => c.command)).toEqual(["npm run test", "npm run build", "cargo check --offline -j 1", "cargo test --offline -j 1"]);
     expect(checks[2].cwd).toBe("C:/project/src-tauri");
   });
+  it("discovers nested checks and configured C++ builds with literal commands",async()=>{
+    const {ctx}=setup();
+    const paths=new Set(["C:/project/ui/package.json","C:/project/game/build/CMakeCache.txt","C:/project/app/Cargo.toml"]);
+    ctx.bridge.fsStat=async p=>({is_file:paths.has(p),exists:paths.has(p),is_dir:false,size:0,modified_ms:0});
+    ctx.bridge.fsListDir=async()=>[];
+    const checks=await detectChecks(ctx.bridge,ctx.workspacePath,["ui/src/a.ts","ui/src/b.ts","game\\src\\menu.cpp","app/src/main.rs","../outside/foo.cpp"]);
+    expect(checks.map(c=>c.command)).toEqual(["npm run test","npm run build","cargo check --offline -j 1",
+      "cargo test --offline -j 1","cmake --build build --parallel 1"]);
+    expect(checks[0].cwd).toBe("C:/project/ui");
+    expect(checks[4].cwd).toBe("C:/project/game");
+    ctx.bridge.fsListDir=async()=>[{name:"example.vcxproj",path:"",size:0,modified_ms:0,is_dir:false}];
+    expect(await detectChecks(ctx.bridge,ctx.workspacePath,["a.cpp"])).toEqual([{command:"msbuild /m:1 /t:Build",cwd:ctx.workspacePath}]);
+  });
+  it("distinguishes an unsupported change, a missing native project and a checkpoint error without a spurious repair",async()=>{
+    const {ctx,states,commands}=setup();
+    ctx.bridge.fsListDir=async()=>[];
+    for(const path of ["README.md","menu.cpp","broken"]) {
+      const verify=createVerifier({mode:"repair",changed:async()=>{
+        if(path==="broken")throw Error("scan failed");
+        return [{path,status:"ready",type:"modified",expected:"v1"}];
+      }},"http://localhost");
+      await verify(ctx,true,async()=>{});
+      if(path!=="broken")await verify(ctx,true,async()=>{});
+    }
+    expect(states).toEqual(["noChecks","noNativeBuild","snapshotError"]);
+    expect(commands).toEqual([]);
+  });
+  it("does not repair missing tools or bad configuration as source failures",async()=>{
+    const test=setup();
+    vi.mocked(test.ctx.bridge.shellStatus).mockResolvedValue({task_id:"1",running:false,exit_code:127,
+      output:"GLEIPNIR_MISSING_TOOL\n",command:"",cwd:""});
+    expect(await test.run()).toBeUndefined();
+    test.ctx.bridge.fsReadText=async()=>({content:"{",total_lines:1});
+    await test.run();
+    expect(test.states).toEqual(["missingTool","discoveryError"]);
+  });
   it("does not run after refusal, cancellation, in plan mode or when disabled", async () => {
     const denied = setup();
     vi.mocked(denied.ctx.requestApproval).mockResolvedValue("deny");
@@ -118,3 +154,17 @@ it.runIf(process.platform === "win32")("checks real PowerShell exit codes in an 
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it("uses only safe standalone C++ names and never requests repairs without project flags",async()=>{
+  const {ctx,commands,states}=setup();
+  ctx.bridge.fsListDir=async()=>[];
+  ctx.bridge.fsStat=async p=>({exists:true,is_dir:false,is_file:p.endsWith(".cpp"),size:1,modified_ms:0});
+  const checks=await detectChecks(ctx.bridge,ctx.workspacePath,["menu.cpp","$(echo foo).cpp","a';dir;'.cpp","../escape.cpp"]);
+  expect(checks).toEqual([{command:"g++ -fsyntax-only './menu.cpp'",cwd:ctx.workspacePath,syntaxOnly:true}]);
+  const verify=createVerifier({mode:"repair",changed:async()=>[
+    {path:"menu.cpp",status:"ready",type:"modified",expected:"1"}
+  ]},"http://localhost");
+  expect(await verify(ctx,true,async()=>{})).toBeUndefined();
+  expect(commands).toHaveLength(1);
+  expect(states).toEqual(["syntaxFailed"]);
+});

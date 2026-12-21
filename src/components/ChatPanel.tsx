@@ -657,11 +657,15 @@ export function TaskTimer() {
     return () => window.clearInterval(interval);
   }, [start]);
   if (start === undefined) return null;
-  return <div className="task-elapsed" role="timer" aria-live="off">
+  return <TaskDuration ms={performance.now() - start} ru={ru} live/>;
+}
+
+function TaskDuration({ms,ru,live=false}:{ms:number;ru:boolean;live?:boolean}) {
+  return <div className="task-elapsed" role={live ? "timer" : undefined} aria-live="off">
     <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       <circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2"/>
     </svg>
-    {ru ? "Время задачи" : "Task time"} <time>{duration(performance.now() - start)}</time>
+    {ru ? "Время задачи" : "Task time"} <time>{duration(ms)}</time>
   </div>;
 }
 
@@ -950,6 +954,7 @@ export const ChatPanel: React.FC = () => {
     [proceedPlan],
   );
 
+  const timerRu = useAppStore(s=>s.settings.language==="ru");
   const timeline = useMemo(() => groupTimeline(activeConversation.uiItems), [activeConversation.uiItems]);
   const isEmpty = activeConversation.uiItems.length === 0 && !statsKey;
   const recovery = !isRunning && activeConversation.recovery;
@@ -989,6 +994,8 @@ export const ChatPanel: React.FC = () => {
 
           {timeline.map((item) => item.kind === "activity" ? (
             <ActivityRow key={item.id} group={item} onReview={openChanges} renderCard={actionCard} />
+          ) : item.kind === "duration" ? (
+            <TaskDuration key={item.id} ms={item.durationMs} ru={timerRu}/>
           ) : item.kind === "edits" ? (
             <EditSummary key={item.id} changes={item.changes} />
           ) : (

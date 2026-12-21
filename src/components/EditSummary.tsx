@@ -1,3 +1,4 @@
+import { editReport } from "../core/activity";
 import { memo, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
@@ -11,8 +12,13 @@ export const EditSummary = memo(function EditSummary({ changes }: { changes: Cha
   const workspace = useAppStore(s => s.activeConversation.workspacePath);
   const busy = useAppStore(s => s.isRunning || s.checkpointBusy);
   const open = useAppStore(s => s.showCheckpoint);
-  const { files, lines, count, checkpointId: id } = changes;
-  if (!id || !files?.length) return null;
+  const { files, lines, count, checkpointId: id } = editReport(changes);
+  const hidden = (changes.files?.length ?? 0) - count;
+  if (!id || !files) return null;
+  if (!files.length) return <button className="btn btn-secondary btn-xs" onClick={()=>open(id)}>
+    {t("activity.otherChanges",{count:hidden})}
+  </button>;
+  const displayed = new Set(files.map(file=>file.path));
 
   async function undo(checkpoint: string) {
     const state = useAppStore.getState();
@@ -21,7 +27,7 @@ export const EditSummary = memo(function EditSummary({ changes }: { changes: Cha
     setMessage("");
     try {
       const api = checkpoints(workspace);
-      const rows = await api.changes(checkpoint);
+      const rows = (await api.changes(checkpoint)).filter(row => displayed.has(row.path));
       if (rows.some(row => row.status === "conflict")) {
         setMessage(t("changes.locked"));
         open(checkpoint);
@@ -61,13 +67,20 @@ export const EditSummary = memo(function EditSummary({ changes }: { changes: Cha
       <button disabled={busy} onClick={() => void undo(id)}>{t("activity.undo")}</button>
     </header>
     {(expanded ? files : files.slice(0, 3)).map(({ path, lines: l }) => (
-      <button key={path} className="edit-file" title={path} onClick={() => open(id, path)}>
+      <button key={path} className="edit-file" title={path} onClick={() => open(id, path)}
+        aria-label={path + " · " + (l.partial ? t("activity.partial") : `+${l.added} −${l.removed}`)}>
         <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none" aria-hidden="true">
           {/\.(tsx?|jsx?|py|rs|cpp|cs|go|lua|java|css|html)$/i.test(path)
             ? <path d="M6 4 2 8l4 4m4-8 4 4-4 4"/> : <path d="M3 2h7l3 3v9H3ZM9 2v4h4"/>}
         </svg>
         <span className="truncate">{path.split(/[\\/]/).pop()}</span>
-        <span className="edit-bars" title={l.partial ? t("activity.partial") : `+${l.added} −${l.removed}`}>
+        <span className="edit-counts" aria-hidden="true">
+          {l.partial ? t("activity.incomplete") : <>
+            <span className="activity-added">+{l.added}</span>
+            <span className="activity-removed">−{l.removed}</span>
+          </>}
+        </span>
+        <span className="edit-bars" aria-hidden="true">
           {l.added > 0 && <i style={{ width: Math.max(3, l.added / max * 48) }} />}
           {l.removed > 0 && <i style={{ width: Math.max(3, l.removed / max * 48), background: "var(--err)" }} />}
         </span>
@@ -75,6 +88,9 @@ export const EditSummary = memo(function EditSummary({ changes }: { changes: Cha
     ))}
     {files.length > 3 && <button className="edit-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? t("activity.less") : t("activity.more", { count: files.length - 3 })}
+    </button>}
+    {hidden>0 && <button className="edit-other" onClick={()=>open(id)}>
+      {t("activity.otherChanges",{count:hidden})}
     </button>}
     {message && <small role="status">{message}</small>}
   </section>;

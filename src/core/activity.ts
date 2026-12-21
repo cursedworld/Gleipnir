@@ -18,10 +18,34 @@ export interface ActionGroup {
   items: ActionItem[];
 }
 
+interface TimeRow {
+  kind: "duration";
+  id: string;
+  durationMs: number;
+}
+
 interface EditRow {
   kind: "edits";
   id: string;
   changes: ChangeSummary;
+}
+
+// Compiler output and metadata-only rewrites stay available in full diff.
+export function editReport(summary: ChangeSummary): ChangeSummary {
+  if (!summary.files?.length) return summary;
+  const files = summary.files.filter(({path,lines}) => {
+    if (lines.added || lines.removed) return true;
+    if (!lines.partial) return false;
+    return !/\.(?:obj|o|exe|dll|pdb|ilk|exp|lib|a|so|dylib|pch|class|pyc|tlog|idb|ipdb|iobj)$/i.test(path);
+  });
+  if (files.length === summary.files.length) return summary;
+  const lines = {added:0,removed:0,partial:false};
+  for (const file of files) {
+    lines.added += file.lines.added;
+    lines.removed += file.lines.removed;
+    lines.partial ||= file.lines.partial;
+  }
+  return { ...summary, count: files.length, files, lines };
 }
 
 function summarize(items: ActionItem[], total: TurnActivity, single: boolean): TurnActivity {
@@ -68,14 +92,21 @@ function summarize(items: ActionItem[], total: TurnActivity, single: boolean): T
 
 // Preserve text/notice order and legacy cards. Only adjacent actions collapse.
 // Build the final card from the checkpoint, including edits made by shell or MCP.
-export function groupTimeline(items: UiTimelineItem[]): (UiTimelineItem | ActionGroup | EditRow)[] {
-  const rows: (UiTimelineItem | ActionGroup | EditRow)[] = [];
+export function groupTimeline(items: UiTimelineItem[]): (UiTimelineItem | ActionGroup | EditRow | TimeRow)[] {
+  const rows: (UiTimelineItem | ActionGroup | EditRow | TimeRow)[] = [];
   let turn: Extract<UiTimelineItem, { kind: "user" }> | undefined;
   let groups: ActionGroup[] = [];
+  let replyEnd = -1;
   function finish() {
+    if (turn && typeof turn.durationMs === "number" && Number.isFinite(turn.durationMs)) {
+      rows.splice(replyEnd < 0 ? rows.length : replyEnd, 0,
+        {kind:"duration", id:"duration-"+turn.id, durationMs:turn.durationMs});
+    }
+    replyEnd = -1;
     if (!turn?.activity) return;
     const { changes } = turn.activity;
-    for (const group of groups) group.activity = summarize(group.items, turn.activity, groups.length === 1);
+    const displayed = changes ? { ...turn.activity, changes: editReport(changes) } : turn.activity;
+    for (const group of groups) group.activity = summarize(group.items, displayed, groups.length === 1);
     if (changes?.checkpointId && changes.files?.length) {
       rows.push({ kind: "edits", id: "edits-" + turn.id, changes });
     }
@@ -95,7 +126,10 @@ export function groupTimeline(items: UiTimelineItem[]): (UiTimelineItem | Action
         groups.push(group);
         rows.push(group);
       }
-    } else rows.push(item);
+    } else {
+      rows.push(item);
+      if (item.kind === "assistant" && item.content.trim()) replyEnd = rows.length;
+    }
   }
   finish();
   return rows;

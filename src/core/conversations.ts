@@ -23,6 +23,7 @@ export type UiTimelineItem =
       kind: "user";
       continuation?: boolean;
       activity?: TurnActivity;
+      durationMs?: number;
       routes?: Record<string, import("./routing").RouteTrace>;
       tasks?: import("./background").TaskRow[];
       content: string;

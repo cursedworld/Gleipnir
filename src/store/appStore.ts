@@ -102,7 +102,7 @@ const llm = new LlmClient(bridge);
 const usageArchive = new UsageArchive(bridge);
 const usageCompare = new UsageCompare();
 
-let activeTiming: { chat: string; day?: string; model?: string } | undefined;
+let activeTiming: { chat: string; turn: string; day?: string; model?: string } | undefined;
 llm.onUsage = opts => {
   // Capture ownership before queuing. A late cancellation belongs to its original chat.
   const chat = useAppStore.getState().activeConversation;
@@ -432,9 +432,22 @@ async function withRunLock(
     const clock = activeTiming;
     activeTiming = undefined;
     const start = get().taskStartedAt;
-    if (clock?.model && clock.day && start !== undefined) {
-      await usageArchive.finishTask(clock.chat, clock.model, performance.now() - start, clock.day)
-        .catch(() => set({usageWarning:true}));
+    if (clock && start !== undefined) {
+      const durationMs = Math.max(0, Math.floor(performance.now() - start));
+      const chat = get().activeConversation;
+      if (chat.id === clock.chat) {
+        const completed = { ...chat, uiItems: chat.uiItems.map(item =>
+          item.kind === "user" && item.id === clock.turn ? { ...item, durationMs } : item) };
+        set({ activeConversation: completed, taskStartedAt: undefined });
+        await saveConversation(bridge, completed, false).catch(error => set(state => ({
+          activeConversation: { ...state.activeConversation, uiItems: [...state.activeConversation.uiItems,
+            { kind: "notice", id: makeId("err"), text: String(error), isError: true }] },
+        })));
+      }
+      if (clock.model && clock.day) {
+        await usageArchive.finishTask(clock.chat, clock.model, durationMs, clock.day)
+          .catch(() => set({usageWarning:true}));
+      }
     }
     await usageArchive.flush();
     abortController = null;
@@ -988,7 +1001,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       lastContextTokens: estimateTotalTokens(nextMessages),
     });
 
-    activeTiming = { chat: convUpdated.id };
+    activeTiming = { chat: convUpdated.id, turn: userItem.id };
     options.onAccepted?.();
     const settings = get().settings;
     const [initialMemory, report, experience] = await Promise.all([
@@ -1384,8 +1397,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           set(({ activeConversation: chat }) => ({
             activeConversation: { ...chat, uiItems: [...chat.uiItems, {
               kind: "notice", id: makeId("verification"),
-              text: i18n.t(`verification.${ev.state}`, { n: ev.count, attempt: ev.attempts }),
-              isError: ["failed", "timeout", "unchanged"].includes(ev.state),
+              text: i18n.t(`verification.${ev.state}`, { n: ev.count, attempt: ev.attempts, command: ev.command ?? "" }),
+              isError: ["failed", "syntaxFailed", "timeout", "unchanged", "discoveryError", "snapshotError", "saveError", "missingTool", "unavailable"].includes(ev.state),
             }] },
           }));
           break;

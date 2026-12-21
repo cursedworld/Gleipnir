@@ -810,6 +810,14 @@ body,
 .edit-summary .edit-more { width: calc(100% - 8px); margin: 4px; background: #28282d; padding-left: 34px; }
 .edit-caption::first-letter { text-transform: uppercase; }
 .edit-summary small { display: block; padding: 8px 15px; overflow-wrap: anywhere; }
+.edit-counts { display:none; margin-left:auto; font-variant-numeric:tabular-nums; gap:9px; white-space:nowrap; }
+.edit-file:is(:hover,:focus-visible) .edit-counts { display:flex; }
+.edit-file:is(:hover,:focus-visible) .edit-bars { display:none; }
+.edit-summary .edit-other { color:var(--text-muted); font-size:12px; width:100%; padding-left:38px; }
+@media (hover:none) {
+  .edit-file .edit-counts { display:flex; }
+  .edit-file .edit-bars { display:none; }
+}
 .edit-bars { margin-left: auto; min-width: 58px; display: flex; gap: 2px; }
 .edit-bars i { height: 3px; border-radius: 2px; background: var(--ok); }
 .activity-row { min-width: 0; }

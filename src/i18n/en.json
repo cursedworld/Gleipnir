@@ -201,7 +201,19 @@
     "failed": "Verification failed. See command output for details.",
     "denied": "Verification declined.",
     "timeout": "Verification stopped after 180 seconds.",
-    "unavailable": "Automatic checks unavailable. Verify changes manually.",
+    "noChecks": "No automatic checks apply to these file types.",
+    "syntaxPassed": "Checks passed · {{n}}. Standalone C/C++ files only received a syntax check, without building.",
+    "syntaxFailed": "Syntax check “{{command}}” failed. Project flags may be required. Automatic repair was skipped.",
+    "noNativeBuild": "C/C++ build skipped. Configure CMake in the project folder or build, or provide one Visual Studio project.",
+    "noScripts": "Skipped checks. No package.json with a supported check, test or build script was found.",
+    "noDotnet": "Build skipped. Could not identify a single solution or .NET project.",
+    "noRust": "Rust checks skipped. No Cargo.toml found.",
+    "noPython": "Python tests skipped. No pytest.ini, pyproject.toml or tests folder found.",
+    "snapshotError": "Could not list changes. Check the project checkpoint.",
+    "discoveryError": "Could not determine checks. Check project configuration and access permissions.",
+    "saveError": "Verification skipped because the chat state could not be saved.",
+    "missingTool": "Could not start “{{command}}”. Check the installation and PowerShell PATH.",
+    "unavailable": "Could not start or read results from “{{command}}”. See command details.",
     "unchanged": "Repair stopped. No new edits to verify after the failure.",
     "retry": "Verification failed. Repair attempt {{attempt}} of 2."
   },
@@ -242,6 +254,7 @@
     "eco": "Eco will start with a VRAM reserve of {{size}}."
   },
   "activity": {
+    "otherChanges": "Other changes in full diff · {{count}}",
     "undo": "Undo",
     "read": "read {{name}}",
     "more": "Show {{count}} more",

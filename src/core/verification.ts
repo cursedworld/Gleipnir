@@ -9,50 +9,120 @@ export interface Verification {
   mode: VerificationMode;
   changed: () => Promise<Change[]>;
 }
-export type VerificationState = "passed" | "failed" | "retry" | "denied" | "unavailable" | "unchanged" | "timeout";
-interface Check { command: string; cwd: string }
+export type VerificationState = "passed" | "failed" | "retry" | "denied" | "unavailable" | "unchanged" | "timeout"
+  | "noChecks" | "noNativeBuild" | "noScripts" | "noDotnet" | "noRust" | "noPython"
+  | "snapshotError" | "discoveryError" | "saveError" | "missingTool" | "syntaxPassed" | "syntaxFailed";
+interface Check { command: string; cwd: string; syntaxOnly?:boolean }
 
 const js = /\.(?:[cm]?[jt]sx?|json|vue|svelte|css|scss|html)$/i;
 
-// Only select literal commands. Manifests supply availability, never shell text.
+const native = /(?:\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|vcxproj|cmake)|(?:^|\/)CMakeLists\.txt)$/i;
+const dotnet = /\.(?:cs|csproj|slnx?)$/i;
+const rust = /(?:\.rs|Cargo\.(toml|lock))$/i;
+
+function noChecksReason(paths: string[]): VerificationState {
+  if (paths.some(p => native.test(p))) return "noNativeBuild";
+  if (paths.some(p => dotnet.test(p))) return "noDotnet";
+  if (paths.some(p => rust.test(p))) return "noRust";
+  if (paths.some(p => /\.py$/i.test(p))) return "noPython";
+  return paths.some(p => js.test(p)) ? "noScripts" : "noChecks";
+}
+
+// Manifests supply availability, never shell text. Keep command names fixed.
 export async function detectChecks(bridge: HostBridge, root: string, paths: string[]): Promise<Check[]> {
   const checks: Check[] = [];
-  const exists = async (path: string) => (await bridge.fsStat(resolveWorkspacePath(root, path))).is_file;
-  const add = (command: string, cwd = root) => checks.push({ command, cwd });
-  if (paths.some(path => js.test(path)) && await exists("package.json")) {
-    const raw = await bridge.fsReadText(resolveWorkspacePath(root, "package.json"));
+  const add = (command: string, cwd: string) => checks.push({command,cwd});
+  const stats = new Map<string, ReturnType<HostBridge["fsStat"]>>();
+  const stat = (dir:string, file:string) => {
+    const path = resolveWorkspacePath(dir,file);
+    if (!stats.has(path)) stats.set(path,bridge.fsStat(path));
+    return stats.get(path)!;
+  };
+  // Check only ancestors within the workspace. Pass the working directory separately.
+  const files = paths.map(p=>p.replace(/\\/g,"/")).filter(p=>!/(?:^\/|:|(?:^|\/)\.\.?(?:\/|$))/.test(p));
+  async function projects(pattern:RegExp, matches:(dir:string)=>Promise<boolean>) {
+    const found = new Set<string>(), seen = new Map<string,boolean>();
+    for(const file of files) {
+      if(!pattern.test(file))continue;
+      const parts=file.split("/");
+      do {
+        parts.pop();
+        const dir=parts.length ? resolveWorkspacePath(root,parts.join("/")) : root;
+        if(!seen.has(dir)) {
+          if(seen.size>=256)throw Error("Too many verification directories");
+          seen.set(dir,await matches(dir));
+        }
+        if(seen.get(dir)) {found.add(dir);break;}
+      } while(parts.length);
+    }
+    return found;
+  }
+  for(const dir of await projects(js,async dir=>(await stat(dir,"package.json")).is_file)) {
+    const exists = async (path:string)=>(await stat(dir,path)).is_file;
+    const raw = await bridge.fsReadText(resolveWorkspacePath(dir, "package.json"));
     let pkg;
     try { pkg = JSON.parse(raw.content.replace(/^\uFEFF/, "")); }
-    catch { pkg = null; }
+    catch { throw Error("Invalid package.json"); }
     const scripts = pkg?.scripts ?? {};
     const manager = /^((?:npm|pnpm|yarn|bun))@/.exec(String(pkg?.packageManager ?? ""))?.[1] ??
       (await exists("pnpm-lock.yaml") ? "pnpm" : await exists("yarn.lock") ? "yarn" :
         await exists("bun.lock") || await exists("bun.lockb") ? "bun" : "npm");
     for (const choices of [["typecheck","type-check","check"],["lint"],["test:unit","test"],["build"]]) {
       const name = choices.find(k => typeof scripts[k] === "string" && !scripts[k].includes("Error: no test specified"));
-      if (name) add(`${manager} run ${name}`);
+      if (name) add(`${manager} run ${name}`, dir);
     }
   }
-  if (paths.some(p => /(?:\.rs|Cargo\.(toml|lock))$/i.test(p))) {
-    const dir = await exists("Cargo.toml") ? root :
-      paths.some(p => p.startsWith("src-tauri/")) && await exists("src-tauri/Cargo.toml")
-        ? resolveWorkspacePath(root, "src-tauri") : undefined;
-    if (dir) {
-      add("cargo check --offline -j 1", dir);
-      add("cargo test --offline -j 1", dir);
+  for(const dir of await projects(rust,async dir=>(await stat(dir,"Cargo.toml")).is_file)) {
+    add("cargo check --offline -j 1",dir);
+    add("cargo test --offline -j 1",dir);
+  }
+  const folders = new Map<string,string[]>();
+  async function names(dir:string){
+    if (!folders.has(dir)) {
+      if (dir!==root && !(await bridge.fsStat(dir)).is_dir) return [];
+      folders.set(dir,(await bridge.fsListDir(dir)).filter(f=>!f.is_dir).map(f=>f.name));
+    }
+    return folders.get(dir)!;
+  }
+  const one=(files:string[],pattern:RegExp)=>files.filter(f=>pattern.test(f)).length===1;
+  const hasSolution=(files:string[])=>one(files,/\.slnx?$/i);
+  const nativeDirs=await projects(native,async dir=>{
+    if ((await stat(dir,"build/CMakeCache.txt")).is_file || (await stat(dir,"CMakeCache.txt")).is_file)return true;
+    const list=await names(dir);
+    return hasSolution(list) || one(list,/\.vcxproj$/i);
+  });
+  for(const dir of nativeDirs){
+    if((await stat(dir,"build/CMakeCache.txt")).is_file) add("cmake --build build --parallel 1",dir);
+    else if((await stat(dir,"CMakeCache.txt")).is_file)add("cmake --build . --parallel 1",dir);
+    else add("msbuild /m:1 /t:Build",dir);
+  }
+  // No project flags are known for loose sources. Check syntax only and
+  // never feed these diagnostics into automatic repair (missing includes, etc.).
+  if (!nativeDirs.size) {
+    const sources = files.filter(file=>/\.(?:c|cc|cpp|cxx)$/i.test(file));
+    for(const source of sources) {
+      const split=source.lastIndexOf("/");
+      const name=source.slice(split+1);
+      if(!/^[\p{L}\p{N} _.-]+$/u.test(name) || !(await stat(root,source)).is_file)continue;
+      const cwd=split<0?root:resolveWorkspacePath(root,source.slice(0,split));
+      const compiler=name.endsWith(".c")?"gcc":"g++";
+      checks.push({command:compiler+" -fsyntax-only './"+name+"'",cwd,syntaxOnly:true});
     }
   }
-  if (paths.some(p => /\.(?:cs|csproj|sln)$/i.test(p))) {
-    const files = await bridge.fsListDir(root);
-    const solutions = files.filter(f => !f.is_dir && /\.slnx?$/i.test(f.name));
-    if (solutions.length === 1 || (!solutions.length && files.filter(f => !f.is_dir && /\.csproj$/i.test(f.name)).length === 1)) {
-      add("dotnet build --no-restore -m:1");
-      add("dotnet test --no-build --no-restore");
+  for(const dir of await projects(dotnet,async dir=>{
+    const list=await names(dir);
+    return hasSolution(list) || (!list.some(f=>/\.slnx?$/i.test(f)) && one(list,/\.csproj$/i));
+  })) {
+    if(nativeDirs.has(dir))continue;
+    if((await names(dir)).some(f=>/\.vcxproj$/i.test(f)))add("msbuild /m:1 /t:Build",dir);
+    else {
+      add("dotnet build --no-restore -m:1",dir);
+      add("dotnet test --no-build --no-restore",dir);
     }
   }
-  if (paths.some(p => /\.py$/i.test(p)) &&
-      (await exists("pytest.ini") || await exists("pyproject.toml") || (await bridge.fsStat(resolveWorkspacePath(root,"tests"))).is_dir)) {
-    add("python -m pytest -q");
+  for(const dir of await projects(/\.py$/i,async dir=>
+      (await stat(dir,"pytest.ini")).is_file || (await stat(dir,"pyproject.toml")).is_file || (await stat(dir,"tests")).is_dir)) {
+    add("python -m pytest -q",dir);
   }
   return checks;
 }
@@ -69,17 +139,19 @@ async function runCheck(ctx: ToolContext, check: Check) {
   emitEvent?.({ type: "tool-start", callId, name, argumentsRaw: JSON.stringify({ CommandLine: check.command, Cwd: check.cwd }) });
   let id: string | undefined;
   let output = "";
-  let status: "passed" | "failed" | "timeout" | "unavailable" = "unavailable";
+  let status: "passed" | "failed" | "timeout" | "unavailable" | "missingTool" = "unavailable";
   try {
     signal?.throwIfAborted();
-    id = await bridge.shellStart(`$env:CI='true'; $ErrorActionPreference='Stop'; ${check.command}; exit $LASTEXITCODE`, check.cwd);
+    const program = check.command.split(" ")[0];
+    id = await bridge.shellStart(`$env:CI='true'; $ErrorActionPreference='Stop'; if (!(Get-Command ${program} -ErrorAction SilentlyContinue)) { Write-Output 'GLEIPNIR_MISSING_TOOL'; exit 127 }; ${check.command}; exit $LASTEXITCODE`, check.cwd);
     emitEvent?.({ type: "command-started" });
     const deadline = Date.now() + 180_000;
     while (true) {
       signal?.throwIfAborted();
       const task = await bridge.shellStatus(id);
       if (!task.running) {
-        status = task.exit_code === 0 ? "passed" : "failed";
+        status = task.exit_code === 0 ? "passed" :
+          task.exit_code === 127 && task.output.trim()==="GLEIPNIR_MISSING_TOOL" ? "missingTool" : "failed";
         output = `Exit code: ${task.exit_code}\n${safeOutput(task.output)}`;
         id = undefined;
         break;
@@ -92,7 +164,7 @@ async function runCheck(ctx: ToolContext, check: Check) {
       await new Promise(resolve => setTimeout(resolve, 300));
     }
   } catch (error) {
-    output = String(error);
+    output = safeOutput(String(error));
   } finally {
     if (id) await bridge.shellKill(id).catch(() => {});
     emitEvent?.({ type: "tool-result", callId, name, output, isError: status !== "passed" });
@@ -105,47 +177,56 @@ async function runCheck(ctx: ToolContext, check: Check) {
 export function createVerifier(config: Verification, baseUrl: string) {
   let attempts = 0;
   let revision = "";
-  let passed = false;
+  let awaitingRepair = false;
   const errors = new Set<string>();
   let originalChecks: Check[] | undefined;
   return async (ctx: ToolContext, canRetry: boolean, before: () => Promise<void>) => {
-    const notify = (state: VerificationState, count = 0) => {
-      ctx.emitEvent?.({ type: "verification", state, count, attempts });
+    let stage:VerificationState="snapshotError";
+    const notify = (state: VerificationState, count = 0, command?:string) => {
+      ctx.emitEvent?.({ type: "verification", state, count, attempts, command });
     };
     try {
       if (config.mode === "off" || ctx.mode === "plan" || ctx.signal?.aborted) return;
       const changed = await config.changed();
       if (!changed.length && !attempts) return;
       const next = JSON.stringify(changed.map(c => [c.path, c.expected]));
-      if (revision === next && passed) return;
-      if (revision === next || !changed.length) { notify("unchanged"); return; }
+      if (revision === next || !changed.length) {
+        if (awaitingRepair) notify("unchanged");
+        awaitingRepair = false;
+        return;
+      }
       revision = next;
-      passed = false;
+      awaitingRepair = false;
+      stage="discoveryError";
       const discovered = await detectChecks(ctx.bridge, ctx.workspacePath, changed.map(c => c.path));
       // A repair must not be able to make its failing check disappear.
-      const checks = [...(originalChecks ?? [])];
+      const checks = (originalChecks ?? []).filter(check=>!check.syntaxOnly);
       for (const item of discovered) {
         if (!checks.some(c => c.command === item.command && c.cwd === item.cwd)) checks.push(item);
       }
       originalChecks = checks;
-      if (!checks.length) { notify("unavailable"); return; }
+      if (!checks.length) { notify(noChecksReason(changed.map(c=>c.path))); return; }
       ctx.signal?.throwIfAborted();
       const decision = await ctx.requestApproval({ kind: "verification", title: "Verification",
         detail: "Verification\n" + checks.map(c => `${c.command} (cwd: ${c.cwd})`).join("\n") });
       if (decision === "deny") { notify("denied"); return; }
       ctx.signal?.throwIfAborted();
+      stage="saveError";
       await before();
+      stage="unavailable";
       for (const check of checks) {
         const { output, status } = await runCheck(ctx, check);
         if (ctx.signal?.aborted) return;
         if (status === "passed") continue;
+        if (check.syntaxOnly && status === "failed") { notify("syntaxFailed",0,check.command); return; }
         const signature = check.command + "\n" + output.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, "");
         if (status !== "failed" || !canRetry || attempts >= 2 || errors.has(signature) ||
             config.mode !== "repair" || !loopback(baseUrl)) {
-          notify(status);
+          notify(status,0,check.command);
           return;
         }
         attempts++;
+        awaitingRepair = true;
         errors.add(signature);
         notify("retry");
         return `[Automatic verification failed. Repair attempt ${attempts}/2]\n${check.command} in ${check.cwd}\n` +
@@ -154,10 +235,9 @@ export function createVerifier(config: Verification, baseUrl: string) {
           "If unrelated or unsafe to fix, explain the blocker. Checks will run again after edits.\n" +
           JSON.stringify(output);
       }
-      passed = true;
-      notify("passed", checks.length);
+      notify(checks.some(check=>check.syntaxOnly) ? "syntaxPassed" : "passed", checks.length);
     } catch {
-      if (!ctx.signal?.aborted) notify("unavailable");
+      if (!ctx.signal?.aborted) notify(stage);
     }
   };
 }

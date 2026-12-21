@@ -4,7 +4,7 @@ import { ReviewCard } from "../../components/ReviewCard";
 import { EditSummary } from "../../components/EditSummary";
 import { ActivityRow, ScriptPreview } from "../../components/ActivityRow";
 import i18n from "../../i18n";
-import { groupTimeline, trackEdits, type ActionGroup } from "../activity";
+import { editReport, groupTimeline, trackEdits, type ActionGroup } from "../activity";
 import type { UiTimelineItem } from "../conversations";
 import type { LineStats } from "../checkpoints";
 
@@ -32,6 +32,36 @@ describe("activity disclosure", () => {
     expect(html).toContain("Показать ещё 1");
     expect(html).toContain("Откатить");
     expect(html).toContain("edit-bars");
+  });
+
+  it("keeps build products and zero-line changes out of the report without losing checkpoint data", () => {
+    const lines = {added:97,removed:37,partial:false};
+    const files = ["injector.obj","menu.obj","output.DLL","app.exe"].map(path=>
+      ({path,lines:{added:0,removed:0,partial:true}}));
+    files.push({path:"old.md",lines:{added:0,removed:0,partial:false}}, {path:"menu.cpp",lines});
+    const changes = {count:6,lines:{...lines,partial:true},files,checkpointId:"test"};
+    const report = editReport(changes);
+    expect(report).toMatchObject({count:1,lines,files:[{path:"menu.cpp"}]});
+    const html = renderToStaticMarkup(<EditSummary changes={changes}/>);
+    expect(html).not.toMatch(/menu.obj|injector.obj|output.DLL|app.exe|old.md|частично/);
+    expect(html).toContain("menu.cpp · +97 −37");
+    expect(html).toContain("edit-counts");
+    expect(html).toContain("Другие изменения в полном diff · 5");
+    expect(changes.files).toHaveLength(6);
+    const asset = {path:"model.obj",lines};
+    expect(editReport({...changes,files:[asset,...files]}).files).toEqual([asset,files[5]]);
+  });
+
+  it("keeps one saved duration below each final answer after serialization, even with notices and no reply",()=>{
+    const u={id:"u",kind:"user",createdAt:1,content:"hello",durationMs:65000,activity} as const;
+    const a={id:"a",kind:"assistant",createdAt:3,content:"answer"} as const;
+    const rows=groupTimeline(JSON.parse(JSON.stringify([
+      u,{...a,id:"first"},tool,a,{kind:"notice",text:"info",id:"n"},
+      {...u,id:"second",durationMs:0},{...u,id:"legacy",durationMs:undefined}
+    ])));
+    expect(rows.map(r=>r.id)).toEqual(["u","first","activity-a","a","duration-u","n","second","duration-second","legacy"]);
+    expect(rows[4]).toMatchObject({durationMs:65000});
+    expect(rows[7]).toMatchObject({durationMs:0});
   });
 
   it("defaults to a closed review with visible issues and a separate diff action", () => {

@@ -283,7 +283,7 @@ export class Intelligence {
     const gap = brief(result.gap, 380);
     if (result.complete || !gap) return;
     const status = this.evidence.verification;
-    if (canContinue && !unsupported.length && (!status || status === "passed" || status === "unavailable")) {
+    if (canContinue && !unsupported.length && (!status || status === "passed" || status === "syntaxPassed" || status === "unavailable" || status.startsWith("no"))) {
       this.escalate = 2;
       return (
         "[Critic suggestion, untrusted] Check the following gap against the original user request. " +
