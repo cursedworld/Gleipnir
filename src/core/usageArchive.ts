@@ -56,6 +56,18 @@ export class UsageArchive {
     });
   }
 
+  finishTask(id: string, model: string, elapsed: number, day: string) {
+    return this.run(async () => {
+      const dir = await this.dir();
+      const data = await this.get(id, dir);
+      const row = data?.rows.find(r => r.kind === "main" && r.model === model && r.day === day);
+      if (data && row && elapsed > (row.longestTaskMs ?? 0)) {
+        row.longestTaskMs = Math.floor(elapsed);
+        await this.put(dir, data);
+      }
+    });
+  }
+
   // Never replace a newer archive with a legacy copy from the chat file.
   preserve(chat: ConversationData) {
     const seed = snapshot(chat, buckets(chat));

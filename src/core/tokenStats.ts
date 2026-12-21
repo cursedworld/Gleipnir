@@ -2,7 +2,7 @@ import type { ConversationData } from "./conversations";
 import type { LlmResponse, UsageScope } from "./llm";
 
 export type Bucket = {day:string;model:string;input:number;output:number;read?:number;write?:number;estimated:boolean;partial:boolean;
-  requests?:number; interrupted?:number; interruptedTokens?:number;
+  longestTaskMs?:number; requests?:number; interrupted?:number; interruptedTokens?:number;
   cacheBase?:number; cacheHits?:number; reasoning?:number; reasoningEstimated?:boolean;
   toolInput?:number; toolOutput?:number; kind?:UsageScope["kind"]; worker?:UsageScope["worker"]};
 export type SessionStats = {id:string;project?:string;createdAt:number;updatedAt:number;rows:Bucket[]};
@@ -36,6 +36,7 @@ export function appendUsage(rows: Bucket[], model: string, response: Pick<LlmRes
     day, model, kind, worker: scope.worker, partial: false,
     input: count(old?.input) + input, output: count(old?.output) + output,
     estimated: !!old?.estimated || usage.estimated,
+    longestTaskMs: old?.longestTaskMs,
     requests: count(old?.requests) + 1,
     interrupted: count(old?.interrupted) + Number(!!metrics.interrupted),
     interruptedTokens: count(old?.interruptedTokens) + (metrics.interrupted ? input + output : 0),
@@ -55,7 +56,7 @@ export function summarizeUsage(sessions:SessionStats[],since="",model="",project
   const projects=new Map<string,number>();
   const workers=new Map<string,{name:string;input:number;output:number;requests:number;day:string}>();
   const byKind=new Map<string,number>();
-  let cacheBase=0,cacheHits=0,knownMinimum=0,requests=0,interrupted=0,interruptedTokens=0;
+  let longestTaskMs=0,cacheBase=0,cacheHits=0,knownMinimum=0,requests=0,interrupted=0,interruptedTokens=0;
   let reasoning:number|undefined,toolInput:number|undefined,toolOutput:number|undefined,reasoningEstimated=false;
   for(const session of sessions){
     const workspace=session.project||"—";
@@ -70,6 +71,7 @@ export function summarizeUsage(sessions:SessionStats[],since="",model="",project
       cacheHits+=legacy?count(row.read):count(row.cacheHits);
       // On old chats only the reused part of the missing input can be established.
       knownMinimum+=total+(row.partial ? Math.max(0,count(row.read)-count(row.input)):0);
+      longestTaskMs=Math.max(longestTaskMs,count(row.longestTaskMs));
       requests+=count(row.requests);
       interrupted+=count(row.interrupted);
       interruptedTokens+=count(row.interruptedTokens);
@@ -99,7 +101,7 @@ export function summarizeUsage(sessions:SessionStats[],since="",model="",project
     }
   }
   const best=(map:Map<string,number>)=>[...map].sort((a,b)=>b[1]-a[1])[0]?.[0];
-  return {days,input,output,total:input+output,read,write,partial,estimated,chats,longest,
+  return {days,input,output,total:input+output,read,write,partial,estimated,chats,longest,longestTaskMs,
     cacheRate:cacheBase?cacheHits/cacheBase:undefined,cacheBase,knownMinimum,
     requests,interrupted,interruptedTokens,reasoning,reasoningEstimated,toolInput,toolOutput,projects,workers,byKind,
     favorite:best(models),peak:best(days),models:[...models.keys()]};

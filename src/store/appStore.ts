@@ -1,3 +1,4 @@
+import { localDay } from "../core/tokenStats";
 import { taskKey, traceOf, type WorkerProgress } from "../core/workerInfo";
 import { UsageArchive } from "../core/usageArchive";
 import { UsageCompare } from "../core/usageCompare";
@@ -101,10 +102,16 @@ const llm = new LlmClient(bridge);
 const usageArchive = new UsageArchive(bridge);
 const usageCompare = new UsageCompare();
 
+let activeTiming: { chat: string; day?: string; model?: string } | undefined;
 llm.onUsage = opts => {
   // Capture ownership before queuing. A late cancellation belongs to its original chat.
   const chat = useAppStore.getState().activeConversation;
   return response => {
+    if (activeTiming && activeTiming.chat === chat.id && !opts.scope?.worker &&
+        (!opts.scope?.kind || opts.scope.kind === "main")) {
+      activeTiming.day = localDay(new Date());
+      activeTiming.model = opts.model;
+    }
     usageCompare.record(opts.baseUrl, response);
     void usageArchive.record(chat, opts.model, response, opts.scope).catch(() => {
       useAppStore.setState({ usageWarning: true });
@@ -294,6 +301,7 @@ interface AppStoreState {
   activeConversation: ConversationData;
   streamingText: string;
   isRunning: boolean;
+  taskStartedAt?: number;
   pendingApproval: PendingApproval | null;
   pendingQuestion: PendingQuestion | null;
 
@@ -417,10 +425,17 @@ async function withRunLock(
     });
   } finally {
     modelManager.setBusy(false);
+    const clock = activeTiming;
+    activeTiming = undefined;
+    const start = get().taskStartedAt;
+    if (clock?.model && clock.day && start !== undefined) {
+      await usageArchive.finishTask(clock.chat, clock.model, performance.now() - start, clock.day)
+        .catch(() => set({usageWarning:true}));
+    }
     await usageArchive.flush();
     abortController = null;
     set({
-      isRunning: false, workerProgress: {}, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
+      isRunning: false, taskStartedAt: undefined, workerProgress: {}, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
       reviewing: false, phase: null, isCompacting: null, pendingApproval: null, pendingQuestion: null,
     });
   }
@@ -961,6 +976,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (conv0.recovery) approvalStatesByChat.delete(conv0.id);
     set({
       activeConversation: convUpdated,
+      taskStartedAt: sentAt,
       streamingText: "",
       liveTps: 0,
       liveGeneratedTokens: 0,
@@ -968,6 +984,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       lastContextTokens: estimateTotalTokens(nextMessages),
     });
 
+    activeTiming = { chat: convUpdated.id };
     options.onAccepted?.();
     const settings = get().settings;
     const [initialMemory, report, experience] = await Promise.all([

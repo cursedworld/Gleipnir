@@ -1,3 +1,4 @@
+import { duration } from "../duration";
 import { it, expect, vi } from "vitest";
 import type { HostBridge } from "../bridge";
 import { createEmptyConversation } from "../conversations";
@@ -168,4 +169,19 @@ it("compares deltas only, reads numeric localhost metrics, and flags resets",asy
   expect(result.client).toEqual({input:100,output:20,cached:80});
   expect(result.server).toEqual(result.client);
   await expect(compare.sample(bridge,opts.baseUrl)).rejects.toThrow("reset");
+});
+
+it("measures a turn separately from chat age without adding tokens or mixing models", async () => {
+  const archive = new UsageArchive(memory().bridge);
+  const chat = createEmptyConversation("Z:/");
+  await archive.record(chat, "a", sample, undefined, now);
+  await archive.finishTask(chat.id, "a", 3661999, "2026-12-21");
+  await archive.record(chat, "a", sample, undefined, now);
+  await archive.finishTask(chat.id, "a", 3000, "2026-12-21");
+  await archive.record(chat, "b", sample, undefined, now);
+  const sessions = await archive.read([],async()=>null,new AbortController().signal);
+  expect(duration(summarizeUsage(sessions).longestTaskMs)).toBe("01:01:01");
+  expect(summarizeUsage(sessions,"","b").longestTaskMs).toBe(0);
+  expect(summarizeUsage(sessions).total).toBe(360);
+  expect(duration(59999)).toBe("00:59");
 });

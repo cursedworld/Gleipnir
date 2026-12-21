@@ -1,3 +1,4 @@
+import {duration} from "../core/duration";
 import {UsageCard} from "./UsageCard";
 import {WorkerGroup} from "./WorkerGroup";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -637,6 +638,24 @@ interface ChatDraft {
 
 const EMPTY_DRAFT: ChatDraft = { input: "", attachments: [] };
 
+export function TaskTimer() {
+  const start = useAppStore(s => s.taskStartedAt);
+  const ru = useAppStore(s => s.settings.language === "ru");
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (start === undefined) return;
+    const interval = window.setInterval(() => tick(n => n+1), 1000);
+    return () => window.clearInterval(interval);
+  }, [start]);
+  if (start === undefined) return null;
+  return <div className="task-elapsed" role="timer" aria-live="off">
+    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2"/>
+    </svg>
+    {ru ? "Время задачи" : "Task time"} <time>{duration(performance.now() - start)}</time>
+  </div>;
+}
+
 export const ChatPanel: React.FC = () => {
   const { t } = useTranslation();
   const bridge = useAppStore((s) => s.bridge);
@@ -974,6 +993,8 @@ export const ChatPanel: React.FC = () => {
             />
           ))}
 
+          <StreamingBubble onGrow={scrollIfPinned} />
+          {isRunning && <TaskTimer />}
           {statsKey>0 && <UsageCard key={statsKey} close={()=>setStatsKey(0)}/>}
           {phase && (
             <div role="status" className="compacting-banner">
@@ -999,7 +1020,6 @@ export const ChatPanel: React.FC = () => {
             </div>
           )}
 
-          <StreamingBubble onGrow={scrollIfPinned} />
 
           {pendingApproval && (
             <div className="interactive-card approval-card">

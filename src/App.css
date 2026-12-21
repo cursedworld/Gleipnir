@@ -3520,3 +3520,14 @@ button.activity-counts:hover { background:#ffffff0f; text-decoration:underline; 
  .usage-grid small { font-size:9px; }
  .usage-scale { flex-wrap:wrap; }
 }
+
+.task-elapsed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted, #96969e);
+  font-size: 12px;
+  margin: -4px 0 4px 2px;
+  min-height: 18px;
+}
+.task-elapsed time { font-variant-numeric: tabular-nums; color: var(--text-secondary, #bcbcc4); }
