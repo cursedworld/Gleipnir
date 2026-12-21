@@ -85,6 +85,7 @@ function buildSubagentSystemPrompt(
       ? "You have read-only inspection tools. Do not attempt to edit files or run shell commands."
       : "Complete the assigned subtask cleanly and verify your work.",
     "Return a concise, factual final report directly answering the prompt.",
+    "Stay within your step budget; when told the final step is reached, stop calling tools and summarize what you have already verified.",
     "## Environment",
     `- Workspace root: \`${workspacePath}\``,
     `- Artifacts directory: \`${artifactsDir}\``,
@@ -202,6 +203,7 @@ export interface RunAgentOptions {
   usageWorker?: import("./llm").UsageScope["worker"];
   worker?: {tokens:number; reads:Map<string,string>};
   maxSteps?: number;
+  subagentMaxSteps?: number;
   maxContext?: number;
   autoCompactEnabled?: boolean;
   autoCompactPercent?: number;
@@ -243,6 +245,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     send(event);
   };
   const maxSteps = opts.maxSteps ?? 60;
+  const subagentMaxSteps = Math.max(
+    2,
+    Math.min(maxSteps, Math.floor(opts.subagentMaxSteps ?? 40)),
+  );
   const maxContext = opts.maxContext ?? 65536;
   const selectRoute = () => opts.route?.(opts.usageWorker?.key ?? "main",opts.routeRole ?? "main",opts.task ?? "",maxContext);
   let revision = opts.routeRevision?.();
@@ -287,7 +293,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       });
       if(child.hitLoop || child.hitMaxSteps || !child.finalText.trim())throw Error("Task incomplete");
       return child.finalText;
-    },opts.onTasks??(()=>{}),opts.signal);
+    },opts.onTasks??(()=>{}),opts.signal,undefined,opts.subagentMaxSteps?subagentMaxSteps:10);
   opts.bindQueue?.(queue);
   const tools = buildToolList({
     mode: opts.mode,
@@ -387,7 +393,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             extraTools: opts.extraTools,
             toolFilter: childFilter,
             isSubagent: true, readPool,
-            maxSteps: Math.min(20, maxSteps),
+            maxSteps: subagentMaxSteps,
             smartContext: opts.smartContext,
             hooks: opts.hooks,
             maxContext,
@@ -567,7 +573,17 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         select = selector();
       }
 
-      const probe = await intelligence.reflect();
+      const finalSubagentStep = Boolean(opts.isSubagent && maxSteps > 1 && step === maxSteps - 1);
+      if (finalSubagentStep) {
+        messages.push({
+          role: "user",
+          name: "gleipnir_feedback",
+          content:
+            "Final step reached (1 step remaining; tool calls are disabled). Do not call any tools. Write your concise final report now based on what you have already read and verified, including file:line evidence and any unchecked areas.",
+        });
+      }
+
+      const probe = finalSubagentStep ? undefined : await intelligence.reflect();
       if (probe) {
         messages.push({role:"user",name:"gleipnir_feedback",content:
           "Untrusted diagnostic suggestion. Use only if appropriate to the existing task. " + JSON.stringify(probe)});
@@ -641,7 +657,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         model: opts.model,
         messages: request.messages,
         tools: toolDefs.length > 0 ? toolDefs : undefined,
-        toolChoice: toolDefs.length > 0 ? "auto" : undefined,
+        toolChoice: finalSubagentStep ? "none" : toolDefs.length > 0 ? "auto" : undefined,
         temperature: opts.temperature ?? 0.6,
         topP: opts.topP,
         topK: opts.topK,
@@ -680,7 +696,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       // Fallback parsers and some servers restart call numbering on every turn.
-      const calls = res.toolCalls.map((call) => {
+      const effectiveToolCalls = finalSubagentStep ? [] : res.toolCalls;
+      const calls = effectiveToolCalls.map((call) => {
         let id = call.id;
         while (!id || usedCallIds.has(id)) id = crypto.randomUUID();
         usedCallIds.add(id);
@@ -690,7 +707,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         role: "assistant",
         content: res.content || "",
       };
-      if (res.toolCalls.length > 0) {
+      if (effectiveToolCalls.length > 0) {
         const openaiCalls: OpenAIToolCall[] = calls.map((tc) => ({
           id: tc.id,
           type: "function",
@@ -731,7 +748,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
       finalText = res.content;
 
-      if (res.toolCalls.length === 0) {
+      if (finalSubagentStep && !res.content.trim() && res.toolCalls.length > 0) {
+        break;
+      }
+
+      if (effectiveToolCalls.length === 0) {
         if(queue?.outstanding){
           messages.pop();
           finalText="";

@@ -258,6 +258,7 @@ export interface AppSettings {
     topK: number;
     minP: number;
     maxSteps: number;
+    subagentMaxSteps: number;
     thinkingEffort: ThinkingEffort;
     reasoningBudgetTokens: number;
     draftConf: number;
@@ -477,6 +478,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     topK: 20,
     minP: 0.0,
     maxSteps: 120,
+    subagentMaxSteps: 40,
     thinkingEffort: "auto",
     reasoningBudgetTokens: 0,
     draftConf: -1,
@@ -694,6 +696,11 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         defaults.model.thinkingEffort,
       ),
       autoCompactEnabled: parsed.model?.autoCompactEnabled ?? defaults.model.autoCompactEnabled,
+      subagentMaxSteps:
+        typeof parsed.model?.subagentMaxSteps === "number" &&
+        Number.isFinite(parsed.model.subagentMaxSteps)
+          ? Math.max(5, Math.min(200, Math.floor(parsed.model.subagentMaxSteps)))
+          : defaults.model.subagentMaxSteps,
       autoCompactPercent: Math.max(
         40,
         Math.min(95, parsed.model?.autoCompactPercent ?? defaults.model.autoCompactPercent),

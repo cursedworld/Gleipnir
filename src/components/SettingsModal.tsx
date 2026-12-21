@@ -88,6 +88,10 @@ export const SettingsModal: React.FC = () => {
       memory: settings.memory,
       model: {
         ...draft.model,
+        subagentMaxSteps: Math.max(
+          5,
+          Math.min(200, Math.floor(draft.model.subagentMaxSteps || 40)),
+        ),
         customVramReserveMib: draft.model.customVramReserveMib === null ? null : vramReserve(draft.model),
         autoCompactPercent: Math.max(40, Math.min(95, draft.model.autoCompactPercent)),
         scriptArgs: argsText.trim() ? argsText.trim().split(/\s+/) : [],
@@ -388,7 +392,7 @@ export const SettingsModal: React.FC = () => {
                 </label>
               </div>
 
-              <div className="form-row-2">
+              <div className={basalt ? "form-row-2" : "form-row-3"}>
                 <label className="form-field">
                   <span>{t("settings.maxSteps")}</span>
                   <input
@@ -401,6 +405,26 @@ export const SettingsModal: React.FC = () => {
                       setDraft({
                         ...draft,
                         model: { ...draft.model, maxSteps: Number(e.target.value) || 120 },
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="form-field">
+                  <span>{t("settings.subagentMaxSteps")}</span>
+                  <input
+                    type="number"
+                    min="5"
+                    max="200"
+                    className="text-input"
+                    value={draft.model.subagentMaxSteps}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        model: {
+                          ...draft.model,
+                          subagentMaxSteps: Number(e.target.value) || 40,
+                        },
                       })
                     }
                   />

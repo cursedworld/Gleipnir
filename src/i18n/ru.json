@@ -478,6 +478,7 @@
     "topK": "Top K (1–64)",
     "minP": "Min P",
     "maxSteps": "Макс. шагов агента",
+    "subagentMaxSteps": "Макс. шагов субагента",
     "groupSampling": "Сэмплирование",
     "groupStrataEngine": "Движок Strata и размышления",
     "thinkingEffort": "Режим интеллекта",

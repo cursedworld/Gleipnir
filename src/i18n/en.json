@@ -472,6 +472,7 @@
     "topK": "Top K (1–64)",
     "minP": "Min P",
     "maxSteps": "Max agent steps",
+    "subagentMaxSteps": "Max subagent steps",
     "groupSampling": "Sampling",
     "groupStrataEngine": "Strata Engine & Thinking",
     "thinkingEffort": "Intelligence mode",

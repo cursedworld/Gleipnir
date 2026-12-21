@@ -38,7 +38,7 @@ export class TaskQueue {
   private delivered=new Set<string>();
   private closed=false;
   constructor(readonly turn:string,private execute:Execute,private update:(rows:TaskRow[])=>void,
-    private signal?:AbortSignal,private timeout=180000){
+    private signal?:AbortSignal,private timeout=180000,private defaultSteps=10){
     if(signal?.aborted)this.closed=true;
     else signal?.addEventListener("abort",this.close,{once:true});
   }
@@ -57,7 +57,7 @@ export class TaskQueue {
     dependencies.forEach(id=>this.get(id));
     const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,
       prompt,title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
-      limit:{steps:10,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
+      limit:{steps:this.defaultSteps,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
     let resolve!:()=>void;
     const done=new Promise<void>(r=>{resolve=r;});
     this.jobs.push({row,prompt,done,resolve,controller:new AbortController()});

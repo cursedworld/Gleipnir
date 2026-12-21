@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { runAgent, type AgentEvent } from "../agent";
+import { TaskQueue } from "../background";
 import type { HostBridge } from "../bridge";
 import type { LlmCallOptions, LlmClient, LlmResponse } from "../llm";
+import { loadSettings } from "../settings";
 
 function createMemoryBridge(): HostBridge {
   return {
@@ -218,5 +220,173 @@ describe("subagents and run_workflow", () => {
     expect(wfToolMsg?.content).toContain("Север · Audit A");
     expect(wfToolMsg?.content).toContain("Task 2: Audit B");
     expect(res.finalText).toBe("Workflow finished: A ok + B ok.");
+  });
+
+  it("enforces subagentMaxSteps and wraps up on the final step with toolChoice='none'", async () => {
+    const events: AgentEvent[] = [];
+    const { llm, calls } = createScriptedLlm([
+      // 1. Parent invokes subagent
+      {
+        toolCalls: [
+          {
+            id: "inv_1",
+            name: "invoke_subagent",
+            argumentsRaw: JSON.stringify({
+              TypeName: "research",
+              Name: "Аудитор",
+              Role: "Code Auditor",
+              Prompt: "Audit files",
+            }),
+          },
+        ],
+      },
+      // 2. Child step 1 (tool call allowed)
+      {
+        toolCalls: [{ id: "ch_1", name: "list_dir", argumentsRaw: JSON.stringify({ Path: "." }) }],
+      },
+      // 3. Child step 2 (tool call allowed)
+      {
+        toolCalls: [{ id: "ch_2", name: "read_file", argumentsRaw: JSON.stringify({ Path: "hello.py" }) }],
+      },
+      // 4. Child step 3 (final step: toolChoice='none', returns report even with spurious tool call)
+      {
+        content: "Final audit report: hello.py looks clean.",
+        toolCalls: [{ id: "ch_spurious", name: "list_dir", argumentsRaw: JSON.stringify({ Path: "." }) }],
+      },
+      // 5. Parent final answer
+      { content: "Done reviewing." },
+    ]);
+
+    const res = await runAgent({
+      bridge: createMemoryBridge(),
+      llm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c1",
+      conversationId: "c1",
+      mode: "execute",
+      maxSteps: 20,
+      subagentMaxSteps: 3,
+      messages: [{ role: "user", content: "Run audit" }],
+      onEvent: (e) => events.push(e),
+    });
+
+    expect(res.finalText).toBe("Done reviewing.");
+    // Child calls are indices 1, 2, 3
+    expect(calls[1].toolChoice).toBe("auto");
+    expect(calls[2].toolChoice).toBe("auto");
+    expect(calls[3].toolChoice).toBe("none");
+    // Tools remain present on final step to preserve KV-cache prefix
+    expect(calls[3].tools && calls[3].tools.length).toBeGreaterThan(0);
+    const wrapMsg = calls[3].messages[calls[3].messages.length - 1];
+    expect(wrapMsg.role).toBe("user");
+    expect(String(wrapMsg.content)).toContain("Final step reached");
+
+    // Spurious tool call ch_spurious must NOT have been executed
+    const childToolStarts = events.filter(
+      (e) => e.type === "subagent-event" && e.event.type === "tool-start",
+    );
+    expect(childToolStarts).toHaveLength(2);
+
+    const endEv = events.find((e) => e.type === "subagent-end");
+    expect(endEv?.type === "subagent-end" ? endEv.outcome : "missing").toBeUndefined();
+    expect(endEv?.type === "subagent-end" ? endEv.output : "").toContain("Final audit report");
+  });
+
+  it("marks subagent failed without executing tools if final step emits empty text and a tool call", async () => {
+    const events: AgentEvent[] = [];
+    const { llm, calls } = createScriptedLlm([
+      {
+        toolCalls: [
+          {
+            id: "inv_2",
+            name: "invoke_subagent",
+            argumentsRaw: JSON.stringify({
+              TypeName: "research",
+              Role: "Auditor",
+              Prompt: "Audit",
+            }),
+          },
+        ],
+      },
+      {
+        toolCalls: [{ id: "ch_1", name: "list_dir", argumentsRaw: JSON.stringify({ Path: "." }) }],
+      },
+      {
+        content: "",
+        toolCalls: [{ id: "ch_2", name: "list_dir", argumentsRaw: JSON.stringify({ Path: "." }) }],
+      },
+      { content: "Recovered." },
+    ]);
+
+    await runAgent({
+      bridge: createMemoryBridge(),
+      llm,
+      baseUrl: "http://127.0.0.1:8088/v1",
+      model: "fake",
+      workspacePath: "E:\\ws",
+      artifactsDir: "E:\\AppData\\gleipnir\\brain\\c1",
+      conversationId: "c1",
+      mode: "execute",
+      maxSteps: 10,
+      subagentMaxSteps: 2,
+      messages: [{ role: "user", content: "Run audit" }],
+      onEvent: (e) => events.push(e),
+    });
+
+    expect(calls[2].toolChoice).toBe("none");
+    const childToolStarts = events.filter(
+      (e) => e.type === "subagent-event" && e.event.type === "tool-start",
+    );
+    expect(childToolStarts).toHaveLength(1);
+    const endEv = events.find((e) => e.type === "subagent-end");
+    expect(endEv?.type === "subagent-end" ? endEv.outcome : undefined).toBe("failed");
+  });
+
+  it("defaults and clamps subagentMaxSteps in loadSettings and propagates to TaskQueue", async () => {
+    const baseBridge = createMemoryBridge();
+    const defaults = await loadSettings({
+      ...baseBridge,
+      fsStat: async () => ({ exists: false, is_dir: false, is_file: false, size: 0, modified_ms: 0 }),
+    });
+    expect(defaults.model.subagentMaxSteps).toBe(40);
+
+    const low = await loadSettings({
+      ...baseBridge,
+      fsStat: async () => ({ exists: true, is_dir: false, is_file: true, size: 50, modified_ms: 0 }),
+      fsReadText: async () => ({
+        content: JSON.stringify({ settingsVersion: 6, model: { subagentMaxSteps: 1 } }),
+        total_lines: 1,
+      }),
+    });
+    expect(low.model.subagentMaxSteps).toBe(5);
+
+    const high = await loadSettings({
+      ...baseBridge,
+      fsStat: async () => ({ exists: true, is_dir: false, is_file: true, size: 50, modified_ms: 0 }),
+      fsReadText: async () => ({
+        content: JSON.stringify({ settingsVersion: 6, model: { subagentMaxSteps: 999 } }),
+        total_lines: 1,
+      }),
+    });
+    expect(high.model.subagentMaxSteps).toBe(200);
+
+    let capturedSteps = 0;
+    const queue = new TaskQueue(
+      "turn1",
+      async (row) => {
+        capturedSteps = row.limit.steps;
+        return "ok";
+      },
+      () => {},
+      undefined,
+      undefined,
+      35,
+    );
+    const id = queue.start("analysis", "Check module");
+    await queue.results(id, true);
+    expect(capturedSteps).toBe(35);
+    queue.close();
   });
 });

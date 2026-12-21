@@ -1502,6 +1502,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         },
         extraTools,
         maxSteps: settings.model.maxSteps,
+        subagentMaxSteps: settings.model.subagentMaxSteps,
         maxContext: settings.model.maxContext,
         autoCompactEnabled: settings.model.autoCompactEnabled,
         autoCompactPercent: settings.model.autoCompactPercent,
