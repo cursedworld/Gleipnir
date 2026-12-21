@@ -194,6 +194,7 @@ export interface RunAgentOptions {
   onTasks?: (rows:TaskRow[])=>void;
   bindQueue?: (queue?:TaskQueue)=>void;
   readPool?: RequestPool;
+  usageWorker?: import("./llm").UsageScope["worker"];
   worker?: {tokens:number; reads:Map<string,string>};
   maxSteps?: number;
   maxContext?: number;
@@ -259,6 +260,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         workspacePath:opts.workspacePath, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
         mode:"plan",messages:[{role:"user",content:prompt}],signal,readPool,isSubagent:true,
         worker:{tokens:row.limit.tokens,reads},
+        usageWorker: { key: taskKey(row), name: row.name || row.role + " · " + row.id },
         ...observeWorker(taskKey(row), opts.onWorkerProgress, signal),
         maxSteps:Math.min(maxSteps,row.limit.steps),maxContext:Math.min(maxContext,row.limit.context),
         autoCompactEnabled:false, intelligence:"off", reasoningEffort:"off",
@@ -380,6 +382,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             outsideWorkspaceWritePolicy: opts.outsideWorkspaceWritePolicy,
             onApprovalRequest: opts.onApprovalRequest,
             onQuestion: async () => "Subagents cannot ask the user; make a reasonable assumption.",
+            usageWorker: { key: subId, name: name || role },
             ...observeWorker(subId, opts.onWorkerProgress, opts.signal,
               (childEv) => emit({ type: "subagent-event", id: subId, event: childEv })),
           }).catch((error) => {
@@ -398,6 +401,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       ? undefined
       : async (instruction, resultsText) => {
           const aggRes = await opts.llm.chatCompletion({
+            scope: {kind:"aggregate"},
             baseUrl: opts.baseUrl,
             model: opts.model,
             messages: [
@@ -548,6 +552,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       });
 
       const compacted = await compactMessagesIfNeeded(messages, {
+        usageWorker: opts.usageWorker,
         maxContext,
         baseUrl: opts.baseUrl,
         model: opts.model,
@@ -598,6 +603,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
       opts.onRequest?.();
       const res = await opts.llm.chatCompletion({
+        scope: { worker: opts.usageWorker },
         baseUrl: opts.baseUrl,
         model: opts.model,
         messages: request.messages,

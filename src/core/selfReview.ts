@@ -144,6 +144,7 @@ export async function selfReview(opts: ReviewOptions): Promise<ReviewReport> {
   report.excerpts = snippets.length;
   try {
     const result = await opts.llm.chatCompletion({
+      scope: { kind: "review" },
       baseUrl: opts.baseUrl, model: opts.model, signal: opts.signal,
       temperature: 0, maxTokens: 900, reasoningEffort: "off",
       messages: [{

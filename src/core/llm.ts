@@ -42,7 +42,17 @@ export interface LlmUsage {
   estimated: boolean;
 }
 
+export type UsageScope = {
+  kind?: "main" | "review" | "advisor" | "compact" | "memory" | "aggregate";
+  worker?: { key: string; name: string };
+};
+
 export interface LlmMetrics {
+  reasoningTokens?: number;
+  reasoningEstimated?: boolean;
+  toolInput?: number;
+  toolOutput?: number;
+  interrupted?: boolean;
   ttftMs: number | null;
   totalMs: number;
   decodeTps: number;
@@ -74,6 +84,7 @@ export interface StreamStats {
 }
 
 export interface LlmCallOptions {
+  scope?: UsageScope;
   baseUrl: string;
   model: string;
   messages: ChatMessage[];
@@ -171,7 +182,7 @@ export interface SseAccumulator {
   content: string;
   reasoningContent: string;
   toolCallsByIndex: Map<number, { id: string; name: string; argumentsRaw: string }>;
-  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: {cached_tokens?:number}; cache_creation_input_tokens?:number; cache_read_input_tokens?:number } | null;
+  usage: { completion_tokens_details?: {reasoning_tokens?:number}; prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: {cached_tokens?:number}; cache_creation_input_tokens?:number; cache_read_input_tokens?:number } | null;
   finishReason: string | null;
   firstTokenAtMs: number | null;
   streamedChars: number;
@@ -231,7 +242,7 @@ export function processSseDataLine(
       finish_reason?: string | null;
     }>;
     timings?: EngineTimings;
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: {cached_tokens?:number}; cache_creation_input_tokens?:number; cache_read_input_tokens?:number };
+    usage?: SseAccumulator["usage"];
   };
 
   try {
@@ -242,7 +253,7 @@ export function processSseDataLine(
 
   if (parsed.timings) acc.timings = { ...acc.timings, ...parsed.timings };
   if (parsed.usage) {
-    acc.usage = parsed.usage;
+    acc.usage = { ...acc.usage, ...parsed.usage };
   }
 
   const choice = parsed.choices?.[0];
@@ -306,7 +317,8 @@ export class LlmClient {
   private readonly pool = new RequestPool(()=>this.slots(),()=>this.kvBudget);
   slots:()=>number = ()=>1;
   kvBudget=Infinity;
-  onUsage?: (model:string, response:LlmResponse)=>void;
+  includeUsage = false;
+  onUsage?: (opts:LlmCallOptions) => (response:LlmResponse) => void;
   refreshSlots(){this.pool.pump();}
 
   constructor(bridge: HostBridge) {
@@ -314,19 +326,19 @@ export class LlmClient {
   }
 
   async chatCompletion(opts: LlmCallOptions): Promise<LlmResponse> {
-    const report=this.onUsage;
+    const report=this.onUsage?.(opts);
     const cost=Math.ceil(estimateTokens(JSON.stringify([opts.messages,opts.tools]))*1.2)+(opts.maxTokens ?? 16384);
     return this.pool.run(cost,opts.signal,async ()=>{
       opts.onAdmitted?.();
-      const response=await this.chatCompletionUnlocked(opts,false);
-      report?.(opts.model,response);
-      return response;
+      return this.chatCompletionUnlocked(opts,false,report);
     });
   }
 
   private async chatCompletionUnlocked(
     opts: LlmCallOptions,
     isVisionRetry: boolean,
+    report?: (response:LlmResponse) => void,
+    requestUsage = this.includeUsage,
   ): Promise<LlmResponse> {
     const url = `${opts.baseUrl.replace(/\/+$/, "")}/chat/completions`;
     const body: Record<string, unknown> = {
@@ -336,6 +348,7 @@ export class LlmClient {
       temperature: opts.temperature ?? 0.6,
       max_tokens: opts.maxTokens ?? 16384,
     };
+    if (requestUsage) body.stream_options = { include_usage: true };
     if (typeof opts.topP === "number") body.top_p = opts.topP;
     if (typeof opts.topK === "number") body.top_k = opts.topK;
     if (typeof opts.minP === "number" && opts.minP > 0) body.min_p = opts.minP;
@@ -364,16 +377,18 @@ export class LlmClient {
     });
 
     if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      if (requestUsage && (res.status === 400 || res.status === 422) && /stream_options|include_usage/i.test(errText))
+        return this.chatCompletionUnlocked(opts, isVisionRetry, report, false);
       if (!isVisionRetry && (res.status === 400 || res.status === 422) && hasImageParts(opts.messages)) {
         return this.chatCompletionUnlocked(
           {
             ...opts,
             messages: stripImagePartsForFallback(opts.messages),
           },
-          true,
+          true, report, requestUsage,
         );
       }
-      const errText = await res.text().catch(() => "");
       throw new Error(`LLM HTTP ${res.status}: ${errText.slice(0, 500)}`);
     }
 
@@ -425,53 +440,62 @@ export class LlmClient {
       });
     };
 
-    if (reader) {
-      const cancel=()=>{void reader.cancel().catch(()=>{});};
-      opts.signal?.addEventListener("abort",cancel,{once:true});
-      if(opts.signal?.aborted)cancel();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const now = Date.now();
-            processSseDataLine(acc, line, now, deltas);
-            maybeEmitStats(now);
+    let interrupted = false;
+    let streamError: unknown;
+    try {
+      if (reader) {
+        const cancel=()=>{void reader.cancel().catch(()=>{});};
+        opts.signal?.addEventListener("abort",cancel,{once:true});
+        if(opts.signal?.aborted)cancel();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? "";
+            for (const line of lines) {
+              const now = Date.now();
+              processSseDataLine(acc, line, now, deltas);
+              maybeEmitStats(now);
+              if (acc.done) break;
+            }
             if (acc.done) break;
           }
-          if (acc.done) break;
+          if (buffer.trim() && !acc.done) {
+            const now = Date.now();
+            processSseDataLine(acc, buffer, now, deltas);
+            maybeEmitStats(now, true);
+          }
+        } finally {
+          opts.signal?.removeEventListener("abort",cancel);
+          reader.releaseLock();
+          flush();
         }
-        if (buffer.trim() && !acc.done) {
-          const now = Date.now();
-          processSseDataLine(acc, buffer, now, deltas);
-          maybeEmitStats(now, true);
+      } else {
+        const text = await res.text();
+        try {
+          for (const line of text.split(/\r?\n/)) {
+            processSseDataLine(acc, line, Date.now(), deltas);
+          }
+        } finally {
+          flush();
         }
-      } finally {
-        opts.signal?.removeEventListener("abort",cancel);
-        reader.releaseLock();
-        flush();
+        maybeEmitStats(Date.now(), true);
       }
-    } else {
-      const text = await res.text();
-      try {
-        for (const line of text.split(/\r?\n/)) {
-          processSseDataLine(acc, line, Date.now(), deltas);
-        }
-      } finally {
-        flush();
-      }
-      maybeEmitStats(Date.now(), true);
-    }
 
-    opts.signal?.throwIfAborted();
-    // A clean HTTP EOF can still be a truncated SSE turn. Never execute partial calls.
-    if (!acc.done && !acc.finishReason) {
-      throw new Error("Response stream ended before completion.");
+      opts.signal?.throwIfAborted();
+      // A clean HTTP EOF can still be a truncated SSE turn. Never execute partial calls.
+      if (!acc.done && !acc.finishReason) {
+        throw new Error("Response stream ended before completion.");
+      }
+    } catch (error) {
+      // Account for tokens already received, but never return partial tool calls.
+      if (!report || (!acc.streamedChars && !acc.usage && !opts.signal?.aborted)) throw error;
+      interrupted = true;
+      streamError = error;
     }
 
     const endedAt = Date.now();
@@ -513,34 +537,37 @@ export class LlmClient {
       acc.reasoningContent.length +
       toolCalls.reduce((s, tc) => s + tc.name.length + tc.argumentsRaw.length, 0);
 
-    const hasUsage =
-      acc.usage !== null &&
-      typeof acc.usage.prompt_tokens === "number" &&
-      typeof acc.usage.completion_tokens === "number";
-
-    const promptTokens = hasUsage
-      ? acc.usage!.prompt_tokens!
-      : estimateTokens("x".repeat(promptTextChars)) + imageTokens;
-    const completionTokens = hasUsage
-      ? acc.usage!.completion_tokens!
-      : estimateTokens("x".repeat(completionChars));
-    const totalTokens = hasUsage
-      ? acc.usage!.total_tokens ?? promptTokens + completionTokens
-      : promptTokens + completionTokens;
+    const valid = (n?: number): n is number => Number.isSafeInteger(n) && n! >= 0;
+    const u = acc.usage;
+    const schemaChars = opts.tools?.length ? JSON.stringify(opts.tools).length : 0;
+    const toolChars = opts.messages.reduce((n, m) => n + (m.role === "tool" ? extractTextFromContent(m.content).length : 0)
+      + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), schemaChars);
+    const cached = u?.prompt_tokens_details?.cached_tokens ?? u?.cache_read_input_tokens ?? acc.timings?.cache_n;
+    const total = u?.total_tokens;
+    const promptCount = valid(u?.prompt_tokens) ? u.prompt_tokens :
+      valid(total) && valid(u?.completion_tokens) && total >= u.completion_tokens ? total - u.completion_tokens : undefined;
+    const completionCount = valid(u?.completion_tokens) ? u.completion_tokens :
+      valid(total) && valid(promptCount) && total >= promptCount ? total - promptCount : undefined;
+    const promptTokens = promptCount ?? Math.max(valid(cached) ? cached : 0, Math.ceil((promptTextChars + schemaChars) / 3.5) + imageTokens);
+    const completionTokens = completionCount ?? Math.ceil(completionChars / 3.5);
+    const totalTokens = promptTokens + completionTokens;
+    const hasUsage = promptCount !== undefined && completionCount !== undefined;
+    const reasoning = u?.completion_tokens_details?.reasoning_tokens;
+    const reasoningTokens = Math.min(completionTokens, valid(reasoning) ? reasoning : estimateTokens(acc.reasoningContent));
+    const toolOutputChars = toolCalls.reduce((n,c) => n + c.name.length + c.argumentsRaw.length, 0);
 
     const decodeMs =
       acc.firstTokenAtMs !== null ? Math.max(1, endedAt - acc.firstTokenAtMs) : totalMs;
-    const { predicted_per_second: speed, cache_n: reused, draft_n: offered, draft_n_accepted: accepted } =
+    const { predicted_per_second: speed, draft_n: offered, draft_n_accepted: accepted } =
       acc.timings ?? {};
     const prefill = acc.timings?.prompt_per_second;
     const windows = acc.timings?.decode_windows;
-    const cached = acc.usage?.prompt_tokens_details?.cached_tokens ?? acc.usage?.cache_read_input_tokens ?? reused;
     const tokens = acc.timings?.decode_window_tokens;
     const engineSpeed = typeof speed === "number" && Number.isFinite(speed) && speed > 0;
     const decodeTps = engineSpeed ? Number(speed.toFixed(1))
       : completionTokens > 0 && decodeMs >= 10 ? Number(((completionTokens * 1000) / decodeMs).toFixed(1)) : 0;
 
-    return {
+    const response: LlmResponse = {
       content: finalContent,
       reasoningContent: acc.reasoningContent,
       toolCalls,
@@ -555,9 +582,12 @@ export class LlmClient {
         totalMs,
         decodeTps,
         engineSpeed,
-        cacheWriteTokens: acc.usage?.cache_creation_input_tokens,
+        cacheWriteTokens: u?.cache_creation_input_tokens,
+        interrupted, reasoningTokens: valid(reasoning) || acc.reasoningContent ? reasoningTokens : undefined, reasoningEstimated: !valid(reasoning) && !!acc.reasoningContent,
+        toolInput: Math.min(promptTokens, Math.ceil(toolChars / 3.5)),
+        toolOutput: Math.min(completionTokens - reasoningTokens, Math.ceil(toolOutputChars / 3.5)),
         ...(typeof prefill === "number" && Number.isFinite(prefill) && prefill > 0 && { prefillTps: prefill }),
-        ...(typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && { cachedTokens: cached }),
+        ...(valid(cached) && cached <= promptTokens && { cachedTokens: cached }),
         ...(typeof offered === "number" && Number.isSafeInteger(offered) && offered > 0 &&
           typeof accepted === "number" && Number.isSafeInteger(accepted) && accepted >= 0 && accepted <= offered &&
           { drafts: { accepted, offered }, draftAcceptedPercent: Math.round(100 * accepted / offered) }),
@@ -569,5 +599,8 @@ export class LlmClient {
       },
       finishReason: acc.finishReason,
     };
+    report?.(response);
+    if (interrupted) throw streamError;
+    return response;
   }
 }

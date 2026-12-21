@@ -102,6 +102,7 @@ export class Intelligence {
     this.send({ type: "intelligence", phase });
     try {
       const res = await llm.chatCompletion({
+      scope: { kind: "advisor" },
         baseUrl,
         model,
         signal,

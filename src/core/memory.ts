@@ -541,6 +541,7 @@ export async function distillLessonsFromConversation(opts: {
       : "(none)";
 
   const res = await opts.llm.chatCompletion({
+      scope: { kind: "memory" },
     baseUrl: opts.baseUrl,
     model: opts.model,
     messages: [

@@ -67,6 +67,7 @@
     "toggleRightPanel": "Toggle side panel"
   },
   "chat": {
+    "statsHint": "Token calendar and usage",
     "placeholder": "Ask anything...",
     "send": "Send",
     "stop": "Stop",

@@ -865,6 +865,13 @@ export const ChatPanel: React.FC = () => {
   };
 
   const [statsKey,setStatsKey]=useState(0);
+  const [hiddenHint, setHiddenHint] = useState("");
+  const hint = hiddenHint !== draftKey + input && /^\/[a-z]*$/i.test(input)
+    && "/stats".startsWith(input.toLowerCase()) && input !== "/stats";
+  const completeCommand = () => {
+    updateDraft(d => ({ ...d, input: "/stats" }));
+    textareaRef.current?.focus();
+  };
   useEffect(()=>setStatsKey(0),[activeConversation.id]);
   const handleSend = useCallback(() => {
     if(input.trim()==="/stats"){
@@ -1091,7 +1098,12 @@ export const ChatPanel: React.FC = () => {
               </div>
             )}
 
+            {hint && <button type="button" className="slash-hint" id="command-hint"
+              onMouseDown={e => e.preventDefault()} onClick={completeCommand}>
+              <strong>/stats</strong><span>{t("chat.statsHint")}</span><kbd>Tab</kbd>
+            </button>}
             <textarea
+              aria-describedby={hint ? "command-hint" : undefined}
               ref={textareaRef}
               className="composer-input"
               rows={2}
@@ -1099,10 +1111,23 @@ export const ChatPanel: React.FC = () => {
               placeholder={t("chat.placeholder")}
               onChange={(e) => {
                 const value = e.target.value;
+                setHiddenHint("");
                 updateDraft((draft) => ({ ...draft, input: value }));
               }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
+                if (hint && !e.nativeEvent.isComposing && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+                  if (e.key === "Tab") {
+                    e.preventDefault();
+                    completeCommand();
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setHiddenHint(draftKey + input);
+                    return;
+                  }
+                }
                 if (
                   e.key === "Enter" &&
                   !e.shiftKey &&

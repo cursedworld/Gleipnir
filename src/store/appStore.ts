@@ -1,5 +1,6 @@
 import { taskKey, traceOf, type WorkerProgress } from "../core/workerInfo";
-import {buckets,recordUsage,type SessionStats} from "../core/tokenStats";
+import { UsageArchive } from "../core/usageArchive";
+import { UsageCompare } from "../core/usageCompare";
 import {interruptTasks,type TaskQueue} from "../core/background";
 import {SlotGuard} from "../core/resourceGuard";
 import { criticChanges, observeInput, reviewData } from "../core/selfReview";
@@ -97,18 +98,38 @@ export interface PendingQuestion {
 
 const bridge: HostBridge = new TauriBridge();
 const llm = new LlmClient(bridge);
-export async function readUsage(signal:AbortSignal) {
-  const sessions:SessionStats[]=[];
-  const ids=new Set(useAppStore.getState().conversations.map(c=>c.id));
-  ids.add(useAppStore.getState().activeConversation.id);
-  for(const id of ids){
-    signal.throwIfAborted();
-    const current=useAppStore.getState().activeConversation;
-    const chat=id===current.id?current:await loadConversation(bridge,id);
-    if(chat) sessions.push({id,createdAt:chat.createdAt,updatedAt:chat.updatedAt,rows:buckets(chat)});
-  }
-  return sessions;
+const usageArchive = new UsageArchive(bridge);
+const usageCompare = new UsageCompare();
+
+llm.onUsage = opts => {
+  // Capture ownership before queuing. A late cancellation belongs to its original chat.
+  const chat = useAppStore.getState().activeConversation;
+  return response => {
+    usageCompare.record(opts.baseUrl, response);
+    void usageArchive.record(chat, opts.model, response, opts.scope).catch(() => {
+      useAppStore.setState({ usageWarning: true });
+    });
+  };
+};
+
+export async function readUsage(signal: AbortSignal) {
+  const { conversations, activeConversation } = useAppStore.getState();
+  const ids = conversations.map(c => c.id).concat(activeConversation.id);
+  return usageArchive.read(ids, async id =>
+    id === activeConversation.id ? activeConversation : loadConversation(bridge,id), signal);
 }
+
+export function usageBaseline(endpoint: string) {
+  return usageCompare.baseline(endpoint);
+}
+
+export function compareUsage(restart = false) {
+  const { settings, modelStatus, isRunning } = useAppStore.getState();
+  if (settings.model.provider !== "basalt" || modelStatus.state !== "ready" || isRunning)
+    throw Error("Wait for idle Basalt");
+  return usageCompare.sample(bridge, settings.model.baseUrl, restart);
+}
+
 let currentQueue:TaskQueue|undefined;
 const slots = new SlotGuard();
 llm.slots=()=>slots.slots();
@@ -127,6 +148,7 @@ let chatContextReady: Promise<unknown> = Promise.resolve();
 const approvalStatesByChat = new Map<string, ApprovalState>();
 
 function syncModelManagerConfig(m: AppSettings["model"]): void {
+  llm.includeUsage = m.provider === "basalt" || m.provider === "openai-compatible";
   modelManager.updateConfig({
     provider: m.provider,
     writeLogs: m.writeLogs,
@@ -249,6 +271,7 @@ interface AppStoreState {
   modelStatus: ModelStatusSnapshot;
   generationSlots?: number;
   slotWarning?: boolean;
+  usageWarning?: boolean;
   monitorMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
   responseTiming?: { prepMs: number; firstTokenMs?: number; textMs?: number; cached?: number };
@@ -379,11 +402,6 @@ async function withRunLock(
   if (get().isRunning || get().checkpointBusy) return;
   const controller = new AbortController();
   abortController = controller;
-  const chatId=get().activeConversation.id;
-  llm.onUsage=(model,response)=>{
-    if(abortController!==controller || controller.signal.aborted || get().activeConversation.id!==chatId)return;
-    set(({activeConversation:chat})=>({activeConversation:{...chat,usageDays:recordUsage(chat,model,response)}}));
-  };
   set({ isRunning: true, workerProgress: {} });
   try {
     await run(controller);
@@ -399,8 +417,8 @@ async function withRunLock(
     });
   } finally {
     modelManager.setBusy(false);
+    await usageArchive.flush();
     abortController = null;
-    llm.onUsage=undefined;
     set({
       isRunning: false, workerProgress: {}, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
       reviewing: false, phase: null, isCompacting: null, pendingApproval: null, pendingQuestion: null,
@@ -748,6 +766,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   deleteChat: async (id) => {
     if (get().isRunning && get().activeConversation.id === id) return;
+    const chat = get().activeConversation.id === id ? get().activeConversation : await loadConversation(bridge, id);
+    if (chat) await usageArchive.preserve(chat).catch(() => set({usageWarning:true}));
     await deleteConversation(bridge, id);
     const list = await listConversations(bridge);
     const defaultMode = get().settings.requirePlanApproval ? "plan" : "auto";
@@ -1621,7 +1641,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         messages: res.messages,
         lastContextTokens: res.estimatedTokens,
         updatedAt: Date.now(),
-        usageDays:get().activeConversation.usageDays,
         lastCompactedAt: Date.now(),
         uiItems: [
           ...conv.uiItems,

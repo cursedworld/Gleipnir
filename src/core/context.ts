@@ -334,6 +334,7 @@ export interface CompactionOptions {
   baseUrl: string;
   model: string;
   llm: LlmClient;
+  usageWorker?: import("./llm").UsageScope["worker"];
   signal?: AbortSignal;
   keepTail?: number;
   autoCompactEnabled?: boolean;
@@ -438,6 +439,7 @@ export async function compactMessagesIfNeeded(
   ];
 
   const summaryRes = await opts.llm.chatCompletion({
+      scope: { kind: "compact", worker: opts.usageWorker },
     baseUrl: opts.baseUrl,
     model: opts.model,
     messages: summaryPrompt,
