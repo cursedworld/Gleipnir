@@ -1,6 +1,6 @@
 import {it,expect,vi} from "vitest";
 import {LlmClient,type LlmCallOptions,type LlmResponse} from "../llm";
-import {TaskQueue,interruptTasks,type TaskRow} from "../background";
+import {TaskQueue,queueTools,interruptTasks,type TaskRow} from "../background";
 import {SlotGuard} from "../resourceGuard";
 import {RequestPool} from "../scheduler";
 import {basaltConfig,ADA_BINARY} from "../basalt";
@@ -17,6 +17,47 @@ function stream(content:string,calls?:unknown[]){
   const delta={content,tool_calls:calls};
   return new Response("data: "+JSON.stringify({choices:[{delta,finish_reason:"stop"}],usage:{prompt_tokens:50,completion_tokens:15}})+"\n\ndata: [DONE]\n\n");
 }
+it("waits for a queued worker and delivers its report on the repeated status",async()=>{
+  let unlock!: (s:string)=>void;
+  const parent = new Promise<string>(resolve=>{unlock=resolve;});
+  const q = new TaskQueue("test",async row => row.id === "t1" ? parent : "verified",()=>{});
+  try {
+    const first = q.start("search","first");
+    const second = q.start("analysis","second",[first]);
+    const tool=queueTools(q)[0];
+    const status=()=>tool.execute({Action:"status",Id:second},{} as ToolContext);
+    expect(await status()).toMatchObject({pendingPoll:true,text:expect.stringContaining("queued")});
+    const next=status();
+    await tick();
+    unlock("ready");
+    expect(await next).toMatchObject({pendingPoll:false,text:expect.stringContaining("verified")});
+    expect((await q.results(undefined,true,true)).map(r=>r.id)).toEqual([first]);
+  } finally { q.close(); }
+});
+
+it("coalesces repeated worker checks until one finishes, without consuming the other report",async()=>{
+  const q = new TaskQueue("test",never,()=>{});
+  const tool = queueTools(q)[0];
+  const status = (Id?:string) => tool.execute({Action:"status",Id},{} as ToolContext);
+  try {
+    const first = q.start("search","first");
+    const second = q.start("analysis","second");
+    expect(await status()).toMatchObject({pendingPoll:true});
+    const resumed = vi.fn();
+    const next = status().then(result=>{resumed();return result;});
+    await tick();
+    expect(resumed).not.toHaveBeenCalled();
+    q.cancel(first);
+    expect(await next).toMatchObject({pendingPoll:true,text:expect.stringContaining("cancelled")});
+    expect(await status(second)).toMatchObject({pendingPoll:true});
+    const last=status(second);
+    await tick();
+    q.close();
+    expect(await last).toMatchObject({pendingPoll:false,text:expect.stringContaining("Turn ended")});
+    expect(q.outstanding).toBe(false);
+  } finally { q.close(); }
+});
+
 it("runs only two simultaneous SSE requests, aborts a stalled stream and admits a third",async()=>{
   let n=0;
   const drains:Array<()=>void>=[];

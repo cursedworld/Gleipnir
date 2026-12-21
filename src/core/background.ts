@@ -110,6 +110,9 @@ export class TaskQueue {
     for(const job of this.jobs)this.finish(job,"cancelled","Turn ended");
   };
   get outstanding(){return this.jobs.some(j=>!this.delivered.has(j.row.id));}
+  async waitForAny(ids: string[]) {
+    if (ids.length) await Promise.race(ids.map(id => this.get(id).done));
+  }
   async results(id?:string,wait=true,unseen=false){
     const list=(id?[this.get(id)]:this.jobs).filter(j=>!unseen||!this.delivered.has(j.row.id));
     if(wait)await Promise.all(list.map(j=>j.done));
@@ -138,9 +141,10 @@ export class TaskQueue {
 }
 
 export function queueTools(queue:TaskQueue):AgentTool[]{
+  const pendingByTarget = new Map<string, string>();
   return [{
     name:"background_task",readOnly:true,planAllowed:true,
-    description:"Start independent read-only jobs and continue working. Role: search, analysis, review or patch (proposes one edit). DependsOn: earlier IDs. wait without Id joins all. Results ordered by submission. Max 6 per turn.",
+    description:"Start independent read-only jobs and continue working. Role: search, analysis, review or patch (proposes one edit). DependsOn: earlier IDs. Use wait instead of polling. wait without Id joins all. Repeated status waits for the next completion. Results ordered by submission. Max 6 per turn.",
     parameters:{type:"object",properties:{Action:{type:"string",enum:["start","status","wait","cancel"]},Role:{type:"string",enum:roles},
       Name:nameParameter,Prompt:{type:"string"},Title:{type:"string",description:"Short task summary"},Id:{type:"string"},DependsOn:{type:"array",items:{type:"string"}}},required:["Action"]},
     async execute(args){
@@ -151,7 +155,21 @@ export function queueTools(queue:TaskQueue):AgentTool[]{
           return "Started "+queue.start((args.Role??"search") as WorkerRole,String(args.Prompt??""),args.DependsOn as string[]|undefined,String(args.Title??""),assignedName(args));
         }
         case "cancel":if(!id)throw Error("Missing Id");queue.cancel(id);break;
-        case "status":case "wait":break;
+        case "status": {
+          const target = id ?? "*";
+          let rows = await queue.results(id, false);
+          const pending = () => rows.filter(r => r.state === "queued" || r.state === "running").map(r => r.id);
+          const ids = pending();
+          // A status for all workers wakes on the first completion, unlike wait.
+          if (ids.length && pendingByTarget.get(target) === ids.join(",")) {
+            await queue.waitForAny(ids);
+            rows = await queue.results(id, false);
+          }
+          const remaining = pending();
+          pendingByTarget.set(target, remaining.join(","));
+          return { text: JSON.stringify(rows), pendingPoll: remaining.length > 0 };
+        }
+        case "wait":break;
         default:throw Error("Invalid task action");
       }
       return JSON.stringify(await queue.results(id,args.Action==="wait"));

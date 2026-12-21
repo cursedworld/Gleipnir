@@ -298,7 +298,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       memorySection: memSection,
       autoLearnEnabled: opts.autoLearnEnabled,
     }) + intelligence.guidance() + (queue ?
-      "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. For independent work start background_task jobs early, continue your own work, then wait and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "");
+      "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "");
 
   let messages: ChatMessage[] = [...opts.messages];
   if (messages[0]?.role !== "system") messages.unshift({ role: "system", content: "" });
@@ -808,6 +808,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let output: string;
         let toolImages: ToolImageAttachment[] = [];
         let isError = false;
+        let pendingPoll = false;
 
         if (!tool) {
           output = `Error: Unknown or unavailable tool '${tc.name}' in mode '${opts.mode}'.`;
@@ -831,6 +832,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
               await hooks(tc.name, normalizedArgs.Path, "before");
               opts.signal?.throwIfAborted();
               const rawResult = result ? result.value : await tool.execute(normalizedArgs, toolCtx);
+              pendingPoll = typeof rawResult !== "string" && !!rawResult.pendingPoll &&
+                ((tc.name === "background_task" && normalizedArgs.Action === "status") ||
+                 (tc.name === "manage_task" && ["status", "list"].includes(String(normalizedArgs.Action))));
               const norm = normalizeToolOutput(rawResult);
               output = truncateToolResult(norm.text, toolResultCap);
               toolImages = norm.images;
@@ -861,11 +865,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         if (denied) { refused.add(key); isError = true; }
         // A fresh read or another successful diagnostic permits a legitimate retry.
         // Folder rules use an intentional one-shot pause even on file creation.
-        failedAction = isError && !output.includes("Review new folder rules") ? key : undefined;
+        // A live poll is neither a failed action nor evidence that a failed action can be retried.
+        const waiting = pendingPoll && !isError;
+        if (!waiting) failedAction = isError && !output.includes("Review new folder rules") ? key : undefined;
 
         // A new background task ID alone is not progress on an identical command.
         const comparable = tc.name === "run_command" ? output.replace(/^TaskId: [^\n]+/, "TaskId") : output;
-        const warn = loopGuard.record(key, comparable, toolImages.map((image) => image.dataUrl));
+        // Leave the history intact so inserting polls cannot hide a repeated write.
+        const warn = !waiting && loopGuard.record(key, comparable, toolImages.map((image) => image.dataUrl));
         const savedPaths: string[] = [];
         if (toolImages.length > 0) {
           const safeCallId = tc.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "tool";

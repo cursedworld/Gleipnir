@@ -1,4 +1,46 @@
-import { resolveWorkspacePath, type AgentTool } from "./types";
+import { resolveWorkspacePath, type AgentTool, type ToolContext } from "./types";
+import { toolKey } from "../loopGuard";
+
+// One tracker per agent run. Only a real running process can enter the backoff.
+function shellPoller() {
+  const previous = new Map<string, { key: string; delay: number }>();
+  return async (ctx: ToolContext, id?: string) => {
+    const target = id ? "task:" + id : "list";
+    const last = previous.get(target);
+    const read = async () => id ? [await ctx.bridge.shellStatus(id)] : await ctx.bridge.shellList();
+    let wake!: () => void;
+    const changed = new Promise<void>(resolve => { wake = resolve; });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Subscribe before sampling so even a very short command cannot lose its exit event.
+    const unlisten = last && await ctx.bridge.onShellExit(event => {
+      if (!id || event.task_id === id) wake();
+    });
+    ctx.signal?.addEventListener("abort", wake, { once: true });
+    try {
+      ctx.signal?.throwIfAborted();
+      let rows = await read();
+      const signature = () => id ? toolKey(id, rows[0].output)
+        : JSON.stringify(rows.map(t => [t.task_id, t.running, t.exit_code]).sort());
+      const active = () => rows.some(t => t.running);
+      if (last && active() && last.key === signature()) {
+        timer = setTimeout(wake, last.delay);
+        await changed;
+        ctx.signal?.throwIfAborted();
+        rows = await read();
+      }
+      ctx.signal?.throwIfAborted();
+      const key = signature();
+      const unchanged = active() && last?.key === key;
+      if (active()) previous.set(target, { key, delay: unchanged ? Math.min(30000, last.delay * 2) : 2000 });
+      else previous.delete(target);
+      return { rows, unchanged, pendingPoll: active() };
+    } finally {
+      clearTimeout(timer);
+      ctx.signal?.removeEventListener("abort", wake);
+      unlisten?.();
+    }
+  };
+}
 
 function clampWait(ms: unknown): number {
   const n = typeof ms === "number" && Number.isFinite(ms) ? ms : 5000;
@@ -6,6 +48,7 @@ function clampWait(ms: unknown): number {
 }
 
 export function createShellTools(): AgentTool[] {
+  const poll = shellPoller();
   const runCommandTool: AgentTool = {
     name: "run_command",
     description:
@@ -96,7 +139,7 @@ export function createShellTools(): AgentTool[] {
 
   const manageTaskTool: AgentTool = {
     name: "manage_task",
-    description: "Inspect or control background shell tasks: list, status, kill, or send_input.",
+    description: "Inspect or control background shell tasks: list, status, kill, or send_input. Use status with TaskId. Unchanged polls wait up to 30s for exit. Do independent work first.",
     readOnly: false,
     planAllowed: false,
     parameters: {
@@ -115,21 +158,23 @@ export function createShellTools(): AgentTool[] {
     async execute(args, ctx) {
       const action = String(args.Action ?? "");
       if (action === "list") {
-        const list = await ctx.bridge.shellList();
+        const { rows: list, pendingPoll } = await poll(ctx);
         if (list.length === 0) return "No shell tasks.";
-        return list
+        const text = list
           .map(
             (t) =>
               `${t.task_id} | ${t.running ? "RUNNING" : `EXITED(${t.exit_code})`} | ${t.command}`,
           )
           .join("\n");
+        return { text, pendingPoll };
       }
       const taskId = String(args.TaskId ?? "");
       if (!taskId) return `Error: TaskId is required for action '${action}'.`;
 
       if (action === "status") {
-        const st = await ctx.bridge.shellStatus(taskId);
-        return `TaskId: ${st.task_id}\nRunning: ${st.running}\nExit code: ${st.exit_code}\nOutput:\n${st.output}`;
+        const { rows: [st], unchanged, pendingPoll } = await poll(ctx, taskId);
+        const output = unchanged ? "(unchanged; still running)" : st.output;
+        return { pendingPoll, text: `TaskId: ${st.task_id}\nRunning: ${st.running}\nExit code: ${st.exit_code}\nOutput:\n${output}` };
       }
       if (action === "kill") {
         await ctx.bridge.shellKill(taskId);

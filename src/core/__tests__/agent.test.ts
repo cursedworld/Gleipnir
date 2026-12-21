@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isSafeAutoCommand, normalizeToolArgs, runAgent, truncateToolResult } from "../agent";
 import type { HostBridge } from "../bridge";
 import {
@@ -526,8 +526,8 @@ describe("repetition guard", () => {
       toolCalls: calls.map((call) => ({ ...call, id: "reused" })),
     })));
     const events: string[] = [];
-    const run = () => runAgent({
-      bridge, llm, baseUrl: "http://test", model: "fake", conversationId: "loop",
+    const run = (signal?: AbortSignal) => runAgent({
+      signal, bridge, llm, baseUrl: "http://test", model: "fake", conversationId: "loop",
       workspacePath: "E:\\ws", artifactsDir: "E:\\artifacts", mode: "auto",
       executionPolicy: "turbo", messages: [{ role: "user", content: "test" }],
       onEvent: (e) => { if (e.type === "loop-guard") events.push(e.action); },
@@ -568,6 +568,96 @@ describe("repetition guard", () => {
     const f = fixture(Array.from({ length: 6 }, () => [command]));
     expect((await f.run()).hitLoop).toBe(true);
     expect(f.shellCalls).toHaveLength(3);
+  });
+
+  const status = { name: "manage_task", argumentsRaw: '{"Action":"status","TaskId":"x"}' };
+  const tasks = { name: "manage_task", argumentsRaw: '{"Action":"list"}' };
+  const running = { task_id:"x", command:"build", cwd:"", running:true, exit_code:null, output:"busy" };
+
+  it.each([status, tasks])("keeps waiting for live $argumentsRaw without a loop warning", async call => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture(Array.from({ length: 8 }, () => [call]));
+      f.bridge.shellStatus = async () => running;
+      f.bridge.shellList = async () => [running];
+      const result = f.run();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const [i, ms] of [2000,4000,8000,16000,30000,30000,30000].entries()) {
+        expect(f.seenCalls).toHaveLength(i+2);
+        await vi.advanceTimersByTimeAsync(ms);
+      }
+      expect(await result).toMatchObject({hitLoop:false, finalText:"done"});
+      expect(f.events).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("wakes only for the watched command and returns its actual final output", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture([[status],[status]]);
+      const unlisten = vi.fn();
+      let exit!: (ev:{task_id:string;code:number}) => void;
+      f.bridge.onShellExit = async cb => { exit = cb; return unlisten; };
+      f.bridge.shellStatus = async () => running;
+      const result = f.run();
+      await vi.advanceTimersByTimeAsync(0);
+      exit({task_id:"other",code:0});
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.seenCalls).toHaveLength(2);
+      f.bridge.shellStatus = async () => ({...running, running:false, exit_code:1, output:"build failed"});
+      exit({task_id:"x",code:1});
+      const replies = (await result).messages.filter(m => m.role === "tool");
+      expect(replies[1].content).toContain("Running: false\nExit code: 1\nOutput:\nbuild failed");
+      expect(unlisten).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels the wait immediately without killing the watched shell task", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture([[status],[status],[append]]);
+      const abort = new AbortController();
+      const unlisten = vi.fn();
+      f.bridge.shellStatus = async () => running;
+      f.bridge.onShellExit = async () => unlisten;
+      f.bridge.shellKill = vi.fn();
+      const result = f.run(abort.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      abort.abort();
+      expect((await result).hitLoop).toBe(false);
+      expect(f.seenCalls).toHaveLength(2);
+      expect(f.bridge.shellKill).not.toHaveBeenCalled();
+      expect(unlisten).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps the guard on invalid IDs and repeated writes to stdin", async () => {
+    const send = {name:"manage_task",argumentsRaw:'{"Action":"send_input","TaskId":"x","Input":"y"}'};
+    for (const call of [status,send]) {
+      const f = fixture(Array.from({length:4},()=>[call]));
+      f.bridge.shellStatus = async () => {throw Error("Unknown task");};
+      expect((await f.run()).hitLoop).toBe(true);
+      expect(f.events).toEqual(["warn","stop"]);
+    }
+  });
+
+  it.each([status, tasks])("still blocks repeated terminal or empty $argumentsRaw", async call => {
+    const f = fixture(Array.from({length:4},()=>[call]));
+    f.bridge.shellStatus = async () => ({...running, running:false, exit_code:0, output:"Running: true"});
+    expect((await f.run()).hitLoop).toBe(true);
+    expect(f.events).toEqual(["warn","stop"]);
+  });
+
+  it("cannot hide repeated writes by interleaving live status checks", async () => {
+    const f = fixture([[append,status],[append,status],[append,status],[append]]);
+    let seq=0;
+    f.bridge.shellStatus = async () => ({...running,output:String(++seq)});
+    expect((await f.run()).hitLoop).toBe(true);
+    expect(f.files.get("E:\\ws\\out")).toBe("xxx");
+    expect(f.events).toEqual(["warn","stop"]);
   });
 
   it("allows a changed strategy after a warning", async () => {
