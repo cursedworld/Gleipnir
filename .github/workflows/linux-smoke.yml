@@ -52,6 +52,14 @@ jobs:
               kill -0 "$pid"
               import -window root /shots/launch.png
               xdotool search --name "[Gg]leipnir"
+              xdotool mousemove 117 199 click 1
+              sleep 3
+              import -window root /shots/model.png
+              xdotool mousemove 450 802 click 1
+              xdotool type --delay 80 /stats
+              xdotool key Return
+              sleep 2
+              import -window root /shots/stats.png
               kill "$pid"
             '
       - uses: actions/upload-artifact@v4
