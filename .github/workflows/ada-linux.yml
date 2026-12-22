@@ -1,0 +1,29 @@
+name: Linux CUDA SM89
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/linux-build]
+    paths: ['scripts/ada/**', '.github/workflows/ada-linux.yml']
+permissions:
+  contents: read
+jobs:
+  cuda:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: CUDA 13 compiler and libraries
+        run: |
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build cuda-nvcc-13-0 cuda-cuobjdump-13-0 cuda-nvdisasm-13-0 cuda-cudart-dev-13-0 cuda-crt-13-0 cuda-cccl-13-0 cuda-nvrtc-dev-13-0 libcublas-dev-13-0
+          echo /usr/local/cuda-13.0/bin >> "$GITHUB_PATH"
+      - run: bash scripts/ada/linux.sh "$RUNNER_TEMP/ada"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-cuda
+          path: dist-ada/*.tar.gz
+          if-no-files-found: error
