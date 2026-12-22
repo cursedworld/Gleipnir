@@ -91,6 +91,8 @@ pub async fn mcp_spawn(
         return Err("Unsafe MCP batch argument".into());
     }
     let mut cmd = Command::new(exe);
+    #[cfg(unix)]
+    cmd.process_group(0);
     cmd.args(&args).kill_on_drop(true);
 
     if let Some(env_map) = env {
@@ -193,6 +195,13 @@ pub async fn mcp_spawn(
     let app_wait = app.clone();
     tokio::spawn(async move {
         let status = child.wait().await;
+        #[cfg(unix)]
+        if let Some(proc) = procs_wait.lock().await.get_mut(&id_wait)
+            && proc.generation == generation
+            && let Some(pid) = proc.pid.take()
+        {
+            kill_process_tree(pid);
+        }
         let _ = stdout_task.await;
         let _ = stderr_task.await;
 

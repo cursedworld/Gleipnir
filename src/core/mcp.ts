@@ -466,7 +466,7 @@ export class McpHub {
         {
           protocolVersion: "2025-06-18",
           capabilities: {},
-          clientInfo: { name: "Gleipnir", version: "0.16.2" },
+          clientInfo: { name: "Gleipnir", version: "0.17.0" },
         },
         INIT_TIMEOUT_MS,
       );

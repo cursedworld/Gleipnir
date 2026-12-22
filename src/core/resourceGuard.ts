@@ -43,7 +43,7 @@ export function launchBudget(memory: Resources, limits: MemoryLimits, managed: b
   const ram = limits.provider === "basalt"
     ? Math.max(4096, limits.minRamMiB ?? 8192) + 2048
     : Math.max(2048, limits.minRamMiB ?? 8192);
-  const gpu = managed ? vramThreshold(limits) : 0;
+  const gpu = managed && limits.provider !== "cpu" ? vramThreshold(limits) : 0;
   const missing = [];
   if (limits.provider === "basalt" && memory.computeCapability && memory.computeCapability !== "8.9") {
     missing.push(`Basalt-Ada requires SM 8.9 (GPU 0: ${memory.computeCapability})`);
@@ -52,7 +52,7 @@ export function launchBudget(memory: Resources, limits: MemoryLimits, managed: b
   if (gpu > 0 && (memory.vramFree === null || memory.vramFree < gpu)) {
     missing.push(`VRAM ${memory.vramFree ?? "?"} / ${gpu} MiB`);
   }
-  const reduce = managed && (memory.ramFree < ram + 4096 ||
+  const reduce = limits.provider !== "cpu" && managed && (memory.ramFree < ram + 4096 ||
     (gpu > 0 && (memory.vramFree ?? 0) < gpu + 2048));
   return { blocked: missing.join(", "), reduce };
 }

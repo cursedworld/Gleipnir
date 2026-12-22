@@ -49,7 +49,7 @@ function killTree(pid: number): void {
     spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
   } else {
     try {
-      process.kill(pid, "SIGKILL");
+      process.kill(-pid, "SIGKILL");
     } catch {
       // ignore
     }
@@ -344,7 +344,9 @@ export class NodeBridge implements HostBridge {
   async shellStart(command: string, cwd: string): Promise<string> {
     const taskId = crypto.randomUUID();
     const wrapped = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; ${command}`;
-    const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", wrapped], {
+    const proc = spawn(process.platform==="win32"?"powershell.exe":"/bin/bash",
+      process.platform==="win32"?["-NoProfile", "-NonInteractive", "-Command", wrapped]:["--noprofile","--norc","-c",command], {
+      detached:process.platform!=="win32",
       cwd,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
@@ -456,6 +458,7 @@ export class NodeBridge implements HostBridge {
             stdio: ["pipe", "pipe", "pipe"],
           })
         : spawn(command, args, {
+            detached:process.platform!=="win32",
             cwd: cwd || undefined,
             env: { ...process.env, ...(env ?? {}) },
             windowsHide: true,

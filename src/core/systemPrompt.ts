@@ -1,3 +1,4 @@
+import { linux } from "./platform";
 export type AgentMode = "auto" | "plan" | "execute";
 
 export interface SystemPromptOptions {
@@ -47,8 +48,8 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
       "## Environment",
       `- Workspace root: \`${opts.workspacePath}\``,
       `- Artifacts directory: \`${opts.artifactsDir}\``,
-      "- OS: Windows",
-      "- Shell: Windows PowerShell 5.1 (do NOT use bash `&&` or `||`; use `;` and check `$LASTEXITCODE`; do not assume POSIX flags like `rm -rf` or `head -n`).",
+      linux ? "- OS: Linux" : "- OS: Windows",
+      linux ? "- Shell: Bash. Use POSIX paths, respect case and check exit codes." : "- Shell: Windows PowerShell 5.1 (do NOT use bash `&&` or `||`; use `;` and check `$LASTEXITCODE`; do not assume POSIX flags like `rm -rf` or `head -n`).",
       "- Prefer absolute paths or paths relative to the workspace root.",
       ...(opts.environment ? [
         `- Detected project markers: ${opts.environment}. Verify scripts in their manifests before use.`,

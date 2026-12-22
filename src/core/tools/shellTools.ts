@@ -1,3 +1,4 @@
+import { shellName } from "../platform";
 import { resolveWorkspacePath, type AgentTool, type ToolContext } from "./types";
 import { toolKey } from "../loopGuard";
 
@@ -52,13 +53,13 @@ export function createShellTools(): AgentTool[] {
   const runCommandTool: AgentTool = {
     name: "run_command",
     description:
-      "Run a Windows PowerShell 5.1 command. Waits up to WaitMsBeforeAsync (500-10000ms) before returning a background TaskId.",
+      `Run a ${shellName} command. Waits up to WaitMsBeforeAsync (500-10000ms) before returning a background TaskId.`,
     readOnly: false,
     planAllowed: false,
     parameters: {
       type: "object",
       properties: {
-        CommandLine: { type: "string", description: "PowerShell command to run" },
+        CommandLine: { type: "string", description: shellName+" command to run" },
         Cwd: { type: "string", description: "Working directory (defaults to workspace)" },
         WaitMsBeforeAsync: {
           type: "integer",
@@ -77,7 +78,7 @@ export function createShellTools(): AgentTool[] {
 
       const decision = await ctx.requestApproval({
         kind: "command",
-        title: "Run PowerShell command",
+        title: "Run "+shellName+" command",
         detail: `${commandLine}\n(cwd: ${cwd})`,
       });
       if (decision === "deny") {

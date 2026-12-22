@@ -180,6 +180,10 @@ export class TauriBridge implements HostBridge {
     return invoke("basalt_cancel");
   }
 
+  cpuInfo(): Promise<import("../core/cpu").CpuInfo> {
+    return invoke("cpu_info");
+  }
+
   systemResources(): Promise<import("../core/resourceGuard").Resources> {
     return invoke("system_resources");
   }

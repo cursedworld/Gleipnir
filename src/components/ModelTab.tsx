@@ -1,3 +1,6 @@
+import { linux } from "../core/platform";
+import { TauriBridge } from "../bridge/tauriBridge";
+import { cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
 import React, { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
@@ -58,6 +61,12 @@ export const ModelTab: React.FC = () => {
   const [mModelIdOverride, setMModelIdOverride] = useState("");
   const [mMaxContext, setMMaxContext] = useState(65536);
 
+  const [cpu, setCpu] = useState<CpuOptions>({threads:0,numa:"auto"});
+  const [hardware,setHardware] = useState<CpuInfo>();
+  useEffect(()=>{
+    if(mProvider==="cpu" || modelSettings.provider==="cpu")
+      void new TauriBridge().cpuInfo().then(setHardware).catch(()=>setHardware(undefined));
+  },[mProvider,modelSettings.provider]);
   const setup = useAppStore(s => s.setup);
   const switchEngine = useAppStore(s => s.switchEngine);
   const alternate = models.find(m => m.provider === (modelSettings.provider === "basalt" ? "strata" : "basalt"));
@@ -105,6 +114,7 @@ export const ModelTab: React.FC = () => {
     if (!tpl) return;
     setMName(tpl.defaults.name);
     setMProvider(tpl.defaults.provider);
+    setCpu(tpl.defaults.cpu??{threads:0,numa:"auto"});
     setMBaseUrl(tpl.defaults.baseUrl);
     setMScriptPath(tpl.provider === "basalt" && setup.exe ? setup.exe : tpl.defaults.scriptPath);
     setMPack(tpl.defaults.basaltModelPath ?? "");
@@ -115,7 +125,7 @@ export const ModelTab: React.FC = () => {
 
   const openAddForm = () => {
     setEditingId(null);
-    applyTemplate("strata");
+    applyTemplate("cpu");
     setFormOpen(true);
   };
 
@@ -124,6 +134,7 @@ export const ModelTab: React.FC = () => {
     setEditingId(activeProfile.id);
     setMName(activeProfile.name);
     setMProvider(activeProfile.provider);
+    setCpu(activeProfile.cpu??{threads:0,numa:"auto"});
     setMBaseUrl(activeProfile.baseUrl);
     setMScriptPath(activeProfile.scriptPath);
     setMPack(activeProfile.basaltModelPath ?? "");
@@ -138,10 +149,12 @@ export const ModelTab: React.FC = () => {
       const selected = await open({
         multiple: false,
         directory: false,
-        filters: [{ name: "Scripts / Executables", extensions: mProvider === "basalt" ? ["exe"] : ["cmd", "bat", "ps1", "exe"] }],
+        filters: mProvider==="cpu" ? [{name:"GGUF",extensions:["gguf"]}] : linux ? undefined : [{ name: "Scripts / Executables", extensions: mProvider === "basalt" ? ["exe"] : ["cmd", "bat", "ps1", "exe"] }],
       });
       if (typeof selected === "string" && selected) {
         setMScriptPath(selected);
+        if(mProvider==="cpu" && mName==="llama.cpp CPU")
+          setMName(selected.split(/[\\/]/).pop()!.replace(/\.gguf$/i,""));
         if (!mName.trim() || mName === "Strata Local Model" || mName === "llama.cpp Server") {
           const parts = selected.split(/[\\/]/).filter(Boolean);
           const parent = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
@@ -166,6 +179,7 @@ export const ModelTab: React.FC = () => {
       ...baseTemplate,
       name: cleanName,
       provider: mProvider,
+      cpu:mProvider==="cpu" ? cpu : undefined,
       baseUrl: mBaseUrl.trim() || "http://127.0.0.1:8088/v1",
       scriptPath: mScriptPath.trim(),
       scriptArgs: mProvider === "basalt" ? [] : parsedArgs,
@@ -212,7 +226,7 @@ export const ModelTab: React.FC = () => {
           >
             {models.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.name} ({m.provider === "strata" ? "Strata" : m.provider === "basalt" ? "Basalt" : "API"})
+                {m.name} ({m.provider==="cpu" ? "CPU" : m.provider === "strata" ? "Strata" : m.provider === "basalt" ? "Basalt" : "API"})
               </option>
             ))}
           </select>
@@ -247,14 +261,18 @@ export const ModelTab: React.FC = () => {
           )}
         </div>
 
-        {alternate && modelSettings.provider !== "openai-compatible" &&
+        {alternate && modelSettings.provider!=="cpu" && modelSettings.provider !== "openai-compatible" &&
           <button className="btn btn-secondary btn-xs basalt-path"
             disabled={!!busyAction || isRunning || setup.running || modelStatus.state === "starting" ||
               (modelStatus.state === "ready" && modelStatus.launchedMaxContext === null)}
             onClick={() => void runAction("switch", () => switchEngine(alternate.id))}>
             {t(modelStatus.state === "ready" ? "basalt.restartWith" : "basalt.switch")} → {alternate.name}
           </button>}
-        <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />
+        {!linux && <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />}
+        {modelSettings.provider==="cpu" && <div className="muted">
+          {hardware && <>{t("cpu.hardware",{...hardware})} · {hardware.avx2?"AVX2":"x64"}<br/></>}
+          {modelSettings.scriptPath || t("cpu.select")}
+        </div>}
 
         {formOpen && (
           <form className="model-form-card" onSubmit={(e) => void handleSaveModelForm(e)}>
@@ -267,7 +285,7 @@ export const ModelTab: React.FC = () => {
 
             {!editingId && (
               <div className="mcp-preset-row">
-                {MODEL_TEMPLATES.map((tpl) => (
+                {MODEL_TEMPLATES.filter(x=>!linux || x.id!=="strata").map((tpl) => (
                   <button
                     key={tpl.id}
                     type="button"
@@ -297,13 +315,14 @@ export const ModelTab: React.FC = () => {
                   value={mProvider}
                   onChange={(e) => {
                     const next = e.target.value as LocalModelProvider;
-                    if (next === "basalt" || mProvider === "basalt") {
+                    if (next !== mProvider) {
                       applyTemplate(next === "openai-compatible" ? "llamacpp" : next);
                     } else setMProvider(next);
                   }}
                 >
                   <option value="basalt">Basalt-Ada · Qwen4</option>
-                  <option value="strata">Strata (Qwen4 / .cmd)</option>
+                  <option value="cpu">CPU · llama.cpp (GGUF)</option>
+                  {!linux && <option value="strata">Strata (Qwen4 / .cmd)</option>}
                   <option value="openai-compatible">OpenAI-compatible (llama.cpp / Ollama / LM Studio)</option>
                 </select>
               </label>
@@ -319,12 +338,12 @@ export const ModelTab: React.FC = () => {
             </label>
 
             <label className="form-field">
-              <span>{mProvider === "basalt" ? "basalt.exe" : t("models.scriptOptional")}</span>
+              <span>{mProvider==="cpu" ? "GGUF" : mProvider === "basalt" ? (linux ? "bin/basalt" : "basalt.exe") : t("models.scriptOptional")}</span>
               <div className="input-with-btn">
                 <input
                   className="text-input mono"
-                  required={mProvider === "basalt"}
-                  placeholder={mProvider === "basalt" ? "…\\bin\\basalt.exe" : "…\\Start.cmd"}
+                  required={mProvider === "basalt" || mProvider==="cpu"}
+                  placeholder={mProvider==="cpu" ? "…/model.gguf" : linux ? "…/bin/basalt" : mProvider === "basalt" ? "…\\bin\\basalt.exe" : "…\\Start.cmd"}
                   value={mScriptPath}
                   onChange={(e) => setMScriptPath(e.target.value)}
                 />
@@ -340,7 +359,12 @@ export const ModelTab: React.FC = () => {
 
             <div className="form-row-2">
               <label className="form-field">
-                {mProvider === "basalt" ? <>
+                {mProvider==="cpu" ? <>
+                  <span>{t("cpu.threads")}</span>
+                  <input className="text-input" type="number" min={0} max={hardware?.logical??1024}
+                    value={cpu.threads||""} placeholder={hardware ? t("cpu.auto",{n:cpuThreads(hardware,{...cpu,threads:0})}) : "Auto"}
+                    onChange={e=>setCpu({...cpu,threads:Number(e.target.value)})}/>
+                </> : mProvider === "basalt" ? <>
                   <span>{t("models.basaltPack")}</span>
                   <div className="input-with-btn">
                     <input required className="text-input mono" value={mPack}
@@ -371,6 +395,16 @@ export const ModelTab: React.FC = () => {
               </label>
             </div>
 
+            {mProvider==="cpu" && <label className="form-field">
+              <span>NUMA</span>
+              <select className="text-input" value={cpu.numa}
+                onChange={e=>setCpu({...cpu,numa:e.target.value as CpuOptions["numa"]})}>
+                <option value="auto">{t("cpu.all")}</option>
+                <option value="first" disabled={!hardware?.firstMask}>{t("cpu.first")}</option>
+                <option value="off">{t("cpu.os")}</option>
+              </select>
+              {hardware && <small>{t("cpu.hardware",{...hardware})} · {hardware.avx2?"AVX2":"x64"}</small>}
+            </label>}
             <label className="form-field">
               <span>{t("settings.maxContext")}</span>
               <select

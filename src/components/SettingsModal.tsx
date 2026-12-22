@@ -1,3 +1,4 @@
+import { linux } from "../core/platform";
 import {SkillControls} from "./Routes";
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -71,6 +72,7 @@ export const SettingsModal: React.FC = () => {
 
   const ru=draft.language==="ru";
   const routing=draft.skills.routing;
+  const cpu = draft.model.provider === "cpu";
   const basalt = draft.model.provider === "basalt";
   const enabledSkillsCount = skills.filter((s) => s.enabled).length;
   const compactThresholdTokens = Math.floor(
@@ -178,7 +180,7 @@ export const SettingsModal: React.FC = () => {
               </label>
 
               <label className="form-field">
-                <span>{basalt ? "basalt.exe" : t("settings.scriptPath")}</span>
+                <span>{cpu ? "GGUF" : basalt ? (linux ? "bin/basalt" : "basalt.exe") : t("settings.scriptPath")}</span>
                 <input
                   className="text-input"
                   value={draft.model.scriptPath}
@@ -188,7 +190,7 @@ export const SettingsModal: React.FC = () => {
                 />
               </label>
 
-              <label className="form-field">
+              {!cpu && <><label className="form-field">
                 <span>{basalt ? t("models.basaltPack") : t("settings.scriptArgs")}</span>
                 <input
                   className="text-input"
@@ -211,7 +213,7 @@ export const SettingsModal: React.FC = () => {
                   }
                 />
                 <span>{t("settings.ecoMode")}</span>
-              </label>
+              </label></>}
 
               <label className="checkbox-row">
                 <input
@@ -252,7 +254,7 @@ export const SettingsModal: React.FC = () => {
                   </select>
                 </label>
 
-                <label className="form-field">
+                {!cpu && <><label className="form-field">
                   <span>{t("settings.kvFormat")}</span>
                   <select
                     className="text-input"
@@ -296,10 +298,10 @@ export const SettingsModal: React.FC = () => {
                   <datalist id="vram-presets">
                     {VRAM_PRESETS.map((n) => <option key={n} value={n} />)}
                   </datalist>
-                </label>
+                </label></>}
               </div>
 
-              {basalt ? <div className="vram-plan-box">{t("models.basaltInfo")}</div> :
+              {cpu ? null : basalt ? <div className="vram-plan-box">{t("models.basaltInfo")}</div> :
               <div className={`vram-plan-box ${vramPlan.vramOverflowWarning ? "vram-warn" : ""}`}>
                 <div className="vram-plan-title">{t("model.vramBudget")}</div>
                 <div className="vram-plan-text">

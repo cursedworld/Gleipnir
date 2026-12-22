@@ -250,6 +250,8 @@ async fn query(q: Query, resources: &Path) -> Result<Value> {
     };
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = cmd
         .current_dir(dunce::simplified(&root))
         .kill_on_drop(true)
@@ -260,6 +262,18 @@ async fn query(q: Query, resources: &Path) -> Result<Value> {
         .map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let _job = crate::model::track_process(&child).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    struct Group(Option<u32>);
+    #[cfg(unix)]
+    impl Drop for Group {
+        fn drop(&mut self) {
+            if let Some(id) = self.0 {
+                crate::shell::kill_process_tree(id);
+            }
+        }
+    }
+    #[cfg(unix)]
+    let _group = Group(child.id());
     let mut input = BufReader::new(child.stdout.take().unwrap());
     let mut output = child.stdin.take().unwrap();
     let result = exchange(

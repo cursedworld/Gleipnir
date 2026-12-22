@@ -4,6 +4,8 @@ $source = (Resolve-Path -LiteralPath $Engine).Path
 $previous = $env:GLEIPNIR_ADA_SHA256
 Push-Location "$PSScriptRoot/../.."
 try {
+    python scripts/pack_cpu.py
+    if ($LASTEXITCODE) { throw 'CPU staging failed' }
     $dir = 'src-tauri/target/ada-package'
     [void](New-Item -ItemType Directory -Force $dir)
     $file = 'basalt-gleipnir-sm89-014.exe'
@@ -11,6 +13,7 @@ try {
     $env:GLEIPNIR_ADA_SHA256 = (Get-FileHash "$dir/$file" -Algorithm SHA256).Hash
     # Merge with the normal resources so a plain Tauri dev build needs no CUDA toolkit.
     $config = @{ bundle = @{ resources = @{
+        "target/cpu-package/" = "cpu/"
         "target/ada-package/$file" = "ada/$file"
         "../scripts/ada/BASALT-LICENSE.txt" = 'ada/LICENSE.basalt'
         "../scripts/ada/THIRD_PARTY_LICENSES.txt" = 'ada/THIRD_PARTY_LICENSES'

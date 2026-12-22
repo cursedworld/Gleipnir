@@ -278,6 +278,10 @@ impl Store {
             if files.len() >= 20_000 {
                 return Err("Checkpoint limit — 20,000 files".into());
             }
+            #[cfg(unix)]
+            if entry.file_name().to_string_lossy().contains('\\') {
+                return Err("Backslash in Unix filename is unsupported for snapshots".into());
+            }
             let name = entry
                 .path()
                 .strip_prefix(&self.root)
@@ -544,7 +548,7 @@ impl Store {
                 // Compare just this file against its original, even on repeated edits.
                 let new = self.read_file(&path)?;
                 let key = item.before.get_key_value(&path).or_else(|| {
-                    item.before.iter().find(|(name, _)| name.eq_ignore_ascii_case(&path))
+                    item.before.iter().find(|(name, _)| cfg!(windows) && name.eq_ignore_ascii_case(&path))
                 });
                 let old = self.blob(key.map(|(_, digest)| digest))?;
                 if old == new { return Ok(Value::Null); }

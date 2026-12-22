@@ -1,3 +1,4 @@
+import { linux, pathKey } from "./platform";
 import packs from "../../src-tauri/src/basalt_packs.json";
 import type { HostBridge } from "./bridge";
 import { DEFAULT_MODEL_CONFIG } from "./model";
@@ -9,12 +10,12 @@ export type UiLanguage = "ru" | "en";
 export type KvCacheFormat = "int8" | "k8v4" | "q4_0" | "fp16";
 export type ThinkingEffort = "auto" | "off" | "low" | "high" | "xhigh";
 export type UndeclaredToolCallsMode = "text" | "call";
-export type LocalModelProvider = "strata" | "basalt" | "openai-compatible";
+export type LocalModelProvider = "strata" | "basalt" | "cpu" | "openai-compatible";
 export type VisionDevice = "cpu" | "gpu";
 
 export const CURRENT_SETTINGS_VERSION = 6;
 
-export const CONTEXT_PRESETS = [32768, 65536, 131072, 262144, 524288, 1048576] as const;
+export const CONTEXT_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576] as const;
 export type ContextPreset = (typeof CONTEXT_PRESETS)[number];
 
 export function formatContextPreset(tokens: number): string {
@@ -37,6 +38,7 @@ export interface LocalModelProfile {
   baseUrl: string;
   scriptPath: string;
   basaltModelPath?: string;
+  cpu?: import("./cpu").CpuOptions;
   fastRouting?: boolean;
   slotMode?: import("./resourceGuard").SlotMode;
   scriptArgs: string[];
@@ -110,6 +112,15 @@ const STRATA_TEMPLATE: ModelTemplate = {
 
 export const MODEL_TEMPLATES: ModelTemplate[] = [
   STRATA_TEMPLATE,
+  {
+    id:"cpu", label:"CPU · GGUF", provider:"cpu",
+    defaults:{
+      ...STRATA_TEMPLATE.defaults, provider:"cpu", name:"llama.cpp CPU",
+      baseUrl:"http://127.0.0.1:8092/v1", scriptArgs:[], maxContext:8192,
+      cpu:{threads:0,numa:"auto"}, customVramReserveMib:null,
+      thinkingEffort:"off", visionEnabled:false,
+    },
+  },
   {
     id: "basalt",
     label: "Basalt-Ada · Qwen4 DFlash2",
@@ -239,6 +250,7 @@ export interface AppSettings {
     baseUrl: string;
     scriptPath: string;
     basaltModelPath?: string;
+  cpu?: import("./cpu").CpuOptions;
     fastRouting?: boolean;
   slotMode?: import("./resourceGuard").SlotMode;
     scriptArgs: string[];
@@ -316,8 +328,8 @@ export function basenameOfPath(p: string): string {
 export function ensureProjectForPath(projects: ProjectEntry[], targetPath: string): ProjectEntry[] {
   const clean = targetPath.trim();
   if (!clean) return projects;
-  const norm = clean.replace(/[\\/]+$/, "").toLowerCase();
-  if (projects.some((pr) => pr.path.replace(/[\\/]+$/, "").toLowerCase() === norm)) {
+  const norm = pathKey(clean.replace(/[\\/]+$/, ""));
+  if (projects.some((pr) => pathKey(pr.path.replace(/[\\/]+$/, "")) === norm)) {
     return projects;
   }
   return [
@@ -341,6 +353,7 @@ export function profileFromModelSettings(
     provider: m.provider ?? "strata",
     baseUrl: m.baseUrl,
     basaltModelPath: m.basaltModelPath,
+    cpu: m.cpu,
     fastRouting: m.fastRouting,
     slotMode: m.slotMode ?? "single",
     scriptPath: m.scriptPath,
@@ -382,6 +395,7 @@ export function applyProfileToModelSettings(
     modelIdOverride: profile.modelIdOverride,
     baseUrl: profile.baseUrl,
     basaltModelPath: profile.basaltModelPath,
+    cpu: profile.cpu,
     fastRouting: profile.fastRouting,
     slotMode: profile.slotMode ?? "single",
     scriptPath: profile.scriptPath,
@@ -494,9 +508,10 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     visionDevice: "cpu",
     visionMaxTokens: 512,
   };
+  if (linux) Object.assign(defaultModel, MODEL_TEMPLATES.find(t=>t.id==="cpu")!.defaults);
   const defaultProfile = profileFromModelSettings(
     "model_default",
-    "Qwen4-35B-A3B (Strata)",
+    linux ? "llama.cpp CPU" : "Qwen4-35B-A3B (Strata)",
     defaultModel,
   );
   return {
@@ -525,14 +540,14 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     },
     executionPolicy: "review",
     requirePlanApproval: false,
-    projects: [{ id: "proj_gleipnir", name: "Gleipnir", path: "D:\\sample-project" }],
+    projects: linux ? [] : [{ id: "proj_gleipnir", name: "Gleipnir", path: "D:\\sample-project" }],
     language: "ru",
     webSearchEnabled: true,
     smartContext: true,
     hooks: { requireRead: true, checkSyntax: true },
     selfReview: true,
     verification: "repair",
-    lastWorkspace: "D:\\sample-project",
+    lastWorkspace: linux ? "" : "D:\\sample-project",
     settingsVersion: CURRENT_SETTINGS_VERSION,
   };
 }
@@ -622,6 +637,7 @@ export function basaltProfile(exe: string, pack: string, current: AppSettings["m
 // Discover this PC's prepared pack once. Never start a newly discovered model
 // automatically or keep re-adding a profile after the user deletes it.
 async function discoverBasalt(bridge: HostBridge, settings: AppSettings, discoverStock = true): Promise<AppSettings> {
+  if (linux) return settings;
   const exe = (await installedEngines(bridge, BASALT_ROOT))[0]?.exe;
   const pack = joinPath(BASALT_ROOT, "models", BASALT_PACK);
   const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;

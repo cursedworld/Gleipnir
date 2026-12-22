@@ -3,7 +3,7 @@ import { vramReserve, type Resources } from "./resourceGuard";
 
 export const ADA_BINARY = "basalt-gleipnir-sm89-014.exe";
 export function isTunedAda(path: string) {
-  return path.replace(/\\/g, "/").toLowerCase().endsWith("/" + ADA_BINARY);
+  return path.endsWith("/basalt-v0.10.0-gleipnir-sm89-linux-x64/bin/basalt") || path.replace(/\\/g, "/").toLowerCase().endsWith("/" + ADA_BINARY);
 }
 
 // Server config v2, one Qwen4-35B-A3B pack. The engine verifies all proposals
@@ -18,8 +18,9 @@ export function basaltConfig(
     throw new Error("Basalt-Ada: http://127.0.0.1:<port>/v1");
   }
   const model = config.basaltModelPath?.trim() ?? "";
-  if (!/^[a-z]:[\\/].+\.exe$/i.test(config.scriptPath) || !/^[a-z]:[\\/].+\.basalt$/i.test(model)) {
-    throw new Error("Basalt-Ada: select basalt.exe and a Qwen4 DFlash2 .basalt pack");
+  const unix = config.scriptPath.startsWith("/") && model.startsWith("/") && model.endsWith(".basalt");
+  if (!unix && (!/^[a-z]:[\\/].+\.exe$/i.test(config.scriptPath) || !/^[a-z]:[\\/].+\.basalt$/i.test(model))) {
+    throw new Error("Basalt-Ada: select the Basalt executable and a Qwen4 DFlash2 .basalt pack");
   }
   const kv = config.kvFormat ?? "k8v4";
   if (!["int8", "k8v4", "fp16"].includes(kv)) throw new Error(`Basalt-Ada: unsupported KV ${kv}`);

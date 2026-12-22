@@ -1,4 +1,13 @@
 {
+  "cpu": {
+    "hardware": "Physical cores: {{cores}} · Sockets: {{sockets}} · NUMA: {{nodes}}",
+    "select": "Choose a GGUF file using the pencil button",
+    "threads": "CPU threads",
+    "auto": "Auto ({{n}})",
+    "all": "All sockets · Auto",
+    "first": "First socket · pin workers",
+    "os": "OS scheduling"
+  },
   "workers": {
     "liveCount": "{{n}} tok",
     "agents": "Subagents",

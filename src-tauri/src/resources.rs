@@ -34,7 +34,33 @@ fn ram() -> Result<(u64, u64), String> {
 
 #[cfg(not(windows))]
 fn ram() -> Result<(u64, u64), String> {
-    Err("Windows memory counter unavailable".into())
+    let data = std::fs::read_to_string("/proc/meminfo").map_err(|e| e.to_string())?;
+    let read = |name: &str| {
+        data.lines()
+            .find_map(|s| {
+                s.strip_prefix(name)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .map(|kb| kb / 1024)
+            .ok_or_else(|| format!("Missing {name}"))
+    };
+    let mut total = read("MemTotal:")?;
+    let mut free = read("MemAvailable:")?;
+    let cgroup = |file: &str| {
+        std::fs::read_to_string(format!("/sys/fs/cgroup/memory.{file}"))
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
+    if let (Some(max), Some(used)) = (cgroup("max"), cgroup("current")) {
+        total = total.min(max >> 20);
+        free = free.min(max.saturating_sub(used) >> 20);
+    }
+    Ok((free, total))
 }
 
 struct Gpu {
@@ -70,7 +96,11 @@ fn parse_gpu(text: &str) -> Option<Gpu> {
 }
 
 async fn query_gpu(fields: &str) -> Option<Gpu> {
-    let mut cmd = tokio::process::Command::new("nvidia-smi.exe");
+    let mut cmd = tokio::process::Command::new(if cfg!(windows) {
+        "nvidia-smi.exe"
+    } else {
+        "nvidia-smi"
+    });
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     cmd.kill_on_drop(true)
@@ -148,6 +178,26 @@ fn system_rates() -> [Option<f64>; 3] {
     })
 }
 
+#[cfg(unix)]
+fn linux_cpu() -> Option<f64> {
+    static PREV: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+    let s = std::fs::read_to_string("/proc/stat").ok()?;
+    let values: Vec<u64> = s
+        .lines()
+        .next()?
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let total = values.iter().sum::<u64>();
+    let idle = values.get(3)? + values.get(4)?;
+    let (last, old_idle) = PREV.lock().ok()?.replace((total, idle))?;
+    let dt = total.checked_sub(last)?;
+    (dt > 0).then(|| 100.0 * dt.saturating_sub(idle.saturating_sub(old_idle)) as f64 / dt as f64)
+}
+
 #[tauri::command]
 pub async fn system_resources() -> Result<Resources, String> {
     // Optional rate counters must not block the memory guard on a slow PDH provider.
@@ -175,7 +225,7 @@ pub async fn system_resources() -> Result<Resources, String> {
         .and_then(Result::ok)
         .unwrap_or_default();
     #[cfg(not(windows))]
-    let [cpu_pct, read, write]: [Option<f64>; 3] = [None; 3];
+    let [cpu_pct, read, write]: [Option<f64>; 3] = [linux_cpu(), None, None];
     let (ram_free, ram_total) = ram()?;
     Ok(Resources {
         ram_free,

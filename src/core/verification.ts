@@ -1,3 +1,4 @@
+import { linux } from "./platform";
 import type { HostBridge } from "./bridge";
 import type { Change } from "./checkpoints";
 import type { ToolContext } from "./tools/types";
@@ -89,7 +90,7 @@ export async function detectChecks(bridge: HostBridge, root: string, paths: stri
   const nativeDirs=await projects(native,async dir=>{
     if ((await stat(dir,"build/CMakeCache.txt")).is_file || (await stat(dir,"CMakeCache.txt")).is_file)return true;
     const list=await names(dir);
-    return hasSolution(list) || one(list,/\.vcxproj$/i);
+    return !linux && (hasSolution(list) || one(list,/\.vcxproj$/i));
   });
   for(const dir of nativeDirs){
     if((await stat(dir,"build/CMakeCache.txt")).is_file) add("cmake --build build --parallel 1",dir);
@@ -114,7 +115,7 @@ export async function detectChecks(bridge: HostBridge, root: string, paths: stri
     return hasSolution(list) || (!list.some(f=>/\.slnx?$/i.test(f)) && one(list,/\.csproj$/i));
   })) {
     if(nativeDirs.has(dir))continue;
-    if((await names(dir)).some(f=>/\.vcxproj$/i.test(f)))add("msbuild /m:1 /t:Build",dir);
+    if(!linux && (await names(dir)).some(f=>/\.vcxproj$/i.test(f)))add("msbuild /m:1 /t:Build",dir);
     else {
       add("dotnet build --no-restore -m:1",dir);
       add("dotnet test --no-build --no-restore",dir);
@@ -122,7 +123,7 @@ export async function detectChecks(bridge: HostBridge, root: string, paths: stri
   }
   for(const dir of await projects(/\.py$/i,async dir=>
       (await stat(dir,"pytest.ini")).is_file || (await stat(dir,"pyproject.toml")).is_file || (await stat(dir,"tests")).is_dir)) {
-    add("python -m pytest -q",dir);
+    add(linux ? "python3 -m pytest -q" : "python -m pytest -q",dir);
   }
   return checks;
 }
@@ -143,7 +144,9 @@ async function runCheck(ctx: ToolContext, check: Check) {
   try {
     signal?.throwIfAborted();
     const program = check.command.split(" ")[0];
-    id = await bridge.shellStart(`$env:CI='true'; $ErrorActionPreference='Stop'; if (!(Get-Command ${program} -ErrorAction SilentlyContinue)) { Write-Output 'GLEIPNIR_MISSING_TOOL'; exit 127 }; ${check.command}; exit $LASTEXITCODE`, check.cwd);
+    id = await bridge.shellStart(linux
+      ? `export CI=true; command -v ${program} >/dev/null || { echo GLEIPNIR_MISSING_TOOL; exit 127; }; ${check.command}`
+      : `$env:CI='true'; $ErrorActionPreference='Stop'; if (!(Get-Command ${program} -ErrorAction SilentlyContinue)) { Write-Output 'GLEIPNIR_MISSING_TOOL'; exit 127 }; ${check.command}; exit $LASTEXITCODE`, check.cwd);
     emitEvent?.({ type: "command-started" });
     const deadline = Date.now() + 180_000;
     while (true) {

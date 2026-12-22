@@ -5,6 +5,7 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
+  define: { __LINUX__: JSON.stringify(process.platform === "linux") },
   plugins: [react()],
   build: {
     chunkSizeWarningLimit: 6000,

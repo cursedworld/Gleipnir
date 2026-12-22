@@ -156,9 +156,10 @@ let chatContextReady: Promise<unknown> = Promise.resolve();
 const approvalStatesByChat = new Map<string, ApprovalState>();
 
 function syncModelManagerConfig(m: AppSettings["model"]): void {
-  llm.includeUsage = m.provider === "basalt" || m.provider === "openai-compatible";
+  llm.includeUsage = m.provider !== "strata";
   modelManager.updateConfig({
     provider: m.provider,
+    cpu: m.cpu,
     writeLogs: m.writeLogs,
     basaltLogs: m.basaltLogs,
     minRamMiB: m.minRamMiB,
@@ -199,6 +200,7 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
 function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model"]): boolean {
   return (
     a.provider !== b.provider ||
+    a.cpu?.threads !== b.cpu?.threads || a.cpu?.numa !== b.cpu?.numa ||
     a.writeLogs !== b.writeLogs ||
     (a.provider === "basalt" && a.basaltLogs !== b.basaltLogs) ||
     a.basaltModelPath !== b.basaltModelPath ||
@@ -489,7 +491,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       llm.kvBudget=modelStatus.launchedMaxContext ?? settings.model.maxContext;
       llm.refreshSlots();
       set({generationSlots:slots.slots(),slotWarning:slots.constrained});
-      const gpu = settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
+      const gpu = settings.model.provider !== "cpu" && settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
       criticalSamples = owned && criticalMemory(resources, gpu) ? criticalSamples + 1 : 0;
       if (criticalSamples >= 2) {
         criticalSamples = 0;

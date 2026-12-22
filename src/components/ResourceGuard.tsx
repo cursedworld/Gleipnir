@@ -11,7 +11,7 @@ export function ResourceGuard() {
   const status = useAppStore((s) => s.modelStatus);
   const alert = useAppStore((s) => s.guardAlert);
   const active = status.state === "ready" || status.state === "starting";
-  const managed = model.provider !== "openai-compatible";
+  const managed = model.provider === "basalt" || model.provider === "strata";
   const budget = resources && launchBudget(resources, model, managed);
   const reserve = vramReserve(model);
   const threshold = vramThreshold(model);
@@ -39,6 +39,7 @@ export function ResourceGuard() {
           const free = resources?.[`${name}Free`];
           const total = resources?.[`${name}Total`];
           const gpu = name === "vram";
+          if(gpu && model.provider==="cpu") return null;
 
           return (
             <div key={name}>

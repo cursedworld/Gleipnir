@@ -1,3 +1,4 @@
+import { linux } from "./platform";
 import type { RouteFactory } from "./routePlan";
 import type { Role } from "./routing";
 import { observeWorker, taskKey, type WorkerListener } from "./workerInfo";
@@ -89,7 +90,7 @@ function buildSubagentSystemPrompt(
     "## Environment",
     `- Workspace root: \`${workspacePath}\``,
     `- Artifacts directory: \`${artifactsDir}\``,
-    "- OS: Windows, Shell: PowerShell 5.1 (no `&&`).",
+    linux ? "- OS: Linux, Shell: Bash." : "- OS: Windows, Shell: PowerShell 5.1 (no `&&`).",
     ...(environment ? [`Project markers (verify before use): ${environment}`] : []),
   ].join("\n");
 }

@@ -1,3 +1,4 @@
+mod cpu;
 mod basalt;
 mod checkpoints;
 mod code;
@@ -47,6 +48,7 @@ pub fn run() {
             code::syntax_issue,
             lsp::lsp_query,
             lsp::lsp_cancel,
+            cpu::cpu_info,
             resources::system_resources,
             fs::fs_read_text,
             fs::fs_write_text,

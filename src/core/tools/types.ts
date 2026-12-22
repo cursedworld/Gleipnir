@@ -1,3 +1,4 @@
+import { pathKey } from "../platform";
 import type { HostBridge } from "../bridge";
 import type { AgentEvent } from "../events";
 import type { ToolDefinition } from "../llm";
@@ -131,7 +132,7 @@ export function normalizedPath(p: string): string {
 }
 
 export function isPathInsideWorkspace(workspacePath: string, targetPath: string): boolean {
-  const normWs = normalizedPath(workspacePath).toLowerCase();
-  const normTarget = normalizedPath(resolveWorkspacePath(workspacePath, targetPath)).toLowerCase();
+  const normWs = pathKey(normalizedPath(workspacePath));
+  const normTarget = pathKey(normalizedPath(resolveWorkspacePath(workspacePath, targetPath)));
   return normTarget === normWs || normTarget.startsWith(`${normWs}/`);
 }

@@ -96,9 +96,14 @@ pub fn kill_process_tree(pid: u32) {
 
 #[cfg(not(windows))]
 pub fn kill_process_tree(pid: u32) {
-    let _ = std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .output();
+    // Each managed Unix child starts its own process group.
+    if let Ok(id) = i32::try_from(pid)
+        && id > 1
+    {
+        unsafe {
+            libc::kill(-id, libc::SIGKILL);
+        }
+    }
 }
 
 #[tauri::command]
@@ -109,14 +114,24 @@ pub async fn shell_start(
     cwd: String,
 ) -> Result<String, String> {
     let task_id = uuid::Uuid::new_v4().to_string();
+    #[cfg(windows)]
     let wrapped = format!(
         "[Console]::InputEncoding=[Text.Encoding]::UTF8; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; {}",
         command
     );
 
+    #[cfg(windows)]
     let mut cmd = Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped])
-        .current_dir(&cwd)
+    #[cfg(windows)]
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("/bin/bash");
+        c.process_group(0)
+            .args(["--noprofile", "--norc", "-c", &command]);
+        c
+    };
+    cmd.current_dir(&cwd)
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
@@ -128,7 +143,7 @@ pub async fn shell_start(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to spawn powershell.exe: {}", e))?;
+        .map_err(|e| format!("Failed to spawn shell: {}", e))?;
 
     let pid = child.id();
     #[cfg(windows)]
@@ -243,6 +258,10 @@ pub async fn shell_start(
     tokio::spawn(async move {
         let status = child.wait().await;
         if let Some(t) = tasks_arc_wait.lock().await.get_mut(&tid_wait) {
+            #[cfg(unix)]
+            if let Some(pid) = t.pid {
+                kill_process_tree(pid);
+            }
             t.pid = None;
             #[cfg(windows)]
             t.job.take();
@@ -300,6 +319,12 @@ pub(crate) async fn write_pipe(pipe: Arc<Mutex<ChildStdin>>, bytes: &[u8]) -> Re
 impl ShellManager {
     pub fn stop_all_sync(&self) {
         if let Ok(mut tasks) = self.tasks.try_lock() {
+            #[cfg(unix)]
+            for task in tasks.values_mut() {
+                if let Some(pid) = task.pid.take() {
+                    kill_process_tree(pid);
+                }
+            }
             tasks.clear();
         }
     }

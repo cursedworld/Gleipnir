@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "gleipnir"
-version = "0.16.2"
+version = "0.17.0"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -1325,6 +1325,7 @@ dependencies = [
  "globset",
  "hex",
  "ignore",
+ "libc",
  "regex",
  "reqwest 0.12.28",
  "serde",

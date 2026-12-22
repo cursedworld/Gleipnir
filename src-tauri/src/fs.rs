@@ -110,7 +110,13 @@ fn write_revision(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<(
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let temp = parent.join(format!(".gleipnir-{}.tmp", uuid::Uuid::new_v4()));
-    let mut file = OpenOptions::new()
+    let mut opts = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
         .create_new(true)
         .write(true)
         .open(&temp)
@@ -124,6 +130,16 @@ fn write_revision(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<(
             return Err(std::io::Error::other(
                 "Patch conflict. Re-analyze the file.",
             ));
+        }
+        #[cfg(unix)]
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && meta.is_file()
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                &temp,
+                fs::Permissions::from_mode(meta.permissions().mode() & 0o777),
+            )?;
         }
         fs::rename(&temp, path)
     }) {

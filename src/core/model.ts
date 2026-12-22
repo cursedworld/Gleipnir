@@ -1,3 +1,4 @@
+import { cpuLaunch } from "./cpu";
 import { basaltConfig, type BasaltPlan } from "./basalt";
 import { launchBudget, vramReserve, type MemoryLimits } from "./resourceGuard";
 import type { HostBridge } from "./bridge";
@@ -74,6 +75,7 @@ export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits
   modelIdOverride?: string;
   baseUrl: string;
   basaltModelPath?: string;
+  cpu?: import("./cpu").CpuOptions;
   fastRouting?: boolean;
   slotMode?: import("./resourceGuard").SlotMode;
   scriptPath: string;
@@ -655,7 +657,17 @@ export class ModelManager {
         state: "starting", modelId: null, error: null,
         launchedMaxContext: desiredContext, launchedEcoMode: desiredEco,
       });
-      if (provider === "strata") {
+      if (provider === "cpu") {
+        if (!resources || !this.bridge.cpuInfo) throw Error("CPU: hardware information unavailable");
+        const cpu = await this.bridge.cpuInfo();
+        if (!(await this.bridge.fsStat(cpu.server)).is_file)
+          throw Error(`CPU: llama-server missing — ${cpu.server}`);
+        const file = await this.bridge.fsStat(config.scriptPath.trim());
+        if (!file.is_file) throw Error("CPU: select a GGUF file");
+        const launch = cpuLaunch(config,cpu,resources,file.size);
+        launchScript = launch.scriptPath;
+        launchArgs = launch.args;
+      } else if (provider === "strata") {
         const generated = await prepareStrataLauncher(this.bridge, this.config.scriptPath, {
           maxContext: desiredContext,
           ecoMode: desiredEco,
@@ -689,7 +701,7 @@ export class ModelManager {
       } else if (provider === "basalt") {
         const profiles = joinWin(await this.bridge.getAppDataDir(), "profiles");
         const path = joinWin(profiles, "basalt-active.json");
-        const packKey = new TextEncoder().encode(config.basaltModelPath?.toLowerCase());
+        const packKey = new TextEncoder().encode(config.basaltModelPath?.startsWith("/") ? config.basaltModelPath : config.basaltModelPath?.toLowerCase());
         const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", packKey));
         const id = Array.from(hash.slice(0, 8), b => b.toString(16).padStart(2, "0")).join("");
         const plan = basaltConfig(config, resources, joinWin(profiles, `basalt-${id}.prof`), reduce);
@@ -706,9 +718,10 @@ export class ModelManager {
           launchArgs = ["serve", "--config", path];
         } else {
           const root = launchScript.replace(/[\\/]bin[\\/][^\\/]+$/i, "");
-          const python = joinWin(root, ".venv", "Scripts", "python.exe");
+          const python = root.startsWith("/") ? joinWin(root, ".venv", "bin", "python")
+            : joinWin(root, ".venv", "Scripts", "python.exe");
           if (root === launchScript || !(await this.bridge.fsStat(python)).is_file) {
-            throw new Error("Basalt-Ada: logging disabled requires the bundled bin/basalt.exe and .venv.");
+            throw new Error("Basalt-Ada: logging disabled requires the bundled engine and .venv.");
           }
           launchArgs = ["-I", "-B", "-X", "utf8", "-c", QUIET_BASALT, launchScript, path];
           launchScript = python;

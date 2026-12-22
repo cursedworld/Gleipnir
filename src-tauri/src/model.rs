@@ -143,8 +143,21 @@ pub fn build_model_command(script_path: &str, args: &[String]) -> Command {
 
     #[cfg(not(windows))]
     let mut cmd = {
-        let _ = ext;
-        let mut c = Command::new(script_path);
+        let mut c = if ext == "sh" {
+            let mut bash = Command::new("/bin/bash");
+            bash.arg(script_path);
+            bash
+        } else {
+            Command::new(script_path)
+        };
+        c.process_group(0);
+        if script
+            .file_name()
+            .is_some_and(|name| name == "llama-server")
+            && let Some(dir) = script.parent()
+        {
+            c.env("LD_LIBRARY_PATH", dir);
+        }
         c.args(args);
         c
     };
@@ -238,6 +251,8 @@ pub async fn model_start(
         }
         let mut guard = inner_arc.lock().await;
         if guard.pid == Some(pid) {
+            #[cfg(unix)]
+            kill_process_tree(pid);
             guard.pid = None;
             #[cfg(windows)]
             guard.job.take();
