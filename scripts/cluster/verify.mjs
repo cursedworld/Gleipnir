@@ -54,7 +54,7 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
     call.node=node;
     nodes.push(call);
   }
-  const input={prompt:"Пример",model:"mock",ms:30000,tokens:80};
+  const input={prompt:"Пример",model:"mock",ms:process.arch==="riscv64"?180000:30000,tokens:80};
   await Promise.all(nodes.map(n=>n("submit",{input})));
   for(let i=0;i<100&&peak<5;i++)await delay(20);
   assert.equal(peak,5);
@@ -62,10 +62,13 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   assert.equal((await call("submit",{input})).state,"running");
   await assert.rejects(call("submit",{input:{...input,prompt:"other"}}),/Conflicting/);
   await assert.rejects(call("submit",{input,id:randomUUID()}),/Busy/);
+  assert.equal((await call("info")).arch,process.arch);
   assert.equal((await call("info")).models[0],"mock");
   await call("cancel");
   held=false;
-  for(let i=0;i<50&&(await nodes[1]("status")).state==="running";i++)await delay(20);
+  await Promise.all(nodes.slice(1).map(async node=>{
+    for(let i=0;i<50&&(await node("status")).state==="running";i++)await delay(20);
+  }));
   assert.equal((await call("status")).state,"failed");
   for(const n of nodes.slice(1))assert.equal((await n("status")).result.text,"Успех");
   assert.equal(calls,5);

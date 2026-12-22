@@ -2082,6 +2082,8 @@ body,
 }
 
 .modal-tabs {
+  flex-shrink: 0;
+  white-space: nowrap;
   border-bottom: 1px solid var(--border);
   padding: 0 10px;
 }
@@ -3574,3 +3576,24 @@ button.activity-counts:hover { background:#ffffff0f; text-decoration:underline; 
 .route-note { font-size: 12px; line-height: 1.5; color: var(--text-muted); }
 .route-scroll { max-height: 280px; overflow-y: auto; }
 .route-controls [role=alert] { color: #ffa1a1; }
+
+.slot-selector .policy-trigger {
+  justify-content: space-between;
+  text-align: left;
+}
+.slot-selector .policy-popover {
+  top: calc(100% + 3px);
+  bottom: auto;
+  width: 100%;
+  max-height: min(45vh, 260px);
+  overflow-y: auto;
+}
+.slot-selector .policy-option:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.settings-error {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+  color: var(--red, #ff8888);
+}

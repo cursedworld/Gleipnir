@@ -27,7 +27,16 @@ jobs:
           npm ci
           python3 scripts/pack_cpu.py
           (cd src-tauri && python3 -m unittest test_basalt_draft)
-      - run: node --test scripts/cluster/verify.mjs
+      - run: |
+          node scripts/cluster/worker.mjs doctor
+          node --test scripts/cluster/verify.mjs
+          mkdir -p src-tauri/target/worker-bundle
+          cp scripts/cluster/worker.mjs REQUIREMENTS.md src-tauri/target/worker-bundle/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gleipnir-worker
+          path: src-tauri/target/worker-bundle/
+          if-no-files-found: error
       - run: npm test -- --maxWorkers=2
       - uses: actions/cache/restore@v4
         with:
@@ -45,11 +54,7 @@ jobs:
           key: linux-bookworm-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
       - name: Stage portable LSP resources for both tests and packages
         run: |
-          dir=src-tauri/target/release/lsp
-          mkdir -p "$dir/server/lib" "$dir/typescript"
-          cp node_modules/typescript-language-server/lib/cli.mjs "$dir/server/lib/"
-          cp node_modules/typescript-language-server/package.json node_modules/typescript-language-server/LICENSE "$dir/server/"
-          cp -r node_modules/typescript/lib node_modules/typescript/package.json node_modules/typescript/*.txt "$dir/typescript/"
+          bash scripts/linux/stage-lsp.sh src-tauri/target/release
           cargo test --manifest-path src-tauri/Cargo.toml --locked --release --lib
       - run: bash scripts/linux/package.sh
       - name: Install and reinstall Debian package in container

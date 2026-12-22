@@ -1,3 +1,4 @@
+import {cpuLabel} from "../core/cpu";
 import {ask} from "@tauri-apps/plugin-dialog";
 import {useEffect,useState} from "react";
 import {useTranslation} from "react-i18next";
@@ -72,8 +73,8 @@ export function ClusterSettingsPane({value=empty,change}:{value?:ClusterSettings
     <small>{label("Доступ настраивается для текущего проекта. Перед каждой отправкой появится предпросмотр.","Permissions apply to this project. Preview every outgoing task.")}</small>
     <code>{root}</code>
     <details className="cluster-box"><summary>{label("Подключение Worker","Connect a Worker")}</summary>
-      <p>{label("На другом ПК с Node.js 18+ и OpenSSL 3 укажи его адрес LAN или VPN и адрес уже настроенного API. Файл worker.mjs находится в папке cluster приложения.","Use Node.js 18+ and OpenSSL 3 on the worker. Set its LAN or VPN address and existing API URL. Find worker.mjs in the app’s cluster directory.")}</p>
-      <pre>node worker.mjs init 192.168.1.20 9842 http://127.0.0.1:8092/v1{"\n"}node worker.mjs serve</pre>
+      <p>{label("На другом ПК с Node.js 18+ и OpenSSL 3 укажи его адрес LAN или VPN и адрес уже настроенного API. Ссылки на загрузку в REQUIREMENTS.md рядом с worker.mjs. Файл worker.mjs находится в папке cluster приложения.","Use Node.js 18+ and OpenSSL 3 on the worker. Set its LAN or VPN address and existing API URL. See REQUIREMENTS.md for downloads. Find worker.mjs in the app’s cluster directory.")}</p>
+      <pre>node worker.mjs doctor{"\n"}node worker.mjs init 192.168.1.20 9842 http://127.0.0.1:8092/v1{"\n"}node worker.mjs serve</pre>
       <p>{label("Во втором терминале создай код на 5 минут. Сопряжение и отзыв действуют сразу. После добавления нажми «Сохранить».","In another terminal create a 5-minute code. Pairing and revocation take effect immediately. Save after adding.")}</p>
       <code>node worker.mjs invite</code>
     </details>
@@ -125,7 +126,7 @@ function NodeCard({n,root,enabled,update,remove}:{n:ClusterNode;root:string;enab
   return <details open className="cluster-box">
     <summary>{n.name} · {n.address} <span data-online={online}>{n.paused||info?.paused?label("Пауза","Paused"):!enabled?"—":online?"Online":status?"Offline":"…"}</span></summary>
     <small>{status}</small>
-    {info&&<div className="cluster-info">{info.cpu} · {info.threads} CPU<br/>
+    {info&&<div className="cluster-info">{info.arch&&cpuLabel({arch:info.arch,avx2:false})} · {info.cpu} · {info.threads} CPU<br/>
       RAM {info.free} / {info.total} MiB · {label("резерв","reserve")} {info.reserve} MiB · {info.active}/{info.slots} {label("слотов","slots")} · {info.context} ctx · tools {info.tools?"✓":"—"}
       {info.lastRate!=null&&<div>{info.lastRate} t/s · {label("последний запрос целиком","last request including prefill")}</div>}
       {info.gpu&&<div>GPU · {info.gpu} (MiB, °C)</div>}

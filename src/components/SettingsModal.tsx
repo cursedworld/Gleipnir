@@ -1,3 +1,4 @@
+import { SlotSelector } from "./SlotSelector";
 import { ClusterSettingsPane } from "./Cluster";
 import { linux } from "../core/platform";
 import {SkillControls} from "./Routes";
@@ -39,11 +40,14 @@ export const SettingsModal: React.FC = () => {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [argsText, setArgsText] = useState(settings.model.scriptArgs.join(" "));
   const [rootsText, setRootsText] = useState(settings.skills.roots.join("\n"));
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [skillQuery, setSkillQuery] = useState("");
   const [section, setSection] = useState<SettingsSection>(initialSection);
 
   React.useEffect(() => {
     if (open) {
+      setSaveError("");
       setSection(initialSection);
       setDraft(settings);
       setArgsText(settings.model.scriptArgs.join(" "));
@@ -114,17 +118,27 @@ export const SettingsModal: React.FC = () => {
       },
     };
 
-    await updateSettings(nextSettings);
-    await reloadSkills();
-    setOpen(false);
+    if (saving) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await updateSettings(nextSettings);
+      setOpen(false);
+      // Skill discovery can involve slow disks. It is independent of persistence.
+      void reloadSkills().catch(() => { /* Retried when the Skills tab opens. */ });
+    } catch (error) {
+      setSaveError(String(error));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setOpen(false)}>
+    <div className="modal-backdrop" onClick={() => !saving && setOpen(false)}>
       <div className="modal-window" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3>{t("settings.title")}</h3>
-          <button className="icon-btn" onClick={() => setOpen(false)}>
+          <button className="icon-btn" disabled={saving} onClick={() => setOpen(false)}>
             ×
           </button>
         </div>
@@ -168,15 +182,8 @@ export const SettingsModal: React.FC = () => {
             change={cluster=>setDraft(prev=>({...prev,cluster}))} />}
           {section === "model" && (
             <div className="form-grid">
-              {basalt && <label className="form-field">
-                <span>{t("workers.mode")}</span>
-                <select value={draft.model.slotMode ?? "single"} onChange={e=>setDraft({...draft,model:{...draft.model,slotMode:e.target.value as "single"|"auto"|"two"}})}>
-                  <option value="single">{t("workers.single")}</option>
-                  <option value="auto">{t("workers.auto")}</option>
-                  <option value="two">{t("workers.two")}</option>
-                </select>
-                <small>{t("workers.hint")}</small>
-              </label>}
+              {basalt && <SlotSelector value={draft.model.slotMode ?? "single"}
+                onChange={slotMode=>setDraft(prev=>({...prev,model:{...prev.model,slotMode}}))} />}
               <label className="form-field">
                 <span>{t("settings.baseUrl")}</span>
                 <input
@@ -1021,10 +1028,11 @@ export const SettingsModal: React.FC = () => {
         </div>
 
         <div className="modal-footer">
-          <button className="btn btn-secondary" onClick={() => setOpen(false)}>
+          {saveError && <small role="alert" className="settings-error">{saveError}</small>}
+          <button className="btn btn-secondary" disabled={saving} onClick={() => setOpen(false)}>
             {t("app.cancel")}
           </button>
-          <button className="btn btn-primary" onClick={() => void handleSave()}>
+          <button className="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
             {t("app.save")}
           </button>
         </div>

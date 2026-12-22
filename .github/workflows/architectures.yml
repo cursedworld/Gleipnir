@@ -1,0 +1,102 @@
+name: Additional CPU architectures
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    container: rust:trixie
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_PROFILE_RELEASE_PANIC: 'unwind'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends cmake libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf openssl libssl-dev libgomp1 libxdo-dev
+          bash scripts/linux/build-native.sh
+          apt-get install -y --no-install-recommends ./dist-linux/*_arm64.deb
+          dpkg-query -W gleipnir
+          test -f /usr/lib/gleipnir/cluster/REQUIREMENTS.md
+          node /usr/lib/gleipnir/cluster/worker.mjs doctor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64
+          path: dist-linux/*_arm64.deb
+          if-no-files-found: error
+  riscv64-desktop:
+    runs-on: ubuntu-24.04
+    container: rust:trixie
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_PROFILE_RELEASE_PANIC: 'unwind'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bash scripts/linux/cross-riscv64.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-riscv64
+          path: dist-linux/*_riscv64.deb
+          if-no-files-found: error
+  riscv64-worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: riscv64
+      - run: |
+          docker run --rm --platform linux/riscv64 -v "$PWD/scripts/cluster:/worker:ro" debian:trixie sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends nodejs openssl ca-certificates
+            node -e "process.exit(process.arch === \"riscv64\" ? 0 : 1)"
+            node /worker/worker.mjs doctor
+            node --test /worker/verify.mjs
+          '
+  windows-arm64:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup target add aarch64-pc-windows-msvc
+      - run: npm ci
+      - run: ./scripts/arm64-msi.ps1
+      - name: Verify packaged ARM64 executable without launching it
+        run: |
+          $path = "src-tauri/target/aarch64-pc-windows-msvc/release/gleipnir.exe"
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $path).Path)
+          if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes,60)+4) -ne 0xaa64) {
+            throw "Wrong architecture"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64
+          path: src-tauri/target/aarch64-pc-windows-msvc/release/bundle/msi/*.msi
+          if-no-files-found: error

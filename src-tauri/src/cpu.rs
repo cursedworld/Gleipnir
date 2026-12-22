@@ -11,6 +11,7 @@ pub struct CpuInfo {
     first_mask: Option<String>,
     first_cores: usize,
     avx2: bool,
+    arch: &'static str,
     server: String,
 }
 
@@ -70,7 +71,7 @@ fn topology(info: &mut CpuInfo) {
 #[cfg(any(not(windows), test))]
 fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&str>) {
     use std::collections::{BTreeMap, BTreeSet};
-    let mut packages = BTreeMap::<u32, (BTreeSet<u32>, u128)>::new();
+    let mut packages = BTreeMap::<u32, (BTreeSet<(bool, u32)>, u128)>::new();
     let mut nodes = BTreeSet::new();
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -105,12 +106,9 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
         if number("online") == Some(0) {
             continue;
         }
-        let (Some(socket), Some(core)) = (
-            number("topology/physical_package_id"),
-            number("topology/core_id"),
-        ) else {
-            continue;
-        };
+        // Some ARM and RISC-V boards expose -1 for package id or omit topology.
+        let socket = number("topology/physical_package_id").unwrap_or(0);
+        let core = number("topology/core_id").map_or((false, cpu), |id| (true, id));
         let (cores, mask) = packages.entry(socket).or_default();
         if cores.insert(core) {
             *mask |= 1u128.checked_shl(cpu).unwrap_or(0);
@@ -147,6 +145,7 @@ pub async fn cpu_info(app: tauri::AppHandle) -> Result<CpuInfo, String> {
         .join("cpu")
         .join(format!("llama-server{}", std::env::consts::EXE_SUFFIX));
     let mut info = CpuInfo {
+        arch: std::env::consts::ARCH,
         server: dunce::simplified(&server).to_string_lossy().into_owned(),
         logical: std::thread::available_parallelism().map_or(1, usize::from),
         ..Default::default()
@@ -213,6 +212,13 @@ fn linux_affinity_and_quota() {
     };
     linux_topology(&mut wide, &root, Some("3,135"));
     assert!(wide.first_mask.is_none());
+    std::fs::create_dir_all(root.join("cpu7")).unwrap();
+    let mut board = CpuInfo {
+        logical: 1,
+        ..Default::default()
+    };
+    linux_topology(&mut board, &root, Some("7"));
+    assert_eq!((board.cores, board.sockets), (1, 1));
     std::fs::remove_dir_all(root).unwrap();
 }
 

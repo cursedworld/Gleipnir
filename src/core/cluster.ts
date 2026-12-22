@@ -17,7 +17,7 @@ export interface Assignment {
   phase:string; generated?:number; tokens?:number; elapsed?:number; digest?:string;
 }
 export interface Info {
-  version:number; models:string[]; cpu:string; threads:number; free:number; total:number;
+  version:number; arch?:string; models:string[]; cpu:string; threads:number; free:number; total:number;
   gpu?:string; lastRate?:number; slots:number; active:number; context:number; paused:boolean; tools:boolean; reserve:number;
 }
 export interface Reply {

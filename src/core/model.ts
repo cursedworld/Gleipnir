@@ -743,7 +743,7 @@ export class ModelManager {
         }
         await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
         if (epoch !== this.epoch || this.startingSince === null || this.transitioning) return this.getSnapshot();
-        this.emit({ ...this.snapshot, basaltPlan: plan.models[0], serverSlots: plan.server["max-running"] ?? 1 });
+        this.emit({ ...this.snapshot, basaltPlan: plan.models[0], serverSlots: plan.models[0]["max-running"] ?? 1 });
         if (config.basaltLogs === true) {
           launchArgs = ["serve", "--config", path];
         } else {

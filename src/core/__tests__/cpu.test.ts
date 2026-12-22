@@ -1,6 +1,6 @@
 import { matchesWorkspaceFile } from "../platform";
 import {describe, expect, it, vi} from "vitest";
-import { cpuLaunch, cpuThreads, type CpuInfo } from "../cpu";
+import { cpuLabel, cpuLaunch, cpuThreads, type CpuInfo } from "../cpu";
 import { ModelManager } from "../model";
 import { launchBudget } from "../resourceGuard";
 import { loadSettings, applyProfileToModelSettings, getDefaultSettings, MODEL_TEMPLATES, profileFromModelSettings } from "../settings";
@@ -15,6 +15,9 @@ const cpu:CpuInfo={server:"/usr/lib/gleipnir/cpu/llama-server",cores:28,logical:
   nodes:2,avx2:true,firstCores:14,firstMask:"3fff"};
 
 describe("CPU desktop without inference",()=>{
+  it.each([["riscv64","RISC-V 64"],["arm64","ARM64"],["aarch64","ARM64"],["x86_64","AMD64"]])("labels %s without inferring x86 from missing AVX2",(arch,label)=>{
+    expect(cpuLabel({arch,avx2:false})).toBe(label);
+  });
   it.each([28,24,20])("leaves two cores free on a dual Xeon with %i physical cores",cores=>{
     expect(cpuThreads({...cpu,cores})).toBe(cores-2);
     expect(cpuThreads({...cpu,firstCores:cores/2},{threads:0,numa:"first"})).toBe(cores/2-2);

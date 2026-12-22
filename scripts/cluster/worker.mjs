@@ -62,6 +62,10 @@ async function bounded(stream) {
   }
   return JSON.parse(Buffer.concat(chunks).toString());
 }
+function processor(){
+  const cpus=os.cpus();
+  return {arch:process.arch,cpu:cpus[0]?.model||process.arch,threads:os.availableParallelism?.()||cpus.length||1};
+}
 function memory(){
   let free=os.freemem(),total=os.totalmem();
   if(process.platform==="linux"){
@@ -202,7 +206,7 @@ export function serve(){
       const identity=owner();
       if(q.op==="info"){
         const [models,gpu]=await Promise.all([backend(cfg,null,AbortSignal.timeout(3000)).catch(()=>null),sensors()]);
-        return send({name:os.hostname(),models:models?.data?.slice(0,32).map(m=>String(m.id).slice(0,128))??[],cpu:os.cpus()[0]?.model,threads:os.cpus().length,
+        return send({name:os.hostname(),models:models?.data?.slice(0,32).map(m=>String(m.id).slice(0,128))??[],...processor(),
           ...memory(),gpu,lastRate,slots:cfg.slots,active:active().length,context:cfg.context,tools:!!cfg.tools,paused:paused(),reserve:cfg.reserveMiB});
       }
       if(q.op==="revoke"){revoke();return send({ok:true})}
@@ -312,6 +316,14 @@ async function main([op,...args]){
     return;
   }
   switch(op){
+    case "doctor":{
+      let openssl="";
+      try{openssl=execFileSync("openssl",["version"],{encoding:"utf8",windowsHide:true}).trim()}catch{}
+      const ready=Number(process.versions.node.split(".")[0])>=18&&/^OpenSSL 3\./.test(openssl);
+      console.log({...processor(),...memory(),platform:process.platform,node:process.version,openssl:openssl||"missing",ready});
+      if(!ready){console.error("See REQUIREMENTS.md — install Node.js 18+ and OpenSSL 3 on PATH");process.exitCode=1}
+      break;
+    }
     case "init":console.log(init(...args));break;
     case "invite":console.log("Single use, valid 5 minutes:\n"+invite());break;
     case "revoke":revoke();break;
@@ -324,7 +336,7 @@ async function main([op,...args]){
     }
     case "status":{
       const c=config();
-      console.log({host:c.host,port:c.port,paired:!!owner(),paused:fs.existsSync(path.join(dir,"paused")),...memory()});
+      console.log({...processor(),host:c.host,port:c.port,paired:!!owner(),paused:fs.existsSync(path.join(dir,"paused")),...memory()});
       break;
     }
     case "service":{
@@ -349,7 +361,7 @@ async function main([op,...args]){
       }
       break;
     }
-    default:console.log("init [IPv4] [port] [local /v1 URL] | serve | invite | revoke | pause | resume | status | service [remove]");
+    default:console.log("doctor | init [IPv4] [port] [local /v1 URL] | serve | invite | revoke | pause | resume | status | service [remove]");
   }
 }
 if(process.argv[1]&&fs.existsSync(process.argv[1])&&fs.realpathSync.native(process.argv[1])===fs.realpathSync.native(fileURLToPath(import.meta.url))){

@@ -2,9 +2,18 @@ import type { ModelConfig } from "./model";
 import type { Resources } from "./resourceGuard";
 
 export interface CpuInfo {
-  cores:number; logical:number; sockets:number; nodes:number; avx2:boolean;
+  arch?:string; cores:number; logical:number; sockets:number; nodes:number; avx2:boolean;
   firstMask:string|null; firstCores:number; server:string;
 }
+export function cpuLabel(cpu:Pick<CpuInfo,"arch"|"avx2">){
+  switch(cpu.arch){
+    case "aarch64": case "arm64": return "ARM64";
+    case "riscv64": return "RISC-V 64";
+    case "x64": case "amd64": case "x86_64": return cpu.avx2?"AMD64 · AVX2":"AMD64";
+    default: return cpu.arch || (cpu.avx2?"AVX2":"CPU");
+  }
+}
+
 export interface CpuOptions {
   threads:number;
   reserveMiB?:number;

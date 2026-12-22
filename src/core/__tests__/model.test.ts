@@ -451,6 +451,27 @@ describe("Basalt-Ada Qwen4", () => {
     return { bridge, config, memory, calls, files };
   }
 
+  it.each(["single", "auto", "two"] as const)("writes Basalt v2 slot settings for %s", async slotMode => {
+    for (const name of [ADA_BINARY, "basalt.exe"]) {
+      const { bridge, config, calls, files, memory } = fixture();
+      const scriptPath = "E:/" + BASALT_RELEASE + "/bin/" + name;
+      files.set(scriptPath, "");
+      memory.vramFree = 11500;
+      memory.ramFree = 24000;
+      const result = await new ModelManager(bridge, {
+        ...config, scriptPath, slotMode, ecoMode:false, maxContext:131072, basaltLogs:true
+      }).start();
+      expect(result.state).toBe("starting");
+      expect(calls).toHaveLength(1);
+      const path = (calls[0][1] as string[])[2];
+      const plan = JSON.parse(files.get(path)!);
+      expect(plan.server).not.toHaveProperty("max-running");
+      expect(plan.models[0]["max-running"]).toBe(slotMode === "single" ? undefined : 2);
+      expect(result.serverSlots).toBe(slotMode === "single" ? 1 : 2);
+      expect(plan.models[0]["vram-reserve-mib"]).toBe(768);
+    }
+  });
+
   it("ignores stale server status when switching engines while polling", async () => {
     let resolve!: (res: Response) => void;
     const pending = new Promise<Response>(done => { resolve = done; });

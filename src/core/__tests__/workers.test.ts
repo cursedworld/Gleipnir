@@ -170,9 +170,9 @@ it("keeps one slot by default and gates the second on fresh telemetry",()=>{
   const limits={baseUrl:"http://127.0.0.1:8090/v1",scriptPath:"E:/bin/"+ADA_BINARY,scriptArgs:[],
     basaltModelPath:"E:/example.basalt",customVramReserveMib:768,ecoMode:false};
   const memory={ramFree:24000,ramTotal:32000,vramFree:11500,vramTotal:12288};
-  expect(basaltConfig(limits,memory,"test",false).server["max-running"]).toBeUndefined();
-  expect(basaltConfig({...limits,slotMode:"auto"},memory,"test",false).server["max-running"]).toBe(2);
-  expect(basaltConfig({...limits,slotMode:"two"},memory,"test",true).server["max-running"]).toBeUndefined();
+  expect(basaltConfig(limits,memory,"test",false).models[0]["max-running"]).toBeUndefined();
+  expect(basaltConfig({...limits,slotMode:"auto"},memory,"test",false).models[0]["max-running"]).toBe(2);
+  expect(basaltConfig({...limits,slotMode:"two"},memory,"test",true).models[0]["max-running"]).toBeUndefined();
   const guard=new SlotGuard();
   for(let i=0;i<3;i++)guard.sample(memory,limits,true,100+i);
   expect(guard.slots(103)).toBe(2);

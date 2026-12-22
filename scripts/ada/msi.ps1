@@ -4,7 +4,7 @@ $source = (Resolve-Path -LiteralPath $Engine).Path
 $previous = $env:GLEIPNIR_ADA_SHA256
 Push-Location "$PSScriptRoot/../.."
 try {
-    python scripts/pack_cpu.py
+    python scripts/pack_cpu.py --arch amd64
     if ($LASTEXITCODE) { throw 'CPU staging failed' }
     $dir = 'src-tauri/target/ada-package'
     [void](New-Item -ItemType Directory -Force $dir)

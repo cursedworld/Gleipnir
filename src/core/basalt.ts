@@ -64,9 +64,11 @@ export function basaltConfig(
   const swaps = constrained || freeHost < 6144 ? 8 : freeHost < 10240 || available < 7168 ? 16 : 32;
   return {
     version: 2,
-    server: { ...(two && { "max-running": 2 }), host: "127.0.0.1", port: Number(endpoint.port), ...(config.lazyLoad && { lazy: true }) },
+    server: { host: "127.0.0.1", port: Number(endpoint.port), ...(config.lazyLoad && { lazy: true }) },
     models: [{
       model,
+      // Basalt v2 rejects max-running in the shared server section.
+      ...(two && { "max-running": 2 }),
       kv,
       "max-context": context,
       ...(stream && { "kv-resident": hotTokens }),

@@ -1,5 +1,5 @@
 import { linux } from "../core/platform";
-import { cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
+import { cpuLabel, cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
 import React, { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
@@ -269,7 +269,7 @@ export const ModelTab: React.FC = () => {
           </button>}
         {!linux && <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />}
         {modelSettings.provider==="cpu" && <div className="muted" style={{overflowWrap:"anywhere"}}>
-          {hardware && <>{t("cpu.hardware",{...hardware})} · {hardware.avx2?"AVX2":"x64"}<br/></>}
+          {hardware && <>{t("cpu.hardware",{...hardware})} · {cpuLabel(hardware)}<br/></>}
           {modelSettings.scriptPath || t("cpu.select")}
         </div>}
 
@@ -402,7 +402,7 @@ export const ModelTab: React.FC = () => {
                 <option value="first" disabled={!hardware?.firstMask}>{t("cpu.first")}</option>
                 <option value="off">{t("cpu.os")}</option>
               </select>
-              {hardware && <small>{t("cpu.hardware",{...hardware})} · {hardware.avx2?"AVX2":"x64"}</small>}
+              {hardware && <small>{t("cpu.hardware",{...hardware})} · {cpuLabel(hardware)}</small>}
             </label>}
             <label className="form-field">
               <span>{t("settings.maxContext")}</span>
