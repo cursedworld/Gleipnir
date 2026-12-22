@@ -1,3 +1,4 @@
+import { ClusterSettingsPane } from "./Cluster";
 import { linux } from "../core/platform";
 import {SkillControls} from "./Routes";
 import React, { useMemo, useState } from "react";
@@ -88,6 +89,11 @@ export const SettingsModal: React.FC = () => {
     const nextSettings: AppSettings = {
       ...draft,
       memory: settings.memory,
+      cluster:draft.cluster && {...draft.cluster,nodes:draft.cluster.nodes.map(n=>({...n,
+        name:n.name.trim()||n.address,model:n.model.trim(),
+        projects:Object.fromEntries(Object.entries(n.projects).map(([key,policy])=>[key,{...policy,
+          names:policy.names.map(v=>v.trim()).filter(Boolean),files:policy.files.map(v=>v.trim()).filter(Boolean)}]))
+      }))},
       model: {
         ...draft.model,
         subagentMaxSteps: Math.max(
@@ -130,6 +136,7 @@ export const SettingsModal: React.FC = () => {
           >
             {t("settings.sectionModel")}
           </button>
+          <button className={`tab-btn ${section==="cluster"?"active":""}`} onClick={()=>setSection("cluster")}>Cluster</button>
           <button
             className={`tab-btn ${section === "memory" ? "active" : ""}`}
             onClick={() => setSection("memory")}
@@ -157,6 +164,8 @@ export const SettingsModal: React.FC = () => {
         </div>
 
         <div className="modal-body">
+          {section === "cluster" && <ClusterSettingsPane value={draft.cluster}
+            change={cluster=>setDraft(prev=>({...prev,cluster}))} />}
           {section === "model" && (
             <div className="form-grid">
               {basalt && <label className="form-field">

@@ -135,6 +135,11 @@ export function UsageCard({close}:{close:()=>void}){
           </div>
           <small>{ru?"* Оценка. Вход инструментов включает схемы, прошлые вызовы и результаты. Детализация доступна с 0.15.2.":"* Estimated. Tool input includes schemas, prior calls and results. Details since 0.15.2."}</small>
         </details>
+        {!!stats.byNode.size && <details className="stats-block">
+          <summary>Cluster · {numeric(stats.clusterTokens)}</summary>
+          <div className="usage-totals"><div><span>{ru?"Остальные запросы":"Other requests"}</span><b>{numeric(stats.total-stats.clusterTokens)}</b></div>
+          {[...stats.byNode].map(([name,total])=><div key={name}><span>{name}</span><b>{numeric(total)}</b></div>)}</div>
+        </details>}
         {!!stats.workers.size && <details className="stats-block">
           <summary>{ru?"Субагенты":"Subagents"} · {stats.workers.size}</summary>
           <div className="usage-totals">

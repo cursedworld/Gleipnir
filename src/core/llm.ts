@@ -44,7 +44,7 @@ export interface LlmUsage {
 
 export type UsageScope = {
   kind?: "main" | "review" | "advisor" | "compact" | "memory" | "aggregate";
-  worker?: { key: string; name: string };
+  worker?: { key: string; name: string; node?: string };
 };
 
 export interface LlmMetrics {

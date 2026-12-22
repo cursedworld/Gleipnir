@@ -6,6 +6,7 @@ root=$(mktemp -d)
 lib=$root/usr/lib/gleipnir
 mkdir -p "$lib" "$root/usr/bin" "$root/usr/share/applications" "$root/DEBIAN" dist-linux
 install -m755 "$dir/gleipnir" "$root/usr/bin/"
+install -Dm644 scripts/cluster/worker.mjs "$lib/cluster/worker.mjs"
 cp -a "$dir/lsp" "$lib/"
 cp -a src-tauri/target/cpu-package "$lib/cpu"
 cp src-tauri/TREE-SITTER-NOTICES.txt "$lib/"
@@ -28,7 +29,7 @@ Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: Gleipnir <cursedworld@users.noreply.github.com>
-Depends: libxdo3, libwebkit2gtk-4.1-0, libgtk-3-0, libssl3, libgomp1, libstdc++6, bash, libayatana-appindicator3-1, librsvg2-2, nodejs (>= 18)
+Depends: libxdo3, libwebkit2gtk-4.1-0, libgtk-3-0, libssl3, libgomp1, libstdc++6, bash, openssl, libayatana-appindicator3-1, librsvg2-2, nodejs (>= 18)
 Description: Local coding agent with embedded llama.cpp CPU server
 EOF
 test -f "$lib/lsp/server/lib/cli.mjs"

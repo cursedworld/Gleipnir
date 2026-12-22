@@ -1,3 +1,4 @@
+import { TransferDialog } from "./components/Cluster";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArtifactsTab } from "./components/ArtifactsTab";
@@ -200,6 +201,7 @@ export function App() {
       </div>
 
       <SettingsModal />
+      <TransferDialog />
     </div>
   );
 }

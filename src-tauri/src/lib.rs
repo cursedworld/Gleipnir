@@ -1,3 +1,4 @@
+mod cluster;
 mod basalt;
 mod checkpoints;
 mod code;
@@ -48,6 +49,7 @@ pub fn run() {
             code::syntax_issue,
             lsp::lsp_query,
             lsp::lsp_cancel,
+            cluster::cluster_rpc,
             cpu::cpu_info,
             cpu::cpu_port_available,
             resources::system_resources,

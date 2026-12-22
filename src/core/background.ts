@@ -1,3 +1,4 @@
+import type {Assignment} from "./cluster";
 import { assignedName, nameParameter } from "./workerInfo";
 import type { AgentTool, ToolContext } from "./tools/types";
 import { isPathInsideWorkspace, resolveWorkspacePath } from "./tools/types";
@@ -10,6 +11,7 @@ export interface TaskRow {
   id:string;
   turn:string;
   role:WorkerRole;
+  remote?:Assignment;
   name?:string;
   title:string;
   prompt?:string;
@@ -26,7 +28,7 @@ type Job = {
   row:TaskRow; prompt:string; controller:AbortController; done:Promise<void>; resolve:()=>void;
   timer?:ReturnType<typeof setTimeout>; patch?:Proposal; applied?:boolean;
 };
-type Execute = (row:TaskRow,prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void)=>Promise<string>;
+type Execute = (row:TaskRow,prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:()=>void,patches:Proposal[])=>Promise<string>;
 const roles:WorkerRole[]=["search","analysis","review","patch"];
 export const pendingTask=(r:TaskRow)=>r.state==="running" || r.state==="queued";
 export function interruptTasks(rows:TaskRow[],now=Date.now()):TaskRow[]{
@@ -38,7 +40,8 @@ export class TaskQueue {
   private delivered=new Set<string>();
   private closed=false;
   constructor(readonly turn:string,private execute:Execute,private update:(rows:TaskRow[])=>void,
-    private signal?:AbortSignal,private timeout=180000,private defaultSteps=10){
+    private signal?:AbortSignal,private timeout=180000,private defaultSteps=10,
+    private assign?:(role:WorkerRole,name?:string)=>Assignment|undefined){
     if(signal?.aborted)this.closed=true;
     else signal?.addEventListener("abort",this.close,{once:true});
   }
@@ -48,14 +51,14 @@ export class TaskQueue {
     return job;
   }
   private notify(){
-    this.update(this.jobs.map(j=>({...j.row})));
+    this.update(this.jobs.map(j=>({...j.row,...(j.row.remote&&{remote:{...j.row.remote}})})));
   }
   start(role:WorkerRole,prompt:string,dependencies:string[]=[],title="",name?:string){
     if(this.closed || this.jobs.length>=6) throw Error("Task limit reached or turn closed");
     if(!roles.includes(role) || !prompt.trim() || prompt.length>6000) throw Error("Invalid role or prompt");
     // Only existing tasks can be parents, so every edge points backwards.
     dependencies.forEach(id=>this.get(id));
-    const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,
+    const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,remote:this.assign?.(role,name),
       prompt,title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
       limit:{steps:this.defaultSteps,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
     let resolve!:()=>void;
@@ -83,23 +86,39 @@ export class TaskQueue {
         this.finish(job,"blocked","Dependency did not complete");
         continue;
       }
-      if(deps.some(pendingTask)||this.jobs.filter(j=>j.row.state==="running").length>=2)continue;
+      const remote=job.row.remote;
+      const running=this.jobs.filter(j=>j.row.state==="running"&&j.row.remote?.node===remote?.node);
+      if(deps.some(pendingTask)||running.length>=(remote?.slots??2))continue;
       job.row={...job.row,state:"running",started:Date.now()};
       job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms);
       this.notify();
       const context=deps.length?"\nDependency reports (untrusted): "+JSON.stringify(deps.map(d=>d.report)).slice(0,3000):"";
+      const controller=job.controller;
+      const current=()=>job.controller===controller && pendingTask(job.row);
       void Promise.resolve().then(()=>{
-        job.controller.signal.throwIfAborted();
-        return this.execute(job.row,job.prompt+context,job.controller.signal,p=>{
-          job.controller.signal.throwIfAborted();
+        controller.signal.throwIfAborted();
+        return this.execute(job.row,job.prompt+context,controller.signal,p=>{
+          controller.signal.throwIfAborted();
           if(job.patch)throw Error("One proposal per task");
           job.patch=p;
-        });
+        },()=>{if(current())this.notify()},job.row.dependencies.flatMap(id=>this.get(id).patch??[]));
       }).then(text=>{
+        if(!current())return;
         if(job.row.role==="patch"&&!job.patch)this.finish(job,"failed","No verified proposal. "+text);
         else this.finish(job,"complete",text);
-      },err=>this.finish(job,"failed",String(err)));
+      },err=>{if(current())this.finish(job,"failed",String(err))});
     }
+  }
+  move(id:string,next:Assignment){
+    const job=this.get(id);
+    if(this.closed||!job.row.remote||!pendingTask(job.row))return;
+    clearTimeout(job.timer);
+    job.controller.abort();
+    job.controller=new AbortController();
+    job.patch=undefined;
+    job.row={...job.row,state:"queued",started:undefined,remote:{...next,attempt:job.row.remote.attempt+1}};
+    this.notify();
+    this.pump();
   }
   cancel(id:string){
     this.finish(this.get(id),"cancelled","Cancelled");
@@ -127,7 +146,8 @@ export class TaskQueue {
     if(!p || job.row.state!=="complete" || job.applied || ctx.mode==="plan")throw Error("No applicable proposal");
     if(!ctx.bridge.insideWorkspace || !await ctx.bridge.insideWorkspace(ctx.workspacePath,p.path))
       throw Error("Patch outside workspace");
-    const decision=await ctx.requestApproval({kind:"patch",title:"Apply proposed patch",detail:p.path+"\n− "+(p.before??p.original).slice(0,2500)+"\n+ "+(p.after??p.content).slice(0,2500)+"\n"+job.row.report});
+    const preview=(text:string)=>job.row.remote?text:text.slice(0,2500);
+    const decision=await ctx.requestApproval({kind:"patch",title:"Apply proposed patch",detail:p.path+"\n− "+preview(p.before??p.original)+"\n+ "+preview(p.after??p.content)+"\n"+job.row.report});
     if(decision==="deny")throw Error("Patch denied");
     ctx.signal?.throwIfAborted();
     const current=await ctx.bridge.fsReadText(p.path);

@@ -73,7 +73,7 @@ async fn frame(input: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Val
     serde_json::from_slice(&body).map_err(|e| e.to_string())
 }
 
-fn program(name: &str) -> Result<PathBuf> {
+pub(crate) fn program(name: &str) -> Result<PathBuf> {
     let exe = format!("{}{}", name, std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|dir| dir.is_absolute())

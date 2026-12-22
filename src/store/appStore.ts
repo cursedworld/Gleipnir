@@ -1,3 +1,5 @@
+import { approveTransfer } from "./clusterApproval";
+import { assignment, trusted } from "../core/cluster";
 import { localDay } from "../core/tokenStats";
 import { taskKey, traceOf, type WorkerProgress } from "../core/workerInfo";
 import { UsageArchive } from "../core/usageArchive";
@@ -85,7 +87,7 @@ import type { ApprovalDecision, ApprovalRequest, QuestionItem } from "../core/to
 import i18n from "../i18n";
 
 export type RightTab = "changes" | "files" | "artifacts" | "model" | "tasks";
-export type SettingsSection = "model" | "memory" | "skills" | "mcp" | "general";
+export type SettingsSection = "cluster" | "model" | "memory" | "skills" | "mcp" | "general";
 
 export interface PendingApproval {
   request: ApprovalRequest;
@@ -336,6 +338,7 @@ interface AppStoreState {
   workerProgress: Record<string, WorkerProgress>;
   workerFocus?: { chat: string; key?: string };
   showWorker: (key?: string) => void;
+  moveWorker: (turn:string,id:string,node:string)=>void;
   cancelWorker: (turn:string,id:string)=>void;
   stopAgent: (reason?: "memory") => void;
   resolveApproval: (decision: ApprovalDecision) => void;
@@ -1466,6 +1469,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       const result = await runAgent({
         turnId:userItem.id,
+        cluster:settings.cluster?.enabled ? {
+          nodes:trusted(settings.cluster,convUpdated.workspacePath),
+          authorize:(n,starting)=>{
+            const s=get();
+            const cfg=s.settings.cluster;
+            const current=cfg?.nodes.find(it=>it.id===n.id);
+            return !!(cfg?.enabled&&current&&(!starting||!current.paused)&&current.model===n.model&&s.activeConversation.id===convUpdated.id&&
+              controller===abortController&&JSON.stringify(current.projects[project])===JSON.stringify(n.projects[project]));
+          },
+          approve:approveTransfer,
+          record:(a,response)=>{
+            void usageArchive.record(convUpdated,a.model,response,{worker:{key:a.id,name:a.name+" · "+a.model,node:a.name}})
+              .catch(()=>set({usageWarning:true}));
+          },
+        }:undefined,
         bindQueue:q=>{currentQueue=q;},
         onWorkerProgress: (key, progress) => {
           if (controller !== abortController || controller.signal.aborted || get().activeConversation.id !== convUpdated.id) return;
@@ -1707,6 +1725,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   showWorker: (key) => set(s => ({
     rightPanelOpen: true, rightTab: "tasks", workerFocus: { chat: s.activeConversation.id, key },
   })),
+  moveWorker:(turn,id,node)=>{
+    const state=get();
+    const target=trusted(state.settings.cluster,state.activeConversation.workspacePath).find(n=>n.id===node);
+    if(currentQueue?.turn===turn&&target)currentQueue.move(id,assignment(target));
+  },
   cancelWorker:(turn,id)=>{ if(currentQueue?.turn===turn) currentQueue.cancel(id); },
   stopAgent: (reason) => {
     if (abortController) {

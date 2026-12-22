@@ -1,6 +1,7 @@
+import { assignment, chooseNode, remoteTask, type ClusterRuntime } from "./cluster";
 import { linux } from "./platform";
 import type { RouteFactory } from "./routePlan";
-import type { Role } from "./routing";
+import { projectKey, type Role } from "./routing";
 import { observeWorker, taskKey, type WorkerListener } from "./workerInfo";
 import { TaskQueue, proposalTool, queueTools, type TaskRow } from "./background";
 import { RequestPool } from "./scheduler";
@@ -199,6 +200,7 @@ export interface RunAgentOptions {
   isSubagent?: boolean;
   turnId?: string;
   onTasks?: (rows:TaskRow[])=>void;
+  cluster?: ClusterRuntime;
   bindQueue?: (queue?:TaskQueue)=>void;
   readPool?: RequestPool;
   usageWorker?: import("./llm").UsageScope["worker"];
@@ -272,8 +274,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       JSON.stringify({original:opts.task?.slice(0,1300),checks:intelligence.evidence.report(),diff}).slice(0,4200);
   };
   const readPool=opts.readPool ?? new RequestPool(()=>3);
+  const cluster=opts.cluster;
+  const target=(role:TaskRow["role"],name?:string)=>cluster&&chooseNode(cluster.nodes,opts.workspacePath,role,name);
   const queue=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
-    async (row,prompt,signal,propose)=>{
+    async (row,prompt,signal,propose,notify,patches)=>{
+      if(row.remote&&cluster)return remoteTask(cluster,opts.bridge,opts.workspacePath,row,prompt,signal,propose,notify,patches);
       const reads=new Map<string,string>();
       const child=await runAgent({
         bridge:opts.bridge, llm:opts.llm, baseUrl:opts.baseUrl, model:opts.model,
@@ -294,7 +299,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       });
       if(child.hitLoop || child.hitMaxSteps || !child.finalText.trim())throw Error("Task incomplete");
       return child.finalText;
-    },opts.onTasks??(()=>{}),opts.signal,undefined,opts.subagentMaxSteps?subagentMaxSteps:10);
+    },opts.onTasks??(()=>{}),opts.signal,undefined,opts.subagentMaxSteps?subagentMaxSteps:10,(role,name)=>{
+      const node=target(role,name);
+      return node ? assignment(node) : undefined;
+    });
   opts.bindQueue?.(queue);
   const tools = buildToolList({
     mode: opts.mode,
@@ -323,7 +331,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       memorySection: memSection,
       autoLearnEnabled: opts.autoLearnEnabled,
     }) + intelligence.guidance() + (queue ?
-      "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "");
+      "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "") +
+    (cluster?.nodes.length ? "\nCluster workers are available through background_task. Send only the delegated task, no private data or history. Worker names assigned by the user: "+
+      JSON.stringify(cluster.nodes.flatMap(n=>n.projects[projectKey(opts.workspacePath)]?.names??[])) : "");
 
   let messages: ChatMessage[] = [...opts.messages];
   if (messages[0]?.role !== "system") messages.unshift({ role: "system", content: "" });
@@ -362,6 +372,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     runSubagent: opts.isSubagent
       ? undefined
       : async ({ typeName, role, prompt, name }) => {
+          const kind=/review|ревью|аудит/i.test(role)?"review":/analysis|анализ/i.test(role)?"analysis":"search";
+          if(queue&&typeName!=="self"&&target(kind,name)){
+            const id=queue.start(kind,prompt,[],role,name);
+            const [remote]=await queue.results(id);
+            if(remote.state!=="complete")throw Error(remote.report||remote.state);
+            return remote.report||"";
+          }
           const subId = `sub_${Date.now().toString(36)}_${++subagentSeq}`;
           emit({ type: "subagent-start", id: subId, name, role, typeName, prompt });
           const childMode: AgentMode = typeName === "self" ? "execute" : "plan";

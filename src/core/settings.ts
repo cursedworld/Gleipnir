@@ -244,6 +244,7 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
 ];
 
 export interface AppSettings {
+  cluster?: import("./cluster").ClusterSettings;
   model: {
     provider: LocalModelProvider;
     modelIdOverride?: string;

@@ -24,6 +24,8 @@ export function recordUsage(chat: ConversationData, model: string, response: Llm
 }
 
 export function appendUsage(rows: Bucket[], model: string, response: Pick<LlmResponse,"usage"|"metrics">, now: Date, scope: UsageScope = {}) {
+  // A remote attempt has exactly one completion. A local worker can make many calls.
+  if(scope.worker?.node && rows.some(row=>row.worker?.node && row.worker.key===scope.worker?.key))return rows;
   const day = localDay(now);
   const kind = scope.kind ?? "main";
   // Older rows lack attribution. Keep them separate from measured categories.
@@ -55,6 +57,8 @@ export function summarizeUsage(sessions:SessionStats[],since="",model="",project
   let input=0,output=0,read:number|undefined,write:number|undefined,partial=false,estimated=false,longest=0,chats=0;
   const projects=new Map<string,number>();
   const workers=new Map<string,{name:string;input:number;output:number;requests:number;day:string}>();
+  let clusterTokens=0;
+  const byNode=new Map<string,number>();
   const byKind=new Map<string,number>();
   let longestTaskMs=0,cacheBase=0,cacheHits=0,knownMinimum=0,requests=0,interrupted=0,interruptedTokens=0;
   let reasoning:number|undefined,toolInput:number|undefined,toolOutput:number|undefined,reasoningEstimated=false;
@@ -82,6 +86,10 @@ export function summarizeUsage(sessions:SessionStats[],since="",model="",project
       projects.set(workspace,(projects.get(workspace)??0)+total);
       const kind=row.worker?"worker":row.kind??"legacy";
       byKind.set(kind,(byKind.get(kind)??0)+total);
+      if(row.worker?.node){
+        clusterTokens+=total;
+        byNode.set(row.worker.node,(byNode.get(row.worker.node)??0)+total);
+      }
       if(row.worker){
         const key=session.id+"/"+row.worker.key;
         const info=workers.get(key)??{name:row.worker.name,input:0,output:0,requests:0,day:row.day};
@@ -103,6 +111,6 @@ export function summarizeUsage(sessions:SessionStats[],since="",model="",project
   const best=(map:Map<string,number>)=>[...map].sort((a,b)=>b[1]-a[1])[0]?.[0];
   return {days,input,output,total:input+output,read,write,partial,estimated,chats,longest,longestTaskMs,
     cacheRate:cacheBase?cacheHits/cacheBase:undefined,cacheBase,knownMinimum,
-    requests,interrupted,interruptedTokens,reasoning,reasoningEstimated,toolInput,toolOutput,projects,workers,byKind,
+    requests,interrupted,interruptedTokens,reasoning,reasoningEstimated,toolInput,toolOutput,projects,workers,byKind,clusterTokens,byNode,
     favorite:best(models),peak:best(days),models:[...models.keys()]};
 }

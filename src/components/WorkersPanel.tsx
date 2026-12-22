@@ -1,3 +1,4 @@
+import { RemoteDetails } from "./Cluster";
 import {WorkerRoute} from "./Routes";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -29,9 +30,11 @@ function WorkerStatus({ worker }: { worker: WorkerInfo }) {
   const { t } = useTranslation();
   const phase = useAppStore(s => s.workerProgress[worker.key]?.phase);
   const count = useAppStore(s => s.workerProgress[worker.key]?.liveTokens);
+  const remote=worker.job?.remote;
   const status = worker.state === "running" && phase ? phase : worker.state;
   return <span className="agent-state" data-phase={status}>
     {t("workers." + status)}
+    {remote && (remote.tokens??remote.generated)!=null && <span className="agent-count"> · {remote.tokens??remote.generated} tokens</span>}
     {status === "receiving" && !!count && <span className="agent-count"> · {t("workers.liveCount", { n: count })}</span>}
   </span>;
 }
@@ -49,6 +52,7 @@ function WorkerLink({ worker }: { worker: WorkerInfo }) {
       <span aria-hidden="true">›</span>
     </span>
     <span className="agent-subject">{worker.name && role + " · "}{worker.title}</span>
+    {worker.job?.remote&&<small>{worker.job.remote.name} · {worker.job.remote.model}</small>}
     <WorkerStatus worker={worker} />
   </button>;
 }
@@ -105,6 +109,7 @@ function WorkerDetails({ worker, workers }: { worker: WorkerInfo; workers: Worke
         onClick={() => cancel(job.turn, job.id)}>{t("app.cancel")}</button>}
     </div>
     <h2>{worker.name || role}</h2>
+    {job?.remote && <RemoteDetails job={job}/>}
     {worker.name && <small>{role}</small>}
     <div className="agent-line">
       <WorkerStatus worker={worker} />

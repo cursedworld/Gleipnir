@@ -25,6 +25,7 @@ export function WorkerGroup({tasks}:{tasks:TaskRow[]}){
         {job.started && <time>{Math.max(0,Math.floor(((job.ended??now)-job.started)/1000))}s</time>}
         {pendingTask(job) && <button className="btn btn-secondary btn-xs" onClick={()=>cancel(job.turn,job.id)}>{t("app.cancel")}</button>}
       </div>
+      {job.remote&&<small>{job.remote.name} · {job.remote.model}</small>}
       <span>{job.title}</span>
       {job.report && <details><summary>{t("workers.result")}</summary><pre>{job.report}</pre></details>}
     </div>)}

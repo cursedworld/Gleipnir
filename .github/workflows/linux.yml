@@ -23,10 +23,11 @@ jobs:
           node-version: 22
       - run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libgomp1 libxdo-dev
+          apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf openssl libssl-dev libgomp1 libxdo-dev
           npm ci
           python3 scripts/pack_cpu.py
           (cd src-tauri && python3 -m unittest test_basalt_draft)
+      - run: node --test scripts/cluster/verify.mjs
       - run: npm test -- --maxWorkers=2
       - uses: actions/cache/restore@v4
         with:
@@ -55,6 +56,7 @@ jobs:
         run: |
           apt-get install -y --no-install-recommends ./dist-linux/*.deb
           dpkg -i dist-linux/*.deb
+          node /usr/lib/gleipnir/cluster/worker.mjs | grep invite
           test -x /usr/bin/gleipnir
           test -x /usr/lib/gleipnir/cpu/llama-server
           dpkg-query -W gleipnir
@@ -79,6 +81,7 @@ jobs:
           cp /home/builder/*.pkg.tar.zst .
           pacman -Qip ./*.pkg.tar.zst
           pacman -U --noconfirm ./*.pkg.tar.zst
+          node /usr/lib/gleipnir/cluster/worker.mjs | grep invite
           test -x /usr/bin/gleipnir
           test -x /usr/lib/gleipnir/cpu/llama-server
           ldd /usr/bin/gleipnir > deps
