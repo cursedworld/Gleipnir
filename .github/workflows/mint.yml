@@ -1,0 +1,46 @@
+name: Mint package check
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Linux desktop workflow run
+        required: true
+        type: string
+  push:
+    branches: [codex/mint-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download Linux Mint 22.3 Cinnamon live image
+        run: |
+          file=linuxmint-22.3-cinnamon-64bit.iso
+          for mirror in mirrors.kernel.org mirror.csclub.uwaterloo.ca; do
+            curl -fLsS --max-time 420 "https://$mirror/linuxmint/stable/22.3/$file" -o mint.iso && break
+          done
+          echo "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4  mint.iso" | sha256sum -c -
+      - name: Select desktop artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          run_id=$RUN_ID
+          if [ -z "$run_id" ]; then
+            run_id=$(gh run list --branch codex/linux-build --limit 10 --json databaseId,workflowName --jq '[.[] | select(.workflowName=="Linux desktop")][0].databaseId')
+          fi
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          for i in {1..80}; do
+            status=$(gh run view "$run_id" --json status --jq .status)
+            if gh run download "$run_id" -n linux-desktop -D packages; then exit 0; fi
+            if [ "$status" = completed ]; then exit 1; fi
+            sleep 12
+          done
+          exit 1
+      - run: bash scripts/linux/mint-check.sh
