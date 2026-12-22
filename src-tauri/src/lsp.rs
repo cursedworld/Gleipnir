@@ -362,13 +362,13 @@ mod tests {
             "const result: number = 'bad';\nconsole.log(result);",
         )
         .unwrap();
-        let resources = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("lsp");
+        // Cargo can place test executables under build/<crate>/<hash>/out.
+        let binary = std::env::current_exe().unwrap();
+        let resources = binary
+            .ancestors()
+            .map(|dir| dir.join("lsp"))
+            .find(|dir| dir.join("server/lib/cli.mjs").is_file())
+            .expect("Stage the bundled TypeScript LSP before integration tests");
         for op in ["definition", "references", "hover", "diagnostics"] {
             let request = Query {
                 workspace: root.to_string_lossy().into(),
