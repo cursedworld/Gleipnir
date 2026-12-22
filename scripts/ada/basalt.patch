@@ -96,9 +96,9 @@ index 3252a381..1ef7b4bc 100644
 +                wide_launch_check();
 +                return true;
 +            };
-+            if (n_in == 512) return solo.operator()<512>();
-+            if (n_in == 2048) return solo.operator()<2048>();
-+            if (n_in == 4096) return solo.operator()<4096>();
++            if (n_in == 512) return solo.template operator()<512>();
++            if (n_in == 2048) return solo.template operator()<2048>();
++            if (n_in == 4096) return solo.template operator()<4096>();
 +            return false;
 +        }
 +    }
