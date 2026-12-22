@@ -47,20 +47,63 @@ fn ram() -> Result<(u64, u64), String> {
             .map(|kb| kb / 1024)
             .ok_or_else(|| format!("Missing {name}"))
     };
-    let mut total = read("MemTotal:")?;
-    let mut free = read("MemAvailable:")?;
-    let cgroup = |file: &str| {
-        std::fs::read_to_string(format!("/sys/fs/cgroup/memory.{file}"))
-            .ok()?
-            .trim()
-            .parse::<u64>()
-            .ok()
-    };
-    if let (Some(max), Some(used)) = (cgroup("max"), cgroup("current")) {
-        total = total.min(max >> 20);
-        free = free.min(max.saturating_sub(used) >> 20);
+    let total = read("MemTotal:")?;
+    let free = read("MemAvailable:")?;
+    let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    Ok(limit_ram(
+        free,
+        total,
+        &groups,
+        std::path::Path::new("/sys/fs/cgroup"),
+    ))
+}
+
+// The tightest cgroup v2 limit can belong to a parent slice.
+#[cfg(any(not(windows), test))]
+fn limit_ram(mut free: u64, mut total: u64, groups: &str, root: &std::path::Path) -> (u64, u64) {
+    let mut dir = root.to_path_buf();
+    if let Some(rel) = groups.lines().find_map(|s| s.strip_prefix("0::/")) {
+        let path = std::path::Path::new(rel);
+        if path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            dir.push(path);
+        }
     }
-    Ok((free, total))
+    loop {
+        let number = |file: &str| {
+            std::fs::read_to_string(dir.join(file))
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        };
+        if let Some(max) = number("memory.max") {
+            total = total.min(max >> 20);
+            free = free.min(max.saturating_sub(number("memory.current").unwrap_or(0)) >> 20);
+        }
+        if dir == root || !dir.pop() {
+            break;
+        }
+    }
+    (free.min(total), total)
+}
+
+#[test]
+fn nested_memory_caps() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let group = root.join("slice/task");
+    std::fs::create_dir_all(&group).unwrap();
+    let check = || limit_ram(20000, 32000, "0::/slice/task", &root);
+    std::fs::write(root.join("slice/memory.max"), (8u64 << 30).to_string()).unwrap();
+    std::fs::write(root.join("slice/memory.current"), (7u64 << 30).to_string()).unwrap();
+    std::fs::write(group.join("memory.max"), "max").unwrap();
+    assert_eq!(check(), (1024, 8192));
+    std::fs::write(group.join("memory.max"), (4u64 << 30).to_string()).unwrap();
+    std::fs::write(group.join("memory.current"), (5u64 << 30).to_string()).unwrap();
+    assert_eq!(check(), (0, 4096));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 struct Gpu {

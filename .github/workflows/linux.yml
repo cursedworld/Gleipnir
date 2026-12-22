@@ -27,7 +27,7 @@ jobs:
           npm ci
           python3 scripts/pack_cpu.py
           (cd src-tauri && python3 -m unittest test_basalt_draft)
-      - run: npm test -- src/core/__tests__/cpu.test.ts
+      - run: npm test -- --maxWorkers=2
       - uses: actions/cache/restore@v4
         with:
           path: |

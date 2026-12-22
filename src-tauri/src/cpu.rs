@@ -55,10 +55,24 @@ fn topology(info: &mut CpuInfo) {
 
 #[cfg(not(windows))]
 fn topology(info: &mut CpuInfo) {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
+    let allowed = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .map(str::trim);
+    linux_topology(
+        info,
+        std::path::Path::new("/sys/devices/system/cpu"),
+        allowed,
+    );
+}
+
+#[cfg(any(not(windows), test))]
+fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&str>) {
     use std::collections::{BTreeMap, BTreeSet};
     let mut packages = BTreeMap::<u32, (BTreeSet<u32>, u128)>::new();
     let mut nodes = BTreeSet::new();
-    let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") else {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
@@ -70,6 +84,16 @@ fn topology(info: &mut CpuInfo) {
         else {
             continue;
         };
+        // sysfs includes CPUs outside the affinity mask of a service/container.
+        if let Some(list) = allowed {
+            let included = list.split(',').any(|range| {
+                let (lo, hi) = range.split_once('-').unwrap_or((range, range));
+                matches!((lo.parse::<u32>(),hi.parse::<u32>()),(Ok(a),Ok(b)) if a<=cpu && cpu<=b)
+            });
+            if !included {
+                continue;
+            }
+        }
         let path = entry.path();
         let number = |file: &str| {
             std::fs::read_to_string(path.join(file))
@@ -106,11 +130,11 @@ fn topology(info: &mut CpuInfo) {
     info.sockets = packages.len();
     info.cores = packages.values().map(|(cores, _)| cores.len()).sum();
     if let Some((cores, mask)) = packages.values().next()
-        && info.logical <= 128
         && *mask != 0
+        && mask.count_ones() as usize == cores.len()
     {
         info.first_mask = Some(format!("{mask:x}"));
-        info.first_cores = cores.len();
+        info.first_cores = cores.len().min(info.logical);
     }
 }
 
@@ -147,4 +171,63 @@ fn read_host_topology() {
     let mut info = CpuInfo::default();
     topology(&mut info);
     assert!(info.cores > 0 && info.sockets > 0 && info.cores >= info.sockets);
+}
+
+#[test]
+fn linux_affinity_and_quota() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for (cpu, socket, core) in [
+        (0, 0, 0),
+        (2, 1, 0),
+        (3, 1, 1),
+        (4, 1, 0),
+        (33, 1, 2),
+        (135, 1, 3),
+    ] {
+        let path = root.join(format!("cpu{cpu}"));
+        std::fs::create_dir_all(path.join("topology")).unwrap();
+        std::fs::create_dir_all(path.join(format!("node{socket}"))).unwrap();
+        std::fs::write(
+            path.join("topology/physical_package_id"),
+            socket.to_string(),
+        )
+        .unwrap();
+        std::fs::write(path.join("topology/core_id"), core.to_string()).unwrap();
+    }
+    let mut info = CpuInfo {
+        logical: 1,
+        ..Default::default()
+    };
+    linux_topology(&mut info, &root, Some("2-4,33"));
+    assert_eq!(
+        (info.sockets, info.nodes, info.cores, info.first_cores),
+        (1, 1, 3, 1)
+    );
+    assert!(matches!(
+        info.first_mask.as_deref(),
+        Some("20000000c" | "200000018")
+    ));
+    let mut wide = CpuInfo {
+        logical: 2,
+        ..Default::default()
+    };
+    linux_topology(&mut wide, &root, Some("3,135"));
+    assert!(wide.first_mask.is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// Check the managed port without talking to an arbitrary listener or starting inference.
+#[tauri::command]
+pub fn cpu_port_available(port: u16) -> bool {
+    port >= 1024 && std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+#[test]
+fn occupied_cpu_port_is_reusable_after_close() {
+    let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    assert!(!cpu_port_available(port));
+    drop(socket);
+    assert!(cpu_port_available(port));
+    assert!(!cpu_port_available(0));
 }

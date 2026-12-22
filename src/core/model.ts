@@ -1,4 +1,4 @@
-import { cpuLaunch } from "./cpu";
+import { cpuLaunch, cpuPort } from "./cpu";
 import { basaltConfig, type BasaltPlan } from "./basalt";
 import { launchBudget, vramReserve, type MemoryLimits } from "./resourceGuard";
 import type { HostBridge } from "./bridge";
@@ -527,8 +527,30 @@ export class ModelManager {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
     let timedOut = false;
+    const unownedCpu = this.config.provider === "cpu" && this.snapshot.launchedMaxContext === null;
     try {
+      if (unownedCpu) {
+        try {
+          cpuPort(this.config.baseUrl);
+        } catch (err) {
+          this.emit({...this.snapshot, state:"error", modelId:null, error:String(err)});
+          return this.getSnapshot();
+        }
+      }
+      // On desktop leave unknown local services alone. Check the port on explicit start.
+      if (unownedCpu && this.bridge.cpuPortAvailable) {
+        if (this.snapshot.state !== "error" || opts?.forceImmediate) {
+          this.emit({...this.snapshot, state:"stopped", modelId:null, error:null});
+        }
+        return this.getSnapshot();
+      }
       const res = await this.bridge.fetch(url, { method: "GET", signal: controller.signal });
+      if (revision !== this.probeRevision) return this.getSnapshot();
+      // A busy endpoint can also return HTML, 401 or a loading status.
+      if (unownedCpu) {
+        this.emit({...this.snapshot,state:"error",modelId:null,error:"CPU: port in use. Choose another port or use an API profile."});
+        return this.getSnapshot();
+      }
       if (res.ok) {
         const json = (await res.json()) as { data?: Array<{ id?: string }> };
         if (revision !== this.probeRevision) return this.getSnapshot();
@@ -537,11 +559,6 @@ export class ModelManager {
         const id = override
           ? (ids.find((x) => x === override) ?? override)
           : (ids[0] ?? null);
-        if (id && this.config.provider==="cpu" && this.snapshot.launchedMaxContext===null) {
-          // A manually started server belongs in an API profile, never bind a selected GGUF to it.
-          this.emit({...this.snapshot,state:"error",modelId:null,error:"CPU: port in use. Choose another port or use an API profile."});
-          return this.getSnapshot();
-        }
         if (id) {
           this.startingSince = null;
           this.consecutiveFailures = 0;
@@ -610,7 +627,8 @@ export class ModelManager {
         launchedMaxContext: null,
         launchedEcoMode: null,
       });
-    } else if (opts?.forceImmediate || this.snapshot.state !== "error") {
+    } else if (opts?.forceImmediate || this.snapshot.state !== "error" ||
+        (unownedCpu && this.snapshot.error?.startsWith("CPU: port in use"))) {
       this.consecutiveFailures = 0;
       this.emit({
         state: "stopped",
@@ -640,16 +658,22 @@ export class ModelManager {
     const current = await this.checkNow();
     if (epoch !== this.epoch) return this.getSnapshot();
     if (current.state === "ready" || current.state === "starting" ||
-        (this.config.provider==="cpu" && current.error?.startsWith("CPU: port in use"))) {
+        (this.config.provider==="cpu" && !this.bridge.cpuPortAvailable && current.error?.startsWith("CPU: port in use"))) {
       return current;
     }
 
-    const desiredContext = this.config.maxContext ?? 65536;
+    const desiredContext = this.config.maxContext ?? (this.config.provider === "cpu" ? 8192 : 65536);
     const provider = this.config.provider ?? "strata";
     const config = this.config;
     try {
       let launchScript = config.scriptPath;
       let launchArgs = config.scriptArgs;
+      if (provider === "cpu") {
+        const port = Number(cpuPort(config.baseUrl));
+        if (this.bridge.cpuPortAvailable && !(await this.bridge.cpuPortAvailable(port))) {
+          throw Error("CPU: port in use. Choose another port or use an API profile.");
+        }
+      }
       const managed = provider !== "openai-compatible";
       const resources = this.bridge.systemResources && (managed || launchScript.trim())
         ? await this.bridge.systemResources() : null;

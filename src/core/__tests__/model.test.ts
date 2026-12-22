@@ -1,3 +1,4 @@
+import { linux } from "../platform";
 import { describe, expect, it } from "vitest";
 import type { HostBridge } from "../bridge";
 import { ADA_BINARY, basaltConfig } from "../basalt";
@@ -192,7 +193,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
   it("lets Strata select a window and confidence for the current GPU on legacy defaults", async () => {
     const { bridge, files, sourceProfilePath, originalJson } = makeMockBridge();
     const dir = await bridge.getAppDataDir();
-    const legacy = { ...getDefaultSettings(dir).models[0], specTokens: 2, draftConf: 0.35 };
+    const legacy = { ...getDefaultSettings(dir).models[0], provider:"strata", scriptPath:"C:/Qwen4/Start.cmd", specTokens: 2, draftConf: 0.35 };
     files.set(dir + "\\settings.json", JSON.stringify({ settingsVersion: 3, models: [
       legacy, { ...legacy, id: "manual", specTokens: 8, draftConf: 0.6 },
     ] }));
@@ -480,6 +481,11 @@ describe("Basalt-Ada Qwen4", () => {
     bridge.fsStat = async p => p === pack ? { ...await stat(p), size: 45166188244, is_file: true, exists: true } : stat(p);
     if (status === "draft") bridge.basaltDraftStatus = async path => path === pack ? "draft" : "other";
     const settings = await loadSettings(bridge);
+    if (linux) {
+      expect(settings.models.map(m=>m.id)).toEqual(["model_default","q5"]);
+      expect(settings.model.provider).toBe("cpu");
+      return;
+    }
     expect(settings.models.map(m => m.id)).toEqual(["q5", "basalt_qwen4_q5"]);
     expect(settings.model).toMatchObject({ provider: "basalt", maxContext: 131072, autoStart: false, basaltModelPath: pack });
     expect((await loadSettings(bridge)).models).toHaveLength(2);
@@ -509,8 +515,8 @@ describe("Basalt-Ada Qwen4", () => {
     expect(upgraded.model).toMatchObject({ basaltModelPath: pack, autoStart: false });
     expect(upgraded.models.filter(m => m.basaltModelPath === pack)).toHaveLength(1);
     const added = upgraded.models.filter(m => m.basaltModelPath === swift);
-    expect(added).toHaveLength(status === "draft" ? 1 : 0);
-    if (status === "draft") {
+    expect(added).toHaveLength(!linux && status === "draft" ? 1 : 0);
+    if (!linux && status === "draft") {
       expect(added[0]).toMatchObject({
         id: "basalt_swift_q5", name: "Swift Heretic Q5 · Basalt-Ada", scriptPath: exe,
         specTokens: 8, customVramReserveMib: 1024, maxContext: 131072, fastRouting: true,

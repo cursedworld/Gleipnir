@@ -49,6 +49,7 @@ pub fn run() {
             lsp::lsp_query,
             lsp::lsp_cancel,
             cpu::cpu_info,
+            cpu::cpu_port_available,
             resources::system_resources,
             fs::fs_read_text,
             fs::fs_write_text,

@@ -65,7 +65,7 @@ describe("Multi-step E2E workflow (real NodeBridge + real Python unittest)", () 
               id: "c3",
               name: "run_command",
               argumentsRaw: JSON.stringify({
-                CommandLine: "python -m unittest test_calc.py",
+                CommandLine: process.platform === "linux" ? "python3 -m unittest test_calc.py" : "python -m unittest test_calc.py",
                 WaitMsBeforeAsync: 8000,
               }),
             },
@@ -93,7 +93,7 @@ describe("Multi-step E2E workflow (real NodeBridge + real Python unittest)", () 
               id: "c5",
               name: "run_command",
               argumentsRaw: JSON.stringify({
-                CommandLine: "python -m unittest test_calc.py",
+                CommandLine: process.platform === "linux" ? "python3 -m unittest test_calc.py" : "python -m unittest test_calc.py",
                 WaitMsBeforeAsync: 8000,
               }),
             },

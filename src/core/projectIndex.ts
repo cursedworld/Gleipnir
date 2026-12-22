@@ -1,3 +1,4 @@
+import { workspaceFileKey } from "./platform";
 import { invoke } from "@tauri-apps/api/core";
 import type { AgentTool } from "./tools/types";
 
@@ -64,7 +65,7 @@ export function createMapTool(): AgentTool {
     async execute(args, ctx) {
       const path = String(args.Path ?? "").replace(/\\/g, "/");
       const report = await projectIndex(ctx.workspacePath, path);
-      const exact = report.hits.filter(h => h.path.toLowerCase() === path.toLowerCase());
+      const exact = report.hits.filter(h => workspaceFileKey(ctx.workspacePath,h.path) === workspaceFileKey(ctx.workspacePath,path));
       return JSON.stringify({ partial: report.partial, files: (exact.length ? exact : report.hits).map(h =>
         ({ path: h.path, ...h.links })) });
     },

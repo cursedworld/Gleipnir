@@ -180,6 +180,10 @@ export class TauriBridge implements HostBridge {
     return invoke("basalt_cancel");
   }
 
+  cpuPortAvailable(port:number): Promise<boolean> {
+    return invoke<boolean>("cpu_port_available", { port });
+  }
+
   cpuInfo(): Promise<import("../core/cpu").CpuInfo> {
     return invoke("cpu_info");
   }

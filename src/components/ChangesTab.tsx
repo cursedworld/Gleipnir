@@ -1,3 +1,4 @@
+import { matchesWorkspaceFile } from "../core/platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DiffEditor, type MonacoDiffEditor } from "@monaco-editor/react";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -72,15 +73,11 @@ function ProjectChanges({ workspace }: { workspace: string }) {
     api.changes(id).then((rows) => {
       if (!active) return;
       setChanges(rows);
-      setFile((id === requested && rows.find(row => {
-        const target=requestedPath?.replace(/\\/g,"/").toLowerCase();
-        const path=row.path.replace(/\\/g,"/").toLowerCase();
-        return target===path || target===workspace.replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase()+"/"+path;
-      })) || rows[0]);
+      setFile((id === requested && rows.find(row => matchesWorkspaceFile(workspace,row.path,requestedPath))) || rows[0]);
     }).catch((e) => { if (active) setError(String(e)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [id, api, items, requested, requestedPath]);
+  }, [id, api, items, requested, requestedPath, workspace]);
 
   useEffect(() => {
     let active = true;

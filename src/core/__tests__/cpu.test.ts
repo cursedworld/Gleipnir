@@ -1,3 +1,4 @@
+import { matchesWorkspaceFile } from "../platform";
 import {describe, expect, it, vi} from "vitest";
 import { cpuLaunch, cpuThreads, type CpuInfo } from "../cpu";
 import { ModelManager } from "../model";
@@ -102,4 +103,64 @@ it("uses Bash for Linux prompts and approved verification",async()=>{
     vi.doUnmock("../platform");
     vi.resetModules();
   }
+});
+
+describe("CPU profile preflight, no weights",()=>{
+  function mock() {
+    return {modelStart:vi.fn(async()=>42),modelStop:vi.fn(async()=>true),
+      cpuInfo:async()=>cpu,systemResources:async()=>memory,
+      cpuPortAvailable:vi.fn(async()=>true),
+      fsStat:async()=>({is_file:true,size:4096}),
+      fetch:vi.fn(async():Promise<Response>=>{throw Error("offline")})};
+  }
+
+  it.each([401,404,503,200])("rejects HTTP %i even without a model id and retries after release",async status=>{
+    const bridge=mock();
+    Reflect.deleteProperty(bridge,"cpuPortAvailable"); // HTTP-only bridge
+    bridge.fetch.mockResolvedValueOnce(new Response("other service",{status}));
+    const manager=new ModelManager(bridge as unknown as HostBridge,config);
+    expect((await manager.start()).error).toContain("port in use");
+    expect(bridge.modelStart).not.toHaveBeenCalled();
+    expect((await manager.start()).state).toBe("starting");
+    expect(bridge.modelStart).toHaveBeenCalledOnce();
+    bridge.fetch.mockResolvedValueOnce(Response.json({data:[{id:"stub"}]}));
+    expect((await manager.checkNow()).modelId).toBe("stub");
+    await manager.stop();
+    expect(bridge.modelStop).toHaveBeenCalledOnce();
+  });
+
+  it("detects a non-HTTP listener and allows another port",async()=>{
+    const bridge=mock();
+    bridge.cpuPortAvailable.mockResolvedValueOnce(false);
+    const manager=new ModelManager(bridge as unknown as HostBridge,config);
+    expect((await manager.start()).error).toContain("port in use");
+    expect(bridge.modelStart).not.toHaveBeenCalled();
+    expect(bridge.fetch).not.toHaveBeenCalled();
+    manager.updateConfig({baseUrl:"http://127.0.0.1:8100/v1"});
+    expect((await manager.start()).state).toBe("starting");
+    expect(bridge.cpuPortAvailable).toHaveBeenLastCalledWith(8100);
+  });
+
+  it("never probes a remote address from a managed CPU profile",async()=>{
+    const bridge=mock();
+    const manager=new ModelManager(bridge as unknown as HostBridge,{...config,baseUrl:"http://example.org/v1"});
+    expect((await manager.start()).state).toBe("error");
+    expect(bridge.fetch).not.toHaveBeenCalled();
+    expect(bridge.modelStart).not.toHaveBeenCalled();
+  });
+
+  it("clamps automatic affinity to quota and rejects invalid manual limits",()=>{
+    expect(cpuThreads({...cpu,logical:2},{numa:"first",threads:0})).toBe(1);
+    expect(()=>cpuThreads(cpu,{numa:"auto",threads:NaN})).toThrow();
+    expect(()=>cpuLaunch(config,cpu,{...memory,ramFree:NaN},4096)).toThrow(/RAM/);
+    expect(()=>cpuLaunch({...config,cpu:{threads:0,numa:"first"}},{...cpu,firstMask:"0"},memory,4096)).toThrow(/mask/);
+    expect(isPathInsideWorkspace("/", "/home/test")).toBe(true);
+  });
+});
+
+it("opens the requested diff when two paths differ only in case",()=>{
+  const files=["src/Menu.cpp","src/menu.cpp"];
+  for (const target of ["src/menu.cpp","/app/src/menu.cpp"])
+    expect(files.find(path=>matchesWorkspaceFile("/app",path,target))).toBe(files[1]);
+  expect(matchesWorkspaceFile("C:/App",files[0],"c:/app/src/menu.cpp")).toBe(true);
 });

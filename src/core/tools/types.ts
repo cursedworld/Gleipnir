@@ -135,5 +135,5 @@ export function isPathInsideWorkspace(workspacePath: string, targetPath: string)
   if (!workspacePath.trim()) return false;
   const normWs = pathKey(normalizedPath(workspacePath));
   const normTarget = pathKey(normalizedPath(resolveWorkspacePath(workspacePath, targetPath)));
-  return normTarget === normWs || normTarget.startsWith(`${normWs}/`);
+  return normTarget === normWs || normTarget.startsWith(normWs.endsWith("/") ? normWs : normWs + "/");
 }

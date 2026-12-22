@@ -122,6 +122,7 @@ export interface HostBridge {
   onMcpMessage(cb: (ev: McpMessageEvent) => void): Promise<UnlistenFn>;
   onMcpExit(cb: (ev: McpExitEvent) => void): Promise<UnlistenFn>;
 
+  cpuPortAvailable?(port:number): Promise<boolean>;
   cpuInfo?(): Promise<import("./cpu").CpuInfo>;
   systemResources?(): Promise<import("./resourceGuard").Resources>;
   modelStart(scriptPath: string, args: string[], writeLogs?: boolean): Promise<number>;

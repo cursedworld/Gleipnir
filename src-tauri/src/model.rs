@@ -366,3 +366,31 @@ mod tests {
         assert!(!ModelProcessState::default().stop());
     }
 }
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn linux_launcher_keeps_argv_and_library_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("gleipnir тест {}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    // A shell fixture, never the application binary or the packaged server.
+    let fixture = dir.join("llama-server");
+    fs::write(
+        &fixture,
+        "#!/bin/bash\nprintf '%s\\n' \"$LD_LIBRARY_PATH\" \"$PWD\" \"$#\" \"$1\" \"$2\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = "/tmp/тест с пробелами/$HOME.gguf";
+    let result = build_model_command(fixture.to_str().unwrap(), &["--model".into(), path.into()])
+        .output()
+        .await
+        .unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(result.status.success());
+    let dir = dir.display();
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        format!("{dir}\n{dir}\n2\n--model\n{path}\n")
+    );
+}

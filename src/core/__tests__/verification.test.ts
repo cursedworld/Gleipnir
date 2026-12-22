@@ -1,3 +1,4 @@
+import { linux } from "../platform";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -50,7 +51,7 @@ describe("verification boundaries", () => {
     expect(checks[0].cwd).toBe("C:/project/ui");
     expect(checks[4].cwd).toBe("C:/project/game");
     ctx.bridge.fsListDir=async()=>[{name:"example.vcxproj",path:"",size:0,modified_ms:0,is_dir:false}];
-    expect(await detectChecks(ctx.bridge,ctx.workspacePath,["a.cpp"])).toEqual([{command:"msbuild /m:1 /t:Build",cwd:ctx.workspacePath}]);
+    expect(await detectChecks(ctx.bridge,ctx.workspacePath,["a.cpp"])).toEqual(linux ? [] : [{command:"msbuild /m:1 /t:Build",cwd:ctx.workspacePath}]);
   });
   it("distinguishes an unsupported change, a missing native project and a checkpoint error without a spurious repair",async()=>{
     const {ctx,states,commands}=setup();
@@ -137,7 +138,7 @@ describe("verification boundaries", () => {
   });
 });
 
-it.runIf(process.platform === "win32")("checks real PowerShell exit codes in an isolated npm project", async () => {
+it.runIf(linux === (process.platform === "linux"))("checks native shell exit codes in an isolated npm project", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gleipnir-verification-"));
   try {
     const test = setup();
