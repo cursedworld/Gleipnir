@@ -6,8 +6,6 @@ on:
         description: Linux desktop workflow run
         required: true
         type: string
-  push:
-    branches: [codex/linux-smoke]
 permissions:
   contents: read
   actions: read
@@ -24,12 +22,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
         run: |
-          run_id=$RUN_ID
-          if [ -z "$run_id" ]; then
-            run_id=$(gh run list --branch codex/linux-build --status success --limit 20 --json databaseId,workflowName --jq '[.[] | select(.workflowName=="Linux desktop")][0].databaseId')
-          fi
-          [[ "$run_id" =~ ^[0-9]+$ ]]
-          gh run download "$run_id" -n linux-desktop -D packages
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh run download "$RUN_ID" -n linux-desktop -D packages
       - name: Install into a disposable OS
         run: |
           cp packages/*.deb packages/app.deb

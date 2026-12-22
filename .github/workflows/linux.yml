@@ -1,9 +1,6 @@
 name: Linux desktop
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/linux-build]
-    paths-ignore: ['scripts/ada/**', '.github/workflows/ada-linux.yml', '*.md']
 permissions:
   contents: read
 jobs:

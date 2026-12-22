@@ -6,8 +6,6 @@ on:
         description: Linux desktop workflow run
         required: true
         type: string
-  push:
-    branches: [codex/mint-check]
 permissions:
   contents: read
   actions: read
@@ -31,14 +29,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
         run: |
-          run_id=$RUN_ID
-          if [ -z "$run_id" ]; then
-            run_id=$(gh run list --branch codex/linux-build --limit 10 --json databaseId,workflowName --jq '[.[] | select(.workflowName=="Linux desktop")][0].databaseId')
-          fi
-          [[ "$run_id" =~ ^[0-9]+$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           for i in {1..80}; do
-            status=$(gh run view "$run_id" --json status --jq .status)
-            if gh run download "$run_id" -n linux-desktop -D packages; then exit 0; fi
+            status=$(gh run view "$RUN_ID" --json status --jq .status)
+            if gh run download "$RUN_ID" -n linux-desktop -D packages; then exit 0; fi
             if [ "$status" = completed ]; then exit 1; fi
             sleep 12
           done

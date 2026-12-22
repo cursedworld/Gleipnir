@@ -1,9 +1,6 @@
 name: Linux CUDA SM89
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/linux-build]
-    paths: ['scripts/ada/**', '.github/workflows/ada-linux.yml']
 permissions:
   contents: read
 jobs:
