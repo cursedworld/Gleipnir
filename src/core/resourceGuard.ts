@@ -1,3 +1,4 @@
+import { cpuReserve } from "./cpu";
 export interface Resources {
   cpuPct?: number | null;
   diskReadMb?: number | null;
@@ -19,6 +20,7 @@ export interface Resources {
 
 export interface MemoryLimits {
   provider?: string;
+  cpu?: import("./cpu").CpuOptions;
   minRamMiB?: number;
   // null follows the active Strata reserve. Zero disables only the GPU check.
   minVramMiB?: number | null;
@@ -40,7 +42,7 @@ export function vramThreshold(limits: MemoryLimits): number {
 }
 
 export function launchBudget(memory: Resources, limits: MemoryLimits, managed: boolean) {
-  const ram = limits.provider === "basalt"
+  const ram = limits.provider === "cpu" ? cpuReserve(limits) : limits.provider === "basalt"
     ? Math.max(4096, limits.minRamMiB ?? 8192) + 2048
     : Math.max(2048, limits.minRamMiB ?? 8192);
   const gpu = managed && limits.provider !== "cpu" ? vramThreshold(limits) : 0;

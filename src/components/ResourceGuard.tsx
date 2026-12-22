@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { cpuBudget, cpuReserve } from "../core/cpu";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { criticalMemory, launchBudget, VRAM_PRESETS, vramReserve, vramThreshold } from "../core/resourceGuard";
 import { useAppStore } from "../store/appStore";
@@ -13,6 +14,20 @@ export function ResourceGuard() {
   const active = status.state === "ready" || status.state === "starting";
   const managed = model.provider === "basalt" || model.provider === "strata";
   const budget = resources && launchBudget(resources, model, managed);
+  const cpu = model.provider==="cpu";
+  const [size,setSize] = useState<number>();
+  useEffect(()=>{
+    let cancelled=false;
+    setSize(undefined);
+    if(cpu && model.scriptPath) void useAppStore.getState().bridge.fsStat(model.scriptPath)
+      .then(file=>{if(!cancelled && file.is_file) setSize(file.size);})
+      .catch(()=>{ /* Launch reports unavailable files. */ });
+    return ()=>{cancelled=true;};
+  },[cpu,model.scriptPath]);
+  const minRam=cpu?cpuReserve(model):model.minRamMiB;
+  const required=cpu && size ? cpuBudget(model,size) : undefined;
+  const blocked=required && resources && resources.ramFree<required
+    ? `RAM ${resources.ramFree} / ${required} MiB` : budget?.blocked;
   const reserve = vramReserve(model);
   const threshold = vramThreshold(model);
   const critical = resources && criticalMemory(resources, managed && threshold > 0);
@@ -31,10 +46,10 @@ export function ResourceGuard() {
         <strong>{t("guard.title")}</strong>
         <button className="icon-btn" title={t("app.refresh")} onClick={() => void refresh()}>↻</button>
       </div>
-      {resources?.gpuName && <div className="muted">
+      {!cpu && resources?.gpuName && <div className="muted">
         {resources.gpuName}{resources.computeCapability && ` · SM ${resources.computeCapability}`}
       </div>}
-      <div className="guard-stats">
+      <div className="guard-stats" style={cpu?{gridTemplateColumns:"1fr"}:undefined}>
         {(["ram", "vram"] as const).map((name) => {
           const free = resources?.[`${name}Free`];
           const total = resources?.[`${name}Total`];
@@ -47,11 +62,13 @@ export function ResourceGuard() {
               <div className="guard-value mono">
                 {free != null && total ? `${(free/1024).toFixed(1)} / ${(total/1024).toFixed(1)} GiB` : "—"}
               </div>
-              <meter min={0} max={total || 1} value={free ?? 0} low={gpu ? threshold : model.minRamMiB} optimum={total || 1} />
+              <meter min={0} max={total || 1} value={free ?? 0} low={gpu ? threshold : minRam} optimum={total || 1} />
               {!gpu ? (
                 <label className="guard-min">
-                  {t("guard.min")}
-                  <select value={model.minRamMiB} onChange={(e) => void change({ minRamMiB: Number(e.target.value) })}>
+                  {t(cpu?"cpu.reserve":"guard.min")}
+                  <select value={minRam} onChange={(e) => void change(cpu
+                    ? {cpu:{...model.cpu??{numa:"auto",threads:0},reserveMiB:Number(e.target.value)}}
+                    : {minRamMiB:Number(e.target.value)})}>
                     {[2, 4, 6, 8, 12, 16, 24, 32].map((n) =>
                       <option key={n} value={n * 1024}>{n} GiB</option>)}
                   </select>
@@ -94,11 +111,11 @@ export function ResourceGuard() {
           </select>
         </label>
       )}
-      <div className="muted">{t("guard.explain")}</div>
+      <div className="muted">{cpu ? required ? t("cpu.estimate",{size:label(required)}) : t("cpu.guard") : t("guard.explain")}</div>
       <div role="status" className="guard-warning">
         {alert || (active
           ? critical ? t("guard.critical") : status.launchedEcoMode ? t("guard.ecoActive") : ""
-          : budget?.blocked ? t("guard.blocked", { reason: budget.blocked })
+          : blocked ? t("guard.blocked", { reason: blocked })
           : budget?.reduce ? t("guard.eco", { size: label(vramReserve(model, true)) }) : "")}
       </div>
     </section>

@@ -225,7 +225,7 @@ export const ModelTab: React.FC = () => {
           >
             {models.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.name} ({m.provider==="cpu" ? "CPU" : m.provider === "strata" ? "Strata" : m.provider === "basalt" ? "Basalt" : "API"})
+                {m.name} ({m.provider==="cpu" ? "GGUF" : m.provider === "strata" ? "Strata" : m.provider === "basalt" ? "Basalt" : "API"})
               </option>
             ))}
           </select>
@@ -444,6 +444,7 @@ export const ModelTab: React.FC = () => {
             <button
               className="btn btn-primary btn-xs"
               disabled={
+                (modelSettings.provider==="cpu" && !modelSettings.scriptPath) ||
                 setup.running || busyAction !== null ||
                 modelStatus.state === "starting" ||
                 modelStatus.state === "ready"

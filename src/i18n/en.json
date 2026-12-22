@@ -2,6 +2,9 @@
   "cpu": {
     "hardware": "Physical cores: {{cores}} · Sockets: {{sockets}} · NUMA: {{nodes}}",
     "select": "Choose a GGUF file using the pencil button",
+    "reserve": "RAM reserve",
+    "estimate": "Estimated free RAM needed for GGUF, buffers, context and reserve: {{size}}.",
+    "guard": "The CPU profile reserves RAM for other apps. GPU memory is ignored.",
     "peak": "Peak system RAM",
     "threads": "CPU threads",
     "auto": "Auto ({{n}})",

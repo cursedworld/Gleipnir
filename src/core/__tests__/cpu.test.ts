@@ -38,6 +38,15 @@ describe("CPU desktop without inference",()=>{
     expect(isPathInsideWorkspace("","/etc")).toBe(false);
   });
 
+  it("keeps the CPU reserve separate from GPU startup settings on an 8 GiB host",()=>{
+    const low={...memory,ramTotal:8192,ramFree:6800};
+    const small={...config,minRamMiB:8192,minVramMiB:8192,maxContext:4096};
+    expect(launchBudget(low,small,true).blocked).toBe("");
+    expect(cpuLaunch(small,cpu,low,2*1024**3).scriptPath).toBe(cpu.server);
+    expect(()=>cpuLaunch({...small,cpu:{threads:0,numa:"auto",reserveMiB:4096}},cpu,low,2*1024**3)).toThrow(/RAM/);
+    expect(launchBudget(low,{...small,provider:"strata"},true).blocked).toContain("VRAM");
+  });
+
   it("blocks an occupied port before adopting a different model",async()=>{
     const manager=new ModelManager({fetch:async()=>Response.json({data:[{id:"other"}]})} as unknown as HostBridge,config);
     expect((await manager.start()).error).toContain("port in use");

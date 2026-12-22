@@ -7,7 +7,17 @@ export interface CpuInfo {
 }
 export interface CpuOptions {
   threads:number;
+  reserveMiB?:number;
   numa:"auto"|"first"|"off";
+}
+
+export function cpuReserve(config:Pick<ModelConfig,"cpu">) {
+  const reserve=config.cpu?.reserveMiB;
+  return Number.isSafeInteger(reserve) ? Math.max(2048,reserve!) : 2048;
+}
+
+export function cpuBudget(config:Pick<ModelConfig,"cpu"|"maxContext">,size:number) {
+  return Math.ceil(size/1048576)+1024+Math.ceil((config.maxContext??8192)/4)+cpuReserve(config);
 }
 
 export function cpuThreads(cpu:CpuInfo, options?:CpuOptions) {
@@ -30,7 +40,7 @@ export function cpuLaunch(config:ModelConfig, cpu:CpuInfo, memory:Resources, siz
   const context=config.maxContext??8192;
   if (!Number.isSafeInteger(context) || context<1024 || context>1048576) throw Error("Invalid context");
   // Estimate weights + compute buffers + KV. Runtime guard remains active for architecture-specific peaks.
-  const required=Math.ceil(size/1048576)+1024+Math.ceil(context/4)+Math.max(2048,config.minRamMiB??8192);
+  const required=cpuBudget(config,size);
   if(memory.ramFree<required) throw Error(`Memory guard — CPU: RAM ${memory.ramFree} / ${required} MiB`);
   const threads=String(cpuThreads(cpu,config.cpu));
   const args=["--model",model,"--host","127.0.0.1","--port",port,"--n-gpu-layers","0",
