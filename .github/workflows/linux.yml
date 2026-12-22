@@ -15,6 +15,7 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_PROFILE_RELEASE_PANIC: 'unwind'
       CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +45,14 @@ jobs:
             /usr/local/cargo/registry
             src-tauri/target/release
           key: linux-bookworm-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --lib
+      - name: Stage portable LSP resources for both tests and packages
+        run: |
+          dir=src-tauri/target/release/lsp
+          mkdir -p "$dir/server/lib" "$dir/typescript"
+          cp node_modules/typescript-language-server/lib/cli.mjs "$dir/server/lib/"
+          cp node_modules/typescript-language-server/package.json node_modules/typescript-language-server/LICENSE "$dir/server/"
+          cp -r node_modules/typescript/lib node_modules/typescript/package.json node_modules/typescript/*.txt "$dir/typescript/"
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --release --lib
       - run: bash scripts/linux/package.sh
       - name: Install and reinstall Debian package in container
         run: |
