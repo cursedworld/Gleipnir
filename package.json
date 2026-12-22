@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"src-tauri/target/**\"",
     "cli": "tsx scripts/agent-cli.ts"
   },
   "dependencies": {
