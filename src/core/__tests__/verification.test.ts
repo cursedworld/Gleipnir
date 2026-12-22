@@ -5,6 +5,7 @@ import path from "node:path";
 import { NodeBridge } from "../../../scripts/nodeBridge";
 import { describe, expect, it, vi } from "vitest";
 import { createVerifier, detectChecks, type VerificationMode } from "../verification";
+import type { HostBridge } from "../bridge";
 import type { ToolContext } from "../tools/types";
 
 function setup(mode: VerificationMode = "repair", url = "http://localhost:8090") {
@@ -168,4 +169,21 @@ it("uses only safe standalone C++ names and never requests repairs without proje
   expect(await verify(ctx,true,async()=>{})).toBeUndefined();
   expect(commands).toHaveLength(1);
   expect(states).toEqual(["syntaxFailed"]);
+});
+
+it("resolves monorepo parent lockfiles for nested package.json", async () => {
+  const files = new Map<string, string>([
+    ["/repo/pnpm-lock.yaml", "lockfileVersion: 9"],
+    ["/repo/packages/web/package.json", JSON.stringify({ scripts: { test: "vitest run" } })],
+  ]);
+  const bridge = {
+    fsStat: async (p: string) => {
+      const k = p.replace(/\\/g, "/");
+      return { exists: files.has(k), is_file: files.has(k), is_dir: false, size: 1, modified_ms: 0 };
+    },
+    fsReadText: async (p: string) => ({ content: files.get(p.replace(/\\/g, "/")) ?? "", total_lines: 1 }),
+    fsListDir: async () => [],
+  } as unknown as HostBridge;
+  const checks = await detectChecks(bridge, "/repo", ["packages/web/src/app.ts"]);
+  expect(checks.some(c => c.command === "pnpm run test")).toBe(true);
 });

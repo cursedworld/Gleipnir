@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 version=$(node -p "require('./package.json').version")
 dir=src-tauri/target/release
 arch=$(dpkg --print-architecture)
@@ -12,8 +13,9 @@ case "$arch" in
   arm64|riscv64) cpu=cpu-package-$arch ;;
   *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
 esac
-python3 scripts/linux/check_arch.py "$arch" "$dir/gleipnir" "src-tauri/target/$cpu/llama-server"
+python3 scripts/linux/check_arch.py "$arch" "$dir/gleipnir" "src-tauri/target/$cpu/llama-server" "src-tauri/target/$cpu"/*.so*
 root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
 lib=$root/usr/lib/gleipnir
 mkdir -p "$lib" "$root/usr/bin" "$root/usr/share/applications" "$root/DEBIAN" dist-linux
 install -m755 "$dir/gleipnir" "$root/usr/bin/"
@@ -57,10 +59,15 @@ if [[ "${CROSS_RISCV:-}" == 1 ]]; then
 else
   ldd "$root/usr/bin/gleipnir" > "$dir/app-deps"
   LD_LIBRARY_PATH="$lib/cpu" ldd "$lib/cpu/llama-server" > "$dir/cpu-deps"
+  for plugin in "$lib/cpu"/libggml-cpu-*.so; do
+    if [[ -f "$plugin" ]]; then
+      LD_LIBRARY_PATH="$lib/cpu" ldd "$plugin" >> "$dir/cpu-deps"
+    fi
+  done
 fi
 cat "$dir/"*-deps
 if grep -q 'not found' "$dir/"*-deps; then exit 1; fi
 dpkg-deb -Zxz --root-owner-group --build "$root" "dist-linux/gleipnir_${version}_$arch.deb"
 if [[ "$arch" != amd64 ]]; then exit 0; fi
-tar -C "$root" -czf dist-linux/rootfs.tar.gz usr
+tar --owner=0 --group=0 -C "$root" -czf dist-linux/rootfs.tar.gz usr
 sed -e "s/@version@/$version/" -e "s/@digest@/$(sha256sum dist-linux/rootfs.tar.gz | cut -d' ' -f1)/" scripts/linux/PKGBUILD.in > dist-linux/PKGBUILD

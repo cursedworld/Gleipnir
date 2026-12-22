@@ -185,3 +185,19 @@ it("measures a turn separately from chat age without adding tokens or mixing mod
   expect(summarizeUsage(sessions).total).toBe(360);
   expect(duration(59999)).toBe("00:59");
 });
+
+it("skips a corrupted archive file without breaking /stats and excludes worker rows from finishTask", async () => {
+  const { files, bridge } = memory();
+  const archive = new UsageArchive(bridge);
+  const chat = createEmptyConversation("Z:/");
+  await archive.record(chat, "a", sample, { worker: { key: "w1", name: "Helper" } }, now);
+  await archive.record(chat, "a", sample, undefined, now);
+  await archive.finishTask(chat.id, "a", 12000, "2026-12-21");
+  files.set("fixture/usage-v1/corrupt.json", "{not-json");
+  const sessions = await new UsageArchive(bridge).read([], async () => null, new AbortController().signal);
+  expect(sessions).toHaveLength(1);
+  const workerRow = sessions[0].rows.find(r => r.worker);
+  const mainRow = sessions[0].rows.find(r => !r.worker);
+  expect(workerRow?.longestTaskMs).toBeUndefined();
+  expect(mainRow?.longestTaskMs).toBe(12000);
+});

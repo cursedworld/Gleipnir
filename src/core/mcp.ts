@@ -26,6 +26,7 @@ interface PendingRpc {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  cleanup?: () => void;
 }
 
 interface ServerRuntime {
@@ -40,6 +41,7 @@ interface ServerRuntime {
   nextId: number;
   pending: Map<number, PendingRpc>;
   httpSessionId?: string;
+  needsRefresh?: boolean;
 }
 
 const INIT_TIMEOUT_MS = 90_000;
@@ -52,19 +54,27 @@ function isHttpEntry(entry: McpServerConfigEntry): boolean {
 
 // SSE servers can keep the connection open after replying. Stop on the
 // matching response and discard notifications / server-initiated requests.
-export async function readRpcResponse(res: Response, id: unknown): Promise<unknown> {
+export async function readRpcResponse(res: Response, id: unknown, signal?: AbortSignal): Promise<unknown> {
   const reader = res.body?.getReader();
   if (!reader) throw Error("Missing MCP response");
+  const onAbort = () => { void reader.cancel().catch(() => {}); };
+  if (signal?.aborted) {
+    onAbort();
+    throw Error("Cancelled");
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
   const decoder = new TextDecoder();
   let text = "", size = 0;
   let sse = res.headers.get("content-type")?.includes("text/event-stream");
   function response(raw: string) {
-    const msg = JSON.parse(raw);
+    let msg: { id?: unknown; method?: unknown; result?: unknown; error?: unknown } | undefined;
+    try { msg = JSON.parse(raw); } catch { return undefined; }
     if (msg && typeof msg === "object" && !("method" in msg) && msg.id === id &&
         ("result" in msg || "error" in msg)) return msg;
   }
   try {
     for (;;) {
+      signal?.throwIfAborted();
       const {value, done} = await reader.read();
       size += value?.byteLength ?? 0;
       if (size > 16*1024*1024) throw Error("MCP response exceeds 16 MiB");
@@ -88,6 +98,7 @@ export async function readRpcResponse(res: Response, id: unknown): Promise<unkno
       }
     }
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     void reader.cancel().catch(()=>{});
   }
 }
@@ -246,15 +257,20 @@ export class McpHub {
       return;
     }
 
-    if (msg?.method === "notifications/tools/list_changed" && rt.status === "ready") {
-      // Invalidate immediately, including approvals waiting in an open dialog.
-      rt.status = "starting";
-      this.notify();
-      void this.refreshTools(rt).catch(err => {
-        if (this.servers.get(rt.name) === rt && rt.status === "starting") {
-          rt.status = "error"; rt.error = String(err); this.notify();
-        }
-      });
+    if (msg?.method === "notifications/tools/list_changed") {
+      if (rt.status === "ready") {
+        // Invalidate immediately, including approvals waiting in an open dialog.
+        rt.status = "starting";
+        rt.needsRefresh = false;
+        this.notify();
+        void this.refreshTools(rt).catch(err => {
+          if (this.servers.get(rt.name) === rt && rt.status === "starting") {
+            rt.status = "error"; rt.error = String(err); this.notify();
+          }
+        });
+      } else if (rt.status === "starting") {
+        rt.needsRefresh = true;
+      }
     }
     if (!msg || typeof msg !== "object" || "method" in msg) return;
     if (typeof msg.id === "number") {
@@ -262,6 +278,7 @@ export class McpHub {
       if (!pending) return;
       rt.pending.delete(msg.id);
       clearTimeout(pending.timer);
+      pending.cleanup?.();
       if (msg.error) {
         pending.reject(
           new Error(`MCP error ${msg.error.code ?? ""}: ${msg.error.message ?? "Unknown error"}`),
@@ -277,12 +294,16 @@ export class McpHub {
     payload: Record<string, unknown>,
     timeoutMs: number,
     expectResponse: boolean,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const url = rt.config.url?.trim();
     if (!url) throw new Error(`MCP HTTP server '${rt.name}' has no url`);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onAbort = () => controller.abort(signal?.reason);
+    if (signal?.aborted) controller.abort(signal.reason);
+    else signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
@@ -314,13 +335,14 @@ export class McpHub {
         return undefined;
       }
 
-      const msg = await readRpcResponse(res, payload.id) as {result?:unknown;error?:{code?:number;message?:string}};
+      const msg = await readRpcResponse(res, payload.id, controller.signal) as {result?:unknown;error?:{code?:number;message?:string}};
       if (msg?.error) {
         throw new Error(`MCP error ${msg.error.code ?? ""}: ${msg.error.message ?? "Unknown error"}`);
       }
       return msg?.result;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -329,7 +351,9 @@ export class McpHub {
     method: string,
     params?: Record<string, unknown>,
     timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+    signal?: AbortSignal,
   ): Promise<unknown> {
+    signal?.throwIfAborted();
     const id = rt.nextId++;
     const payloadObj: Record<string, unknown> = {
       jsonrpc: "2.0",
@@ -339,22 +363,34 @@ export class McpHub {
     };
 
     if (rt.transport === "http") {
-      return this.sendHttpRpc(rt, payloadObj, timeoutMs, true);
+      return this.sendHttpRpc(rt, payloadObj, timeoutMs, true, signal);
     }
 
     const payload = JSON.stringify(payloadObj);
     const promise = new Promise<unknown>((resolve, reject) => {
+      const onAbort = () => {
+        const pending = rt.pending.get(id);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        rt.pending.delete(id);
+        pending.cleanup?.();
+        reject(new Error(`MCP request '${method}' to '${rt.name}' cancelled`));
+      };
+      const cleanup = () => signal?.removeEventListener("abort", onAbort);
       const timer = setTimeout(() => {
         rt.pending.delete(id);
+        cleanup();
         reject(new Error(`MCP request '${method}' to '${rt.name}' timed out after ${Math.round(timeoutMs / 1000)}s`));
       }, timeoutMs);
-      rt.pending.set(id, { resolve, reject, timer });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      rt.pending.set(id, { resolve, reject, timer, cleanup });
     });
 
     void this.bridge.mcpSend(rt.name, payload).catch(error => {
       const pending = rt.pending.get(id);
       if (!pending) return;
       clearTimeout(pending.timer);
+      pending.cleanup?.();
       rt.pending.delete(id);
       pending.reject(error);
     });
@@ -466,7 +502,7 @@ export class McpHub {
         {
           protocolVersion: "2025-06-18",
           capabilities: {},
-          clientInfo: { name: "Gleipnir", version: "0.18.1" },
+          clientInfo: { name: "Gleipnir", version: "0.18.2" },
         },
         INIT_TIMEOUT_MS,
       );
@@ -485,6 +521,8 @@ export class McpHub {
   }
 
   private async refreshTools(rt: ServerRuntime) {
+    do {
+      rt.needsRefresh = false;
       const listRes = (await this.sendRequest(rt, "tools/list", {}, DEFAULT_RPC_TIMEOUT_MS)) as {
         tools?: Array<{
           name?: string;
@@ -502,15 +540,17 @@ export class McpHub {
           description: typeof t.description==="string" ? t.description : "",
           inputSchema: t.inputSchema,
         }));
-      rt.status = "ready";
-      rt.error = null;
-      this.notify();
+    } while (rt.needsRefresh && this.servers.get(rt.name) === rt && rt.status === "starting");
+    rt.status = "ready";
+    rt.error = null;
+    this.notify();
   }
 
   async callToolRich(
     serverName: string,
     toolName: string,
     args: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<ToolExecutionResult> {
     const rt = this.servers.get(serverName);
     if (!rt) {
@@ -531,6 +571,7 @@ export class McpHub {
         arguments: args,
       },
       CALL_TIMEOUT_MS,
+      signal,
     )) as {
       content?: Array<{
         type?: string;
@@ -670,7 +711,9 @@ function directTools(hub: Pick<McpHub, "callToolRich">, all: McpEntry[]): AgentT
       planAllowed: false,
       parameters: sanitizeMcpSchema(item.inputSchema),
       async execute(args, ctx) {
-        const rich = await hub.callToolRich(server, remoteTool, args);
+        const rich = ctx.signal
+          ? await hub.callToolRich(server, remoteTool, args, ctx.signal)
+          : await hub.callToolRich(server, remoteTool, args);
         ctx.emitEvent?.({ type: "mcp-used", server });
         return rich.images && rich.images.length > 0 ? rich : rich.text;
       },
@@ -796,7 +839,9 @@ export function createCallMcpTool(hub: Pick<McpHub, "callToolRich">): AgentTool 
       if (!serverName || !toolName) {
         return "Error: ServerName and ToolName are required.";
       }
-      const rich = await hub.callToolRich(serverName, toolName, toolArgs);
+      const rich = ctx.signal
+        ? await hub.callToolRich(serverName, toolName, toolArgs, ctx.signal)
+        : await hub.callToolRich(serverName, toolName, toolArgs);
       ctx.emitEvent?.({ type: "mcp-used", server: serverName });
       return rich.images && rich.images.length > 0 ? rich : rich.text;
     },

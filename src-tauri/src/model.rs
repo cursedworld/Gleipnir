@@ -1,11 +1,17 @@
+use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ModelExitEvent {
+    pub pid: u32,
+    pub code: Option<i32>,
+}
 
 #[cfg(not(windows))]
 use crate::shell::kill_process_tree;
@@ -80,9 +86,8 @@ impl ModelProcessState {
 
 impl ModelManager {
     pub fn stop_sync(&self) {
-        if let Ok(mut state) = self.inner.try_lock() {
-            state.stop();
-        }
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.stop();
     }
 }
 
@@ -156,7 +161,17 @@ pub fn build_model_command(script_path: &str, args: &[String]) -> Command {
             .is_some_and(|name| name == "llama-server")
             && let Some(dir) = script.parent()
         {
-            c.env("LD_LIBRARY_PATH", dir);
+            let mut paths = vec![dir.to_path_buf()];
+            if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                paths.extend(
+                    std::env::split_paths(&existing).filter(|p| !p.as_os_str().is_empty()),
+                );
+            }
+            if let Ok(joined) = std::env::join_paths(&paths) {
+                c.env("LD_LIBRARY_PATH", joined);
+            } else {
+                c.env("LD_LIBRARY_PATH", dir);
+            }
         }
         c.args(args);
         c
@@ -179,7 +194,7 @@ pub async fn model_start(
     args: Vec<String>,
     write_logs: Option<bool>,
 ) -> Result<u32, String> {
-    let mut guard = state.inner.lock().await;
+    let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
     if guard.pid.is_some() {
         return Err("A managed model is still running. Stop it before starting another.".into());
     }
@@ -238,24 +253,34 @@ pub async fn model_start(
     drop(guard);
 
     let inner_arc = state.inner.clone();
+    let app_wait = app.clone();
     tokio::spawn(async move {
         let status = child.wait().await;
+        let exit_code = status.as_ref().ok().and_then(|s| s.code());
         let exit_desc = match status {
             Ok(s) => format!("{:?}", s.code()),
             Err(e) => format!("wait error: {}", e),
+        };
+        let was_active = {
+            let mut guard = inner_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.pid == Some(pid) {
+                #[cfg(unix)]
+                kill_process_tree(pid);
+                guard.pid = None;
+                #[cfg(windows)]
+                guard.job.take();
+                true
+            } else {
+                false
+            }
         };
         if let Some(mut f) =
             log_path_wait.and_then(|path| OpenOptions::new().append(true).open(path).ok())
         {
             let _ = writeln!(f, "\n=== Model process exited (code: {}) ===", exit_desc);
         }
-        let mut guard = inner_arc.lock().await;
-        if guard.pid == Some(pid) {
-            #[cfg(unix)]
-            kill_process_tree(pid);
-            guard.pid = None;
-            #[cfg(windows)]
-            guard.job.take();
+        if was_active {
+            let _ = app_wait.emit("model-exit", ModelExitEvent { pid, code: exit_code });
         }
     });
 
@@ -264,7 +289,7 @@ pub async fn model_start(
 
 #[tauri::command]
 pub async fn model_stop(state: State<'_, ModelManager>) -> Result<bool, String> {
-    Ok(state.inner.lock().await.stop())
+    Ok(state.inner.lock().unwrap_or_else(|e| e.into_inner()).stop())
 }
 
 #[tauri::command]
@@ -273,7 +298,7 @@ pub async fn model_log_tail(
     lines: Option<usize>,
 ) -> Result<String, String> {
     let path = {
-        let guard = state.inner.lock().await;
+        let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.log_path.clone()
     };
     let log_path = match path {

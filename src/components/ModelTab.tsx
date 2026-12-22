@@ -174,11 +174,15 @@ export const ModelTab: React.FC = () => {
         ? activeProfile
         : (MODEL_TEMPLATES.find((x) => x.provider === mProvider) ?? MODEL_TEMPLATES[0]).defaults;
 
+    const canFirst = !!(hardware?.firstMask && hardware.firstCores > 0);
+    const savedCpu = mProvider === "cpu"
+      ? (cpu.numa === "first" && !canFirst ? { ...cpu, numa: "auto" as const } : cpu)
+      : undefined;
     const payload: Omit<LocalModelProfile, "id"> = {
       ...baseTemplate,
       name: cleanName,
       provider: mProvider,
-      cpu:mProvider==="cpu" ? cpu : undefined,
+      cpu: savedCpu,
       baseUrl: mBaseUrl.trim() || "http://127.0.0.1:8088/v1",
       scriptPath: mScriptPath.trim(),
       scriptArgs: mProvider === "basalt" ? [] : parsedArgs,
@@ -197,6 +201,9 @@ export const ModelTab: React.FC = () => {
     }
   };
 
+  const canFirstSocket = !!(hardware?.firstMask && hardware.firstCores > 0);
+  const effectiveCpu: CpuOptions =
+    cpu.numa === "first" && !canFirstSocket ? { ...cpu, numa: "auto" } : cpu;
   const statusLabel = t(`model.${modelStatus.state}`);
   const isStrata = modelSettings.provider === "strata";
   const vramPlan = computeVramPlan(modelSettings.maxContext, {
@@ -360,8 +367,8 @@ export const ModelTab: React.FC = () => {
               <label className="form-field">
                 {mProvider==="cpu" ? <>
                   <span>{t("cpu.threads")}</span>
-                  <input className="text-input" type="number" min={0} max={(cpu.numa==="first"?hardware?.firstCores:hardware?.logical)??1024}
-                    value={cpu.threads||""} placeholder={hardware ? t("cpu.auto",{n:cpuThreads(hardware,{...cpu,threads:0})}) : "Auto"}
+                  <input className="text-input" type="number" min={0} max={(effectiveCpu.numa==="first"?hardware?.firstCores:hardware?.logical)??1024}
+                    value={cpu.threads||""} placeholder={hardware ? t("cpu.auto",{n:cpuThreads(hardware,{...effectiveCpu,threads:0})}) : "Auto"}
                     onChange={e=>setCpu({...cpu,threads:Number(e.target.value)})}/>
                 </> : mProvider === "basalt" ? <>
                   <span>{t("models.basaltPack")}</span>
@@ -399,7 +406,7 @@ export const ModelTab: React.FC = () => {
               <select className="text-input" value={cpu.numa}
                 onChange={e=>setCpu({...cpu,threads:0,numa:e.target.value as CpuOptions["numa"]})}>
                 <option value="auto">{t("cpu.all")}</option>
-                <option value="first" disabled={!hardware?.firstMask}>{t("cpu.first")}</option>
+                <option value="first" disabled={!canFirstSocket}>{t("cpu.first")}</option>
                 <option value="off">{t("cpu.os")}</option>
               </select>
               {hardware && <small>{t("cpu.hardware",{...hardware})} · {cpuLabel(hardware)}</small>}

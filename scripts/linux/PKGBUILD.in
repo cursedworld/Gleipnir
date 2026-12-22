@@ -9,5 +9,5 @@ options=('!strip' '!debug')
 source=('rootfs.tar.gz')
 sha256sums=('@digest@')
 package() {
-  cp -a "$srcdir/usr" "$pkgdir/"
+  cp -a --no-preserve=ownership "$srcdir/usr" "$pkgdir/"
 }

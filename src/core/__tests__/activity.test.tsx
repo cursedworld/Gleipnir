@@ -160,7 +160,7 @@ describe("activity disclosure", () => {
     await edits.written("c:\\ws\\Main.rs");
     release({ added: 100, removed: 0, partial: false });
     await old;
-    expect(update).toHaveBeenCalledExactlyOnceWith({ count: 1, files: [expect.objectContaining({ path: "main.rs" })], lines: { added: 3, removed: 2, partial: false } });
+    expect(update).toHaveBeenCalledExactlyOnceWith({ count: 1, files: [expect.objectContaining({ path: "Main.rs" })], lines: { added: 3, removed: 2, partial: false } });
     await edits.written("C:/ws-other/main.rs");
     expect(probe).toHaveBeenCalledTimes(2);
     await edits.written("C:/ws/main.rs");

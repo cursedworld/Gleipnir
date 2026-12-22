@@ -1,3 +1,4 @@
+import { workspaceFileKey } from "../core/platform";
 import { editReport } from "../core/activity";
 import { memo, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -18,7 +19,7 @@ export const EditSummary = memo(function EditSummary({ changes }: { changes: Cha
   if (!files.length) return <button className="btn btn-secondary btn-xs" onClick={()=>open(id)}>
     {t("activity.otherChanges",{count:hidden})}
   </button>;
-  const displayed = new Set(files.map(file=>file.path));
+  const displayed = new Set(files.map(file=>workspaceFileKey(workspace,file.path)));
 
   async function undo(checkpoint: string) {
     const state = useAppStore.getState();
@@ -27,7 +28,7 @@ export const EditSummary = memo(function EditSummary({ changes }: { changes: Cha
     setMessage("");
     try {
       const api = checkpoints(workspace);
-      const rows = (await api.changes(checkpoint)).filter(row => displayed.has(row.path));
+      const rows = (await api.changes(checkpoint)).filter(row => displayed.has(workspaceFileKey(workspace,row.path)));
       if (rows.some(row => row.status === "conflict")) {
         setMessage(t("changes.locked"));
         open(checkpoint);

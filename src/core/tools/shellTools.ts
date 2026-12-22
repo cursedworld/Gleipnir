@@ -4,7 +4,8 @@ import { toolKey } from "../loopGuard";
 
 // One tracker per agent run. Only a real running process can enter the backoff.
 function shellPoller() {
-  const previous = new Map<string, { key: string; delay: number }>();
+  const previous = new Map<string, { key: string; delay: number; unchangedCount: number }>();
+  const MAX_UNCHANGED_POLLS = 10;
   return async (ctx: ToolContext, id?: string) => {
     const target = id ? "task:" + id : "list";
     const last = previous.get(target);
@@ -32,9 +33,10 @@ function shellPoller() {
       ctx.signal?.throwIfAborted();
       const key = signature();
       const unchanged = active() && last?.key === key;
-      if (active()) previous.set(target, { key, delay: unchanged ? Math.min(30000, last.delay * 2) : 2000 });
+      const unchangedCount = unchanged ? (last?.unchangedCount ?? 0) + 1 : 0;
+      if (active()) previous.set(target, { key, delay: unchanged ? Math.min(30000, last.delay * 2) : 2000, unchangedCount });
       else previous.delete(target);
-      return { rows, unchanged, pendingPoll: active() };
+      return { rows, unchanged, pendingPoll: active() && unchangedCount < MAX_UNCHANGED_POLLS };
     } finally {
       clearTimeout(timer);
       ctx.signal?.removeEventListener("abort", wake);

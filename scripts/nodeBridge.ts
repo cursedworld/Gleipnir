@@ -77,7 +77,15 @@ export class NodeBridge implements HostBridge {
   private modelPid: number | null = null;
 
   constructor(dataDir?: string) {
-    this.dataDir = dataDir ?? path.join(os.homedir(), "AppData", "Roaming", "com.denis.gleipnir");
+    if (dataDir) {
+      this.dataDir = dataDir;
+    } else if (process.platform === "win32") {
+      this.dataDir = path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "com.denis.gleipnir");
+    } else if (process.platform === "darwin") {
+      this.dataDir = path.join(os.homedir(), "Library", "Application Support", "com.denis.gleipnir");
+    } else {
+      this.dataDir = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "com.denis.gleipnir");
+    }
   }
 
   async getHomeDir(): Promise<string> {
@@ -90,6 +98,10 @@ export class NodeBridge implements HostBridge {
   }
 
   async fsReadText(filePath: string, startLine?: number, endLine?: number): Promise<ReadTextResult> {
+    const stat = await fsp.stat(filePath);
+    if (stat.size > 32 * 1024 * 1024) {
+      throw new Error(`Cannot read '${filePath}': file exceeds 32 MiB limit`);
+    }
     const buf = await fsp.readFile(filePath);
     if (isBinaryBuffer(buf)) {
       throw new Error(`Cannot read '${filePath}': file appears to be binary (contains NUL byte)`);
@@ -134,14 +146,20 @@ export class NodeBridge implements HostBridge {
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
     if (atomic) {
       if (!overwrite || append) throw new Error("Atomic writes require overwrite without append");
+      const existingMode = exists && process.platform !== "win32"
+        ? (await fsp.stat(filePath)).mode & 0o777
+        : null;
       const temp = path.join(path.dirname(filePath), `.gleipnir-${crypto.randomUUID()}.tmp`);
-      const file = await fsp.open(temp, "wx");
+      const file = await fsp.open(temp, "wx", 0o600);
       try {
         try {
           await file.writeFile(content, "utf8");
           await file.sync();
         } finally {
           await file.close();
+        }
+        if (existingMode !== null) {
+          await fsp.chmod(temp, existingMode);
         }
         if (expected!==undefined && await fsp.readFile(filePath,"utf8")!==expected)
           throw Error("Patch conflict. Re-analyze the file.");
@@ -183,6 +201,7 @@ export class NodeBridge implements HostBridge {
   }
 
   async insideWorkspace(root:string, target:string) {
+    if (target.split(/[\\/]/).includes("..")) return false;
     const base = await fsp.realpath(root);
     let current = path.resolve(target);
     for (;;) {
@@ -451,12 +470,17 @@ export class NodeBridge implements HostBridge {
     const batch = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
     if (batch && [command,...args].some(v=>/[%!&|<>^"\r\n]/.test(v))) throw Error("Unsafe batch argument");
     const proc = batch
-        ? spawn("cmd.exe", ["/d", "/c", command, ...args], {
-            cwd: cwd || undefined,
-            env: { ...process.env, ...(env ?? {}) },
-            windowsHide: true,
-            stdio: ["pipe", "pipe", "pipe"],
-          })
+        ? (() => {
+            const joined = args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ");
+            const cmdLine = joined ? `""${command}" ${joined}"` : `""${command}""`;
+            return spawn("cmd.exe", ["/d", "/s", "/c", cmdLine], {
+              cwd: cwd || undefined,
+              env: { ...process.env, ...(env ?? {}) },
+              windowsVerbatimArguments: true,
+              windowsHide: true,
+              stdio: ["pipe", "pipe", "pipe"],
+            });
+          })()
         : spawn(command, args, {
             detached:process.platform!=="win32",
             cwd: cwd || undefined,
@@ -474,7 +498,7 @@ export class NodeBridge implements HostBridge {
     proc.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       if (this.mcpProcs.get(id) !== proc) return;
       buf += chunk;
-      if (buf.length > 16777216) { proc.kill(); return; }
+      if (buf.length > 16777216) { if (proc.pid) killTree(proc.pid); else proc.kill(); return; }
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {
@@ -523,9 +547,44 @@ export class NodeBridge implements HostBridge {
       "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits", "-i", "0",
     ], { timeout: 2000, windowsHide: true }).catch(() => null);
     const [free, total] = output?.stdout.trim().split(",").map(Number) ?? [];
+    let ramFree = Math.floor(os.freemem() / 1048576);
+    let ramTotal = Math.floor(os.totalmem() / 1048576);
+    if (process.platform === "linux") {
+      try {
+        const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
+        const avail = meminfo.match(/^MemAvailable:\s+(\d+)\s+kB/m)?.[1];
+        if (avail) ramFree = Math.floor(Number(avail) / 1024);
+        const cgLine = fs.readFileSync("/proc/self/cgroup", "utf8").match(/^0::(\/.*)$/m)?.[1] ?? "/";
+        const cgRoot = "/sys/fs/cgroup";
+        let dir = path.join(cgRoot, cgLine.replace(/^\/+/, ""));
+        while (dir.startsWith(cgRoot)) {
+          try {
+            const maxRaw = fs.readFileSync(path.join(dir, "memory.max"), "utf8").trim();
+            if (maxRaw !== "max") {
+              const maxBytes = Number(maxRaw);
+              const curBytes = Number(fs.readFileSync(path.join(dir, "memory.current"), "utf8").trim()) || 0;
+              let reclaim = 0;
+              try {
+                const statText = fs.readFileSync(path.join(dir, "memory.stat"), "utf8");
+                const m = statText.match(/^inactive_file\s+(\d+)/m);
+                if (m) reclaim = Number(m[1]) || 0;
+              } catch { /* ignore */ }
+              if (Number.isFinite(maxBytes)) {
+                ramTotal = Math.min(ramTotal, Math.floor(maxBytes / 1048576));
+                ramFree = Math.min(ramFree, Math.floor(Math.max(0, maxBytes - Math.max(0, curBytes - reclaim)) / 1048576));
+              }
+            }
+          } catch { /* ignore */ }
+          if (dir === cgRoot) break;
+          const parent = path.dirname(dir);
+          if (parent === dir) break;
+          dir = parent;
+        }
+      } catch { /* fallback to os.freemem() */ }
+    }
     return {
-      ramFree: Math.floor(os.freemem() / 1048576),
-      ramTotal: Math.floor(os.totalmem() / 1048576),
+      ramFree,
+      ramTotal,
       vramFree: Number.isFinite(free) ? free : null,
       vramTotal: Number.isFinite(total) ? total : null,
     };
@@ -536,6 +595,11 @@ export class NodeBridge implements HostBridge {
     if (!fs.existsSync(scriptPath)) {
       throw new Error(`Model launch script not found: ${scriptPath}`);
     }
+    const ext = path.extname(scriptPath).toLowerCase();
+    const isBatch = process.platform === "win32" && (ext === ".cmd" || ext === ".bat");
+    if (isBatch && [scriptPath, ...args].some(v => /[%!&|<>^"\r\n]/.test(v))) {
+      throw Error("Unsafe batch argument");
+    }
     this.logging = writeLogs === true;
     let logFd: number | "ignore" = "ignore";
     if (this.logging) {
@@ -544,28 +608,29 @@ export class NodeBridge implements HostBridge {
       logFd = fs.openSync(path.join(logsDir, "model.log"), "w");
     }
 
-    const ext = path.extname(scriptPath).toLowerCase();
     let proc: ChildProcess;
-    if (process.platform === "win32" && (ext === ".cmd" || ext === ".bat")) {
-      const joinedArgs = args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ");
-      if ([scriptPath,...args].some(v=>/[%!&|<>^"\r\n]/.test(v))) throw Error("Unsafe batch argument");
-      const cmdLine = joinedArgs ? `""${scriptPath}" ${joinedArgs}"` : `""${scriptPath}""`;
-      proc = spawn("cmd.exe", ["/d", "/s", "/c", cmdLine], {
-        cwd: path.dirname(scriptPath),
-        windowsVerbatimArguments: true,
-        windowsHide: true,
-        detached: true,
-        stdio: ["ignore", logFd, logFd],
-      });
-    } else {
-      proc = spawn(scriptPath, args, {
-        cwd: path.dirname(scriptPath),
-        windowsHide: true,
-        detached: true,
-        stdio: ["ignore", logFd, logFd],
-      });
+    try {
+      if (isBatch) {
+        const joinedArgs = args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ");
+        const cmdLine = joinedArgs ? `""${scriptPath}" ${joinedArgs}"` : `""${scriptPath}""`;
+        proc = spawn("cmd.exe", ["/d", "/s", "/c", cmdLine], {
+          cwd: path.dirname(scriptPath),
+          windowsVerbatimArguments: true,
+          windowsHide: true,
+          detached: true,
+          stdio: ["ignore", logFd, logFd],
+        });
+      } else {
+        proc = spawn(scriptPath, args, {
+          cwd: path.dirname(scriptPath),
+          windowsHide: true,
+          detached: true,
+          stdio: ["ignore", logFd, logFd],
+        });
+      }
+    } finally {
+      if (typeof logFd === "number") fs.closeSync(logFd);
     }
-    if (typeof logFd === "number") fs.closeSync(logFd);
     await once(proc, "spawn");
     proc.on("error", () => {});
     proc.unref();

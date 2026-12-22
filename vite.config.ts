@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
@@ -7,6 +7,9 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   define: { __LINUX__: JSON.stringify(process.platform === "linux") },
   plugins: [react()],
+  test: {
+    exclude: [...configDefaults.exclude, "src-tauri/target/**"],
+  },
   build: {
     chunkSizeWarningLimit: 6000,
   },

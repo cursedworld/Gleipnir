@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib, subprocess, sys, tarfile, zipfile
 
-import argparse, os, platform
+import argparse, os, platform, shutil
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--arch", choices=["amd64", "arm64", "riscv64"])
@@ -18,14 +18,21 @@ if sys.platform != "win32" and arch != native and not cross:
 stage = Path("src-tauri/target/cpu-stage")
 out = Path("src-tauri/target/cpu-package" + ("" if arch == "amd64" else "-" + arch))
 stage.mkdir(parents=True, exist_ok=True)
-out.mkdir(exist_ok=True)
+if out.exists():
+    shutil.rmtree(out)
+out.mkdir(parents=True, exist_ok=True)
 base = "https://github.com/ggml-org/llama.cpp/releases/download/b13586/llama-b13586-bin-"
 
 
 def fetch(name, digest, url=None):
     path = stage / name
     if not path.exists():
-        subprocess.run(["curl", "-fsSL", "--retry", "3", url or base + name, "-o", str(path)], check=True)
+        part = path.with_suffix(path.suffix + ".part")
+        subprocess.run(["curl", "-fsSL", "--retry", "3", url or base + name, "-o", str(part)], check=True)
+        if hashlib.sha256(part.read_bytes()).hexdigest() != digest:
+            part.unlink(missing_ok=True)
+            raise ValueError(f"Bad checksum for {path}")
+        os.replace(part, path)
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError(f"Bad checksum for {path}")
     return path
@@ -63,5 +70,9 @@ else:
                     (out / fn).unlink(missing_ok=True)
                     (out / fn).symlink_to(Path(item.linkname).name)
                 elif item.isfile():
-                    (out / fn).write_bytes(archive.extractfile(item).read())
+                    target = out / fn
+                    target.unlink(missing_ok=True)
+                    target.write_bytes(archive.extractfile(item).read())
     (out / "llama-server").chmod(0o755)
+    elf_files = [str(out / "llama-server"), *[str(p) for p in out.glob("*.so*") if not p.is_symlink()]]
+    subprocess.run([sys.executable, "scripts/linux/check_arch.py", arch, *elf_files], check=True)

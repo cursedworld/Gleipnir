@@ -41,6 +41,7 @@ export const SettingsModal: React.FC = () => {
   const [argsText, setArgsText] = useState(settings.model.scriptArgs.join(" "));
   const [rootsText, setRootsText] = useState(settings.skills.roots.join("\n"));
   const [saving, setSaving] = useState(false);
+  const [clusterBusy, setClusterBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [skillQuery, setSkillQuery] = useState("");
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -90,16 +91,41 @@ export const SettingsModal: React.FC = () => {
   });
 
   const handleSave = async () => {
+    const live = useAppStore.getState().settings;
+    const clampInt = (v: unknown, min: number, max: number, fallback: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fallback;
     const nextSettings: AppSettings = {
       ...draft,
-      memory: settings.memory,
-      cluster:draft.cluster && {...draft.cluster,nodes:draft.cluster.nodes.map(n=>({...n,
-        name:n.name.trim()||n.address,model:n.model.trim(),
-        projects:Object.fromEntries(Object.entries(n.projects).map(([key,policy])=>[key,{...policy,
-          names:policy.names.map(v=>v.trim()).filter(Boolean),files:policy.files.map(v=>v.trim()).filter(Boolean)}]))
-      }))},
+      models: live.models,
+      activeModelId: live.activeModelId,
+      projects: live.projects,
+      lastWorkspace: live.lastWorkspace,
+      memory: live.memory,
+      cluster:draft.cluster && {
+        ...draft.cluster,
+        nodes: (live.cluster?.nodes ?? draft.cluster.nodes).map(liveNode => {
+          const edited = draft.cluster?.nodes.find(n => n.id === liveNode.id) ?? liveNode;
+          return {
+            ...edited,
+            id: liveNode.id,
+            address: liveNode.address,
+            name: edited.name.trim() || liveNode.address,
+            model: edited.model.trim(),
+            slots: clampInt(edited.slots, 1, 8, 1),
+            context: clampInt(edited.context, 1024, 16384, 8192),
+            tokens: clampInt(edited.tokens, 1, 4096, 2048),
+            seconds: clampInt(edited.seconds, 1, 180, 160),
+            projects: Object.fromEntries(Object.entries(edited.projects).map(([key, policy]) => [key, {
+              ...policy,
+              names: policy.names.map(v => v.trim()).filter(Boolean),
+              files: policy.files.map(v => v.trim()).filter(Boolean),
+            }])),
+          };
+        }),
+      },
       model: {
         ...draft.model,
+        basaltModelPath: draft.model.basaltModelPath?.trim(),
         subagentMaxSteps: Math.max(
           5,
           Math.min(200, Math.floor(draft.model.subagentMaxSteps || 40)),
@@ -109,8 +135,8 @@ export const SettingsModal: React.FC = () => {
         scriptArgs: argsText.trim() ? argsText.trim().split(/\s+/) : [],
       },
       skills: {
-        ...settings.skills,
-        routing:{...settings.skills.routing,mode:routing?.mode??"suggest",remember:!!routing?.remember},
+        ...live.skills,
+        routing:{...live.skills.routing,mode:routing?.mode??"suggest",remember:!!routing?.remember},
         roots: rootsText
           .split(/\r?\n/)
           .map((l) => l.trim())
@@ -118,7 +144,7 @@ export const SettingsModal: React.FC = () => {
       },
     };
 
-    if (saving) return;
+    if (saving || clusterBusy) return;
     setSaving(true);
     setSaveError("");
     try {
@@ -134,11 +160,11 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => !saving && setOpen(false)}>
+    <div className="modal-backdrop" onClick={() => !saving && !clusterBusy && setOpen(false)}>
       <div className="modal-window" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3>{t("settings.title")}</h3>
-          <button className="icon-btn" disabled={saving} onClick={() => setOpen(false)}>
+          <button className="icon-btn" disabled={saving || clusterBusy} onClick={() => setOpen(false)}>
             ×
           </button>
         </div>
@@ -179,7 +205,8 @@ export const SettingsModal: React.FC = () => {
 
         <div className="modal-body">
           {section === "cluster" && <ClusterSettingsPane value={draft.cluster}
-            change={cluster=>setDraft(prev=>({...prev,cluster}))} />}
+            change={cluster=>setDraft(prev=>({...prev,cluster:typeof cluster==="function"?cluster(prev.cluster??{enabled:false,nodes:[]}):cluster}))}
+            onBusyChange={setClusterBusy} />}
           {section === "model" && (
             <div className="form-grid">
               {basalt && <SlotSelector value={draft.model.slotMode ?? "single"}
@@ -212,7 +239,7 @@ export const SettingsModal: React.FC = () => {
                   className="text-input"
                   value={basalt ? draft.model.basaltModelPath ?? "" : argsText}
                   onChange={(e) => basalt
-                    ? setDraft({ ...draft, model: { ...draft.model, basaltModelPath: e.target.value.trim() } })
+                    ? setDraft({ ...draft, model: { ...draft.model, basaltModelPath: e.target.value } })
                     : setArgsText(e.target.value)}
                 />
               </label>
@@ -1029,10 +1056,10 @@ export const SettingsModal: React.FC = () => {
 
         <div className="modal-footer">
           {saveError && <small role="alert" className="settings-error">{saveError}</small>}
-          <button className="btn btn-secondary" disabled={saving} onClick={() => setOpen(false)}>
+          <button className="btn btn-secondary" disabled={saving || clusterBusy} onClick={() => setOpen(false)}>
             {t("app.cancel")}
           </button>
-          <button className="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
+          <button className="btn btn-primary" disabled={saving || clusterBusy} onClick={() => void handleSave()}>
             {t("app.save")}
           </button>
         </div>

@@ -3,7 +3,7 @@ import type {HostBridge} from "./bridge";
 import {estimateTokens} from "./llm";
 import {planMcp} from "./mcp";
 import {eligibleRead, guardCatalog, toolVersion, type Access, type BoundTool} from "./mcpPolicy";
-import {digest, mcpId, rank, skillId, type MatchContext, type Role, type RouteItem, type RouteTrace, type SelectionMode} from "./routing";
+import {digest, hasToken, mcpId, rank, skillId, type MatchContext, type Role, type RouteItem, type RouteTrace, type SelectionMode} from "./routing";
 import {createSkillSearchTool,formatSkillsForPrompt,skillBudget,type SkillEntry} from "./skills";
 import {normalizedPath, toToolDefinition, type AgentTool} from "./tools/types";
 
@@ -43,7 +43,7 @@ export function createRoutes(input:RouteInputs):RouteFactory {
     const candidates=await Promise.all(allowedSkills().map(async s=>({
       ...s,id:skillId(s.name),version:await skillRevision(s)
     })));
-    const named = (name:string) => task.toLowerCase().includes("$"+name.toLowerCase());
+    const named = (name:string) => hasToken(task, "$"+name);
     const top=rank(candidates,context).filter(r=>!manual || (r.explicit && named(r.item.name))).slice(0,8);
     const budget=skillBudget(window,true);
     const first=top[0];
@@ -100,7 +100,7 @@ export function createRoutes(input:RouteInputs):RouteFactory {
         return {...structuredClone(entry),id,version};
       }));
       const entries=bound.filter((item):item is BoundTool=>!!item);
-      const ranked=rank(entries,context).filter(m=>!manual || task.includes(m.item.name));
+      const ranked=rank(entries,context).filter(m=>!manual || hasToken(task, m.item.name));
       const catalog=planMcp(entries,task,window,input.hub,ranked.map(r=>r.item));
       tools.push(...guardCatalog(catalog.tools,entries,{...input,role,report}));
       mcp=catalog.section;

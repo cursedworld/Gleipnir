@@ -16,6 +16,16 @@ export function SlotSelector({ value, onChange }: { value: SlotMode; onChange: (
     root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')[active]?.focus();
   }, [active]);
 
+  useEffect(() => {
+    if (active === null) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setActive(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [active]);
+
+  const currentIdx = Math.max(0, modes.indexOf(value));
   const close = () => {
     setActive(null);
     trigger.current?.focus();
@@ -23,7 +33,6 @@ export function SlotSelector({ value, onChange }: { value: SlotMode; onChange: (
   return <div className="form-field">
     <span id={id}>{t("workers.mode")}</span>
     <div className="policy-anchor slot-selector" ref={root}
-      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setActive(null); }}
       onKeyDown={event => {
         if (event.key === "Escape" && active !== null) {
           event.stopPropagation();
@@ -32,12 +41,13 @@ export function SlotSelector({ value, onChange }: { value: SlotMode; onChange: (
           event.preventDefault();
           const step = event.key === "ArrowDown" ? 1 : -1;
           setActive(event.key === "Home" ? 0 : event.key === "End" ? modes.length - 1 :
-            active === null ? modes.indexOf(value) : (active + step + modes.length) % modes.length);
+            active === null ? currentIdx : (active + step + modes.length) % modes.length);
         }
       }}>
       <button type="button" ref={trigger} aria-haspopup="menu" aria-expanded={active !== null}
         aria-labelledby={id+" "+id+"-value"} className={"text-input policy-trigger"+(active !== null ? " open" : "")}
-        onClick={() => setActive(active === null ? modes.indexOf(value) : null)}>
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => setActive(active === null ? currentIdx : null)}>
         <span id={id+"-value"}>{t("workers."+value)}</span><span className="policy-caret">⌄</span>
       </button>
       {active !== null && <div className="policy-popover" role="menu" aria-labelledby={id}>

@@ -34,7 +34,7 @@ function WorkerStatus({ worker }: { worker: WorkerInfo }) {
   const status = worker.state === "running" && phase ? phase : worker.state;
   return <span className="agent-state" data-phase={status}>
     {t("workers." + status)}
-    {remote && (remote.tokens??remote.generated)!=null && <span className="agent-count"> · {remote.tokens??remote.generated} tokens</span>}
+    {remote && (typeof (remote.tokens??remote.generated)==="number") && <span className="agent-count"> · {remote.tokens??remote.generated} tokens</span>}
     {status === "receiving" && !!count && <span className="agent-count"> · {t("workers.liveCount", { n: count })}</span>}
   </span>;
 }

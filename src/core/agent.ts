@@ -199,7 +199,7 @@ export interface RunAgentOptions {
   toolFilter?: (tool: AgentTool) => boolean;
   isSubagent?: boolean;
   turnId?: string;
-  onTasks?: (rows:TaskRow[])=>void;
+  onTasks?: (rows:TaskRow[], ephemeral?:boolean)=>void;
   cluster?: ClusterRuntime;
   bindQueue?: (queue?:TaskQueue)=>void;
   readPool?: RequestPool;
@@ -277,18 +277,28 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const cluster=opts.cluster;
   const target=(role:TaskRow["role"],name?:string)=>cluster&&chooseNode(cluster.nodes,opts.workspacePath,role,name);
   const queue=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
-    async (row,prompt,signal,propose,notify,patches)=>{
-      if(row.remote&&cluster)return remoteTask(cluster,opts.bridge,opts.workspacePath,row,prompt,signal,propose,notify,patches);
+    async (row,prompt,signal,propose,notify,patches,onApproved)=>{
+      if(row.remote&&cluster)return remoteTask(cluster,opts.bridge,opts.workspacePath,row,prompt,signal,propose,notify,patches,onApproved);
       const reads=new Map<string,string>();
+      const patchContext = row.role==="review" && patches.length
+        ? "\nProposed patches (untrusted): " + JSON.stringify(patches.map(p => ({
+            path: p.path,
+            before: p.before?.slice(0, 1500),
+            after: p.after?.slice(0, 1500),
+          }))).slice(0, 4200)
+        : "";
       const child=await runAgent({
         bridge:opts.bridge, llm:opts.llm, baseUrl:opts.baseUrl, model:opts.model,
         workspacePath:opts.workspacePath, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
-        mode:"plan",messages:[{role:"user",content:prompt+(row.role==="review"?await reviewerContext():"")}],signal,readPool,isSubagent:true,
+        mode:"plan",messages:[{role:"user",content:prompt+(row.role==="review"?await reviewerContext()+patchContext:"")}],signal,readPool,isSubagent:true,
         route:opts.route,routeRevision:opts.routeRevision,routeRole:row.role,task:prompt,
         worker:{tokens:row.limit.tokens,reads},
         usageWorker: { key: taskKey(row), name: row.name || row.role + " · " + row.id },
         ...observeWorker(taskKey(row), opts.onWorkerProgress, signal),
         maxSteps:Math.min(maxSteps,row.limit.steps),maxContext:Math.min(maxContext,row.limit.context),
+        temperature: opts.temperature, topP: opts.topP, topK: opts.topK, minP: opts.minP,
+        modelSupportsVision: opts.modelSupportsVision,
+        visionTokensPerImage: opts.visionTokensPerImage,
         autoCompactEnabled:false, intelligence:"off", reasoningEffort:"off",
         toolFilter:tool=>tool.name==="propose_patch" || (tool.readOnly && RESEARCH_TOOL_NAMES.has(tool.name)
           && !["lsp","read_url","search_web"].includes(tool.name)),
@@ -302,7 +312,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     },opts.onTasks??(()=>{}),opts.signal,undefined,opts.subagentMaxSteps?subagentMaxSteps:10,(role,name)=>{
       const node=target(role,name);
       return node ? assignment(node) : undefined;
-    });
+    },()=>Math.max(1,typeof opts.llm.slots==="function"?opts.llm.slots():2));
   opts.bindQueue?.(queue);
   const tools = buildToolList({
     mode: opts.mode,
@@ -373,11 +383,15 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       ? undefined
       : async ({ typeName, role, prompt, name }) => {
           const kind=/review|ревью|аудит/i.test(role)?"review":/analysis|анализ/i.test(role)?"analysis":"search";
-          if(queue&&typeName!=="self"&&target(kind,name)){
-            const id=queue.start(kind,prompt,[],role,name);
-            const [remote]=await queue.results(id);
-            if(remote.state!=="complete")throw Error(remote.report||remote.state);
-            return remote.report||"";
+          if(queue&&typeName!=="self"&&target(kind,name)&&prompt.length<=6000){
+            let id:string|undefined;
+            try{ id=queue.start(kind,prompt,[],role,name); }
+            catch(err){ if(!/Task limit reached/.test(String(err))) throw err; }
+            if(id){
+              const [remote]=await queue.results(id);
+              if(remote.state!=="complete")throw Error(remote.report||remote.state);
+              return remote.report||"";
+            }
           }
           const subId = `sub_${Date.now().toString(36)}_${++subagentSeq}`;
           emit({ type: "subagent-start", id: subId, name, role, typeName, prompt });
@@ -469,7 +483,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           return truncateToolResult(aggRes.content, SUBAGENT_RESULT_MAX_CHARS);
         },
     requestApproval: async (req) => {
-      if (req.kind !== "mcp" && opts.executionPolicy === "turbo") {
+      if (req.kind !== "mcp" && !req.untrusted && opts.executionPolicy === "turbo") {
         return "allow";
       }
       if (opts.executionPolicy === "auto") {
@@ -494,7 +508,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         }
       }
 
-      const scope = req.kind === "lsp" || req.kind === "verification" ? req.kind + ":" + req.detail : "";
+      const scope = req.kind === "lsp" || req.kind === "verification" ? req.kind + ":" + (req.scopeKey ?? req.detail) : "";
       if (scope && approvalState.scoped?.has(scope)) return "allow";
       const fullReq: ApprovalRequest = {
         ...req,
@@ -901,7 +915,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             try {
               if (!result && opts.signal?.aborted) throw new Error("Cancelled before execution.");
               if (result?.status === "rejected") throw result.reason;
-              await hooks(tc.name, normalizedArgs.Path, "before");
+              const hookTool = tc.name === "apply_proposal" ? "write_file" : tc.name;
+              const hookPath = tc.name === "apply_proposal"
+                ? queue?.proposalPath(String(normalizedArgs.Id ?? ""))
+                : normalizedArgs.Path;
+              await hooks(hookTool, hookPath, "before");
               opts.signal?.throwIfAborted();
               const rawResult = result ? result.value : await tool.execute(normalizedArgs, toolCtx);
               pendingPoll = typeof rawResult !== "string" && !!rawResult.pendingPoll &&
@@ -923,7 +941,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
                 isError = /^(?:Error:|Auto-learning is disabled)/.test(output);
               }
               if (!isError) {
-                const note = await hooks(tc.name, normalizedArgs.Path, "after");
+                const hookTool = tc.name === "apply_proposal" ? "write_file" : tc.name;
+                const hookPath = tc.name === "apply_proposal"
+                  ? queue?.proposalPath(String(normalizedArgs.Id ?? ""))
+                  : normalizedArgs.Path;
+                const note = await hooks(hookTool, hookPath, "after");
                 output += note;
                 if (note.includes("possible syntax error")) isError = true;
               }

@@ -23,11 +23,21 @@ def prepare(source, destination, engine):
         raise ValueError("Choose an unused .basalt output path")
     vocabulary = engine / "data/draft-vocab/qwen4-mtp.txt"
     draft.vocabulary(vocabulary)
-    if shutil.disk_usage(destination.parent).free < spec.draftSize + draft.HEAD_SIZE + (256 << 20):
+    if shutil.disk_usage(destination.parent).free < spec.draftSize + draft.HEAD_SIZE + (512 << 20):
         raise ValueError("Insufficient free space for the output and temporary data")
+    cp_bin = shutil.which("cp") or "/usr/bin/cp"
     with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+        probe_src = Path(folder) / ".link_probe"
+        probe_dst = Path(folder) / ".link_probe_dst"
+        probe_src.write_bytes(b"ok")
+        try:
+            os.link(probe_src, probe_dst)
+        except OSError as exc:
+            raise ValueError(f"Destination filesystem must support hard links: {exc}") from exc
+        probe_dst.unlink(missing_ok=True)
+        probe_src.unlink(missing_ok=True)
         tmp = Path(folder) / spec.file
-        subprocess.run(["/usr/bin/cp", "--reflink=auto", "--", str(source), str(tmp)], check=True)
+        subprocess.run([cp_bin, "--reflink=auto", "--", str(source), str(tmp)], check=True)
         tmp.chmod(0o600)
         with tmp.open("r+b", buffering=0) as stream:
             draft.update(stream, tmp, "draft", vocabulary, spec, inventory)

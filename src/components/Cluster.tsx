@@ -40,7 +40,7 @@ export function TransferDialog(){
 }
 
 const empty:ClusterSettings={enabled:false,nodes:[]};
-export function ClusterSettingsPane({value=empty,change}:{value?:ClusterSettings;change:(v:ClusterSettings)=>void}){
+export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:ClusterSettings;change:(v:ClusterSettings|((prev:ClusterSettings)=>ClusterSettings))=>void;onBusyChange?:(busy:boolean)=>void}){
   const label=useLabel();
   const root=useAppStore(s=>s.activeConversation.workspacePath);
   const [address,addressSet]=useState("");
@@ -49,14 +49,14 @@ export function ClusterSettingsPane({value=empty,change}:{value?:ClusterSettings
   const [busy,setBusy]=useState(false);
   const [error,fail]=useState("");
   async function run(action:()=>Promise<void>){
-    fail("");setBusy(true);
-    try{await action()}catch(e){fail(String(e))}finally{setBusy(false)}
+    fail("");setBusy(true);onBusyChange?.(true);
+    try{await action()}catch(e){fail(String(e))}finally{setBusy(false);onBusyChange?.(false)}
   }
   // Pair/revoke already changed the peer. Persist only the identity, leaving permissions in the draft.
   async function membership(transform:(nodes:ClusterNode[])=>ClusterNode[]){
     const s=useAppStore.getState();
     const saved=s.settings.cluster??empty;
-    change({...value,nodes:transform(value.nodes)});
+    change(prev=>({...prev,nodes:transform(prev.nodes)}));
     await s.updateSettings({...s.settings,cluster:{...saved,nodes:transform(saved.nodes)}});
   }
   const pair=async()=>{
@@ -89,8 +89,8 @@ export function ClusterSettingsPane({value=empty,change}:{value?:ClusterSettings
       <button className="btn btn-primary" disabled={busy||!address||!code||value.nodes.length>=5} onClick={()=>void run(pair)}>{label("Связать","Pair")}</button>
     </div>
     {error&&<small role="alert">{error}</small>}
-    {value.nodes.map(n=><NodeCard key={n.id} n={n} root={root} enabled={value.enabled}
-      update={patch=>change({...value,nodes:value.nodes.map(item=>item.id===n.id?{...item,...patch}:item)})}
+    {value.nodes.map(n=><NodeCard key={n.id} n={n} root={root} enabled={value.enabled} busy={busy}
+      update={patch=>change(prev=>({...prev,nodes:prev.nodes.map(item=>item.id===n.id?{...item,...patch}:item)}))}
       remove={forget=>void run(async()=>{
         if(!await ask(forget?label("Удалить локальный ключ? На узле выполни revoke.","Forget local key? Run revoke on the node."):label("Отозвать доступ и удалить узел?","Revoke and remove this node?")))return;
         await rpc({op:forget?"forget":"revoke",node:n.id});
@@ -100,7 +100,7 @@ export function ClusterSettingsPane({value=empty,change}:{value?:ClusterSettings
   </section>;
 }
 
-function NodeCard({n,root,enabled,update,remove}:{n:ClusterNode;root:string;enabled:boolean;update:(p:Partial<ClusterNode>)=>void;remove:(forget:boolean)=>void}){
+function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string;enabled:boolean;busy:boolean;update:(p:Partial<ClusterNode>)=>void;remove:(forget:boolean)=>void}){
   const label=useLabel(),{t}=useTranslation();
   const [info,set]=useState<Info>();
   const [status,report]=useState("");
@@ -114,7 +114,8 @@ function NodeCard({n,root,enabled,update,remove}:{n:ClusterNode;root:string;enab
       try{
         const data=await rpc<Info>({op:"info",node:n.id});
         if(stop)return;
-        set(data);mark(true);report(new Date().toLocaleTimeString()+" · "+(Date.now()-start)+" ms");
+        const list=Array.isArray(data?.models)?data.models.filter((m):m is string=>typeof m==="string"):[];
+        set({...data,models:list,cpu:typeof data?.cpu==="string"?data.cpu:"",gpu:typeof data?.gpu==="string"?data.gpu:undefined,lastRate:typeof data?.lastRate==="number"?data.lastRate:undefined});mark(true);report(new Date().toLocaleTimeString()+" · "+(Date.now()-start)+" ms");
       }catch(e){if(!stop){report(String(e));mark(false)}}
       if(!stop)timer=setTimeout(refresh,12000);
     }
@@ -137,7 +138,7 @@ function NodeCard({n,root,enabled,update,remove}:{n:ClusterNode;root:string;enab
       <label>{label("Модель","Model")}<input className="text-input" list={n.id} value={n.model} placeholder="Model ID" onChange={e=>update({model:e.target.value})}/></label>
       <datalist id={n.id}>{info?.models.map(model=><option key={model}>{model}</option>)}</datalist>
       {([["slots",label("Слоты","Slots"),1,8],["context",label("Контекст","Context"),1024,16384],["tokens",label("Ответ","Output"),1,4096],["seconds",label("Секунды","Seconds"),1,180]] as const).map(([field,title,min,max])=>
-        <label key={field}>{title}<input className="text-input" type="number" min={min} max={max} value={n[field]||""} onChange={e=>update({[field]:Math.min(max,Math.max(0,Math.floor(+e.target.value)))})} onBlur={()=>update({[field]:Math.max(n[field],min)})}/></label>)}
+        <label key={field}>{title}<input className="text-input" type="number" min={min} max={max} value={Number.isFinite(n[field])&&n[field]>0?n[field]:""} onChange={e=>{const raw=e.target.value.trim();const v=raw===""?0:Number(raw);if(Number.isFinite(v))update({[field]:Math.min(max,Math.max(0,Math.floor(v)))});}} onBlur={()=>update({[field]:Math.max(Number.isFinite(n[field])?Math.floor(n[field]):min,min)})}/></label>)}
     </div>
     <div className="cluster-line">
       <label><input type="checkbox" disabled={!root} checked={!!access} onChange={e=>{
@@ -156,8 +157,8 @@ function NodeCard({n,root,enabled,update,remove}:{n:ClusterNode;root:string;enab
         <textarea className="text-input" rows={3} placeholder="src/main.ts" value={access.files.join("\n")} onChange={e=>permission({files:list(e.target.value)})}/></label>
     </>}
     <div className="cluster-controls">
-      <button className="btn btn-danger btn-xs" onClick={()=>remove(false)}>{label("Отозвать доступ","Revoke access")}</button>
-      {!online&&<button className="btn btn-secondary btn-xs" onClick={()=>remove(true)}>{label("Забыть локально","Forget locally")}</button>}
+      <button disabled={busy} className="btn btn-danger btn-xs" onClick={()=>remove(false)}>{label("Отозвать доступ","Revoke access")}</button>
+      {!online&&<button disabled={busy} className="btn btn-secondary btn-xs" onClick={()=>remove(true)}>{label("Забыть локально","Forget locally")}</button>}
     </div>
   </details>;
 }
@@ -174,11 +175,11 @@ export function RemoteDetails({job}:{job:TaskRow}){
   return <section className="cluster-box">
     <b>{a.name} · {a.model}</b>
     <small>#{a.attempt} · {pendingTask(job)?phases[a.phase]:a.tokens!=null?a.tokens+" tokens":job.state}</small>
-    {pendingTask(job)&&!!a.generated&&<small>{label("Ответ","Output")} · {a.generated} {label("токенов по оценке","estimated tokens")}</small>}
+    {pendingTask(job)&&typeof a.generated==="number"&&a.generated>0&&<small>{label("Ответ","Output")} · {a.generated} {label("токенов по оценке","estimated tokens")}</small>}
     {pendingTask(job)&&nodes.filter(n=>n.id!==a.node).map(n=><button key={n.id} className="btn btn-secondary btn-xs" onClick={()=>move(job.turn,job.id,n.id)}>{label("Переназначить","Move")} → {n.name}</button>)}
     {["interrupted","failed"].includes(job.state)&&nodes.some(n=>n.id===a.node)&&
       <button className="btn btn-secondary btn-xs" onClick={()=>void rpc<Reply>({op:"status",id:a.id,node:a.node})
-        .then(r=>set(r.result?.text??r.reason??r.state)).catch(e=>set(String(e)))}>{label("Проверить попытку без повтора","Recover without retry")}</button>}
+        .then(r=>{const raw=r?.result?.text??r?.reason??r?.state;set(typeof raw==="string"?raw:JSON.stringify(raw))}).catch(e=>set(String(e)))}>{label("Проверить попытку без повтора","Recover without retry")}</button>}
     {recovered&&<pre className="cluster-preview">{recovered}</pre>}
   </section>;
 }

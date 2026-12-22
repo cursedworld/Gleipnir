@@ -80,8 +80,19 @@ fn limit_ram(mut free: u64, mut total: u64, groups: &str, root: &std::path::Path
                 .ok()
         };
         if let Some(max) = number("memory.max") {
+            let current = number("memory.current").unwrap_or(0);
+            let reclaimable = std::fs::read_to_string(dir.join("memory.stat"))
+                .ok()
+                .and_then(|stat| {
+                    stat.lines().find_map(|line| {
+                        let (k, v) = line.split_once(' ')?;
+                        (k == "inactive_file").then(|| v.trim().parse::<u64>().ok())?
+                    })
+                })
+                .unwrap_or(0);
+            let working = current.saturating_sub(reclaimable);
             total = total.min(max >> 20);
-            free = free.min(max.saturating_sub(number("memory.current").unwrap_or(0)) >> 20);
+            free = free.min(max.saturating_sub(working) >> 20);
         }
         if dir == root || !dir.pop() {
             break;
@@ -100,6 +111,13 @@ fn nested_memory_caps() {
     std::fs::write(root.join("slice/memory.current"), (7u64 << 30).to_string()).unwrap();
     std::fs::write(group.join("memory.max"), "max").unwrap();
     assert_eq!(check(), (1024, 8192));
+    std::fs::write(
+        root.join("slice/memory.stat"),
+        format!("active_file 1073741824\ninactive_file {}\n", 3u64 << 30),
+    )
+    .unwrap();
+    assert_eq!(check(), (4096, 8192));
+    std::fs::remove_file(root.join("slice/memory.stat")).unwrap();
     std::fs::write(group.join("memory.max"), (4u64 << 30).to_string()).unwrap();
     std::fs::write(group.join("memory.current"), (5u64 << 30).to_string()).unwrap();
     assert_eq!(check(), (0, 4096));

@@ -54,7 +54,7 @@ export function basaltConfig(
   const freeHost = spare - (stream ? hostMiB : 0);
   // Resident memory is per slot. Budget for a second window plus staging.
   const secondWindow = Math.ceil((stream ? hotTokens : context) * bytesPerToken / 1048576);
-  const supported = tuned || /basalt-v0\.10\.[^\\/]+[\\/]bin[\\/]basalt\.exe$/i.test(config.scriptPath);
+  const supported = tuned || /basalt-v0\.10\.[^\\/]+[\\/]bin[\\/]basalt(?:\.exe)?$/i.test(config.scriptPath);
   const two = supported && !eco && context >= 16384 && freeHost >= 6144 + hostMiB &&
     available >= 7168 + secondWindow && (config.slotMode === "two" ||
     (config.slotMode === "auto" && freeHost>=10240 && available>=9216+secondWindow));

@@ -240,3 +240,23 @@ it("keeps /stats out of the run lock, messages and history", async()=>{
     expect(useAppStore.getState()).toBe(before);
   }finally{unsubscribe();}
 });
+
+it("serializes local background workers on a 1-slot model and passes patch proposals to review", async () => {
+  let active = 0, peak = 0;
+  let receivedPatches: unknown[] = [];
+  const q = new TaskQueue("turn", async (row, _prompt, _sig, propose, _notify, patches) => {
+    active++; peak = Math.max(peak, active);
+    await new Promise(r => setTimeout(r, 15));
+    if (row.role === "patch") propose({ path: "/w/a.ts", original: "a", content: "b", before: "a", after: "b" });
+    if (row.role === "review") receivedPatches = patches;
+    active--;
+    return "ok";
+  }, () => {}, undefined, 5000, 5, undefined, () => 1);
+  const p = q.start("patch", "edit a");
+  q.start("search", "scan");
+  q.start("review", "review edit", [p]);
+  await q.results();
+  expect(peak).toBe(1);
+  expect(receivedPatches).toHaveLength(1);
+  q.close();
+});

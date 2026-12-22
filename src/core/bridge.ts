@@ -128,6 +128,7 @@ export interface HostBridge {
   modelStart(scriptPath: string, args: string[], writeLogs?: boolean): Promise<number>;
   modelStop(): Promise<boolean>;
   modelLogTail(lines?: number): Promise<string>;
+  onModelExit?(cb: (ev: { pid: number; code: number | null }) => void): Promise<UnlistenFn>;
 
   fetch(input: string, init?: RequestInit): Promise<Response>;
 }

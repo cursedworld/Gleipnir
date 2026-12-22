@@ -211,6 +211,39 @@ describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
     await hub.stopAll();
   });
 
+  it("aborts in-flight HTTP MCP tool calls immediately and skips non-JSON SSE frames", async () => {
+    const { readRpcResponse } = await import("../mcp");
+    const sse = new Response("data: not-json\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n", {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+    expect(await readRpcResponse(sse, 7)).toEqual({ jsonrpc: "2.0", id: 7, result: { ok: true } });
+
+    const hungFetch = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_res, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    }));
+    let reqCount = 0;
+    const hub = new McpHub({
+      mcpKill: async () => {},
+      onMcpMessage: async () => () => {},
+      onMcpExit: async () => () => {},
+      fetch: async (url: string, init?: RequestInit) => {
+        reqCount++;
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.method === "initialize") return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2024-11-05", capabilities: {} } }), { headers: { "Content-Type": "application/json" } });
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (body.method === "tools/list") return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "slow", description: "slow" }] } }), { headers: { "Content-Type": "application/json" } });
+        return hungFetch(url, init);
+      },
+    } as unknown as HostBridge);
+    await hub.startOne("hung", { type: "http", url: "http://127.0.0.1:9999/mcp", enabled: true });
+    const ac = new AbortController();
+    const call = hub.callToolRich("hung", "slow", {}, ac.signal);
+    ac.abort();
+    await expect(call).rejects.toThrow();
+    expect(reqCount).toBeGreaterThanOrEqual(3);
+    await hub.stopAll();
+  });
+
   it("parses JSON snippets and imports blender + unityMCP from external configs", async () => {
     const single = parseMcpJsonSnippet(
       JSON.stringify({ command: "uvx", args: ["mcp-for-blender"] }),

@@ -514,7 +514,14 @@ pub fn inside_workspace(root: String, path: String) -> bool {
     let Ok(base) = fs::canonicalize(root) else {
         return false;
     };
-    let mut current = Path::new(&path);
+    let target = Path::new(&path);
+    if target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let mut current = target;
     loop {
         match fs::symlink_metadata(current) {
             Ok(_) => return fs::canonicalize(current).is_ok_and(|real| real.starts_with(&base)),
@@ -526,5 +533,39 @@ pub fn inside_workspace(root: String, path: String) -> bool {
             }
             Err(_) => return false,
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn inside_workspace_rejects_parent_dir_and_outside_paths() {
+        let base = std::env::temp_dir().join(format!("gleipnir_ws_{}", uuid::Uuid::new_v4()));
+        let ws = base.join("project");
+        let outside = base.join("outside");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let root_str = ws.to_string_lossy().to_string();
+        assert!(inside_workspace(
+            root_str.clone(),
+            ws.join("nested/new_file.txt").to_string_lossy().to_string()
+        ));
+        assert!(!inside_workspace(
+            root_str.clone(),
+            outside.join("secret.txt").to_string_lossy().to_string()
+        ));
+        assert!(!inside_workspace(
+            root_str.clone(),
+            format!("{}/missing/../outside/secret.txt", root_str)
+        ));
+        assert!(!inside_workspace(
+            root_str.clone(),
+            format!("{}/missing/../../outside/secret.txt", root_str)
+        ));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

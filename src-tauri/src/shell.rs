@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
@@ -82,7 +82,7 @@ impl ShellTask {
 
 #[derive(Default)]
 pub struct ShellManager {
-    tasks: Arc<Mutex<HashMap<String, ShellTask>>>,
+    tasks: Arc<StdMutex<HashMap<String, ShellTask>>>,
 }
 
 #[cfg(windows)]
@@ -156,7 +156,7 @@ pub async fn shell_start(
     let stderr = child.stderr.take();
 
     {
-        let mut guard = state.tasks.lock().await;
+        let mut guard = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
         while guard.len() >= 256 {
             if let Some(id) = guard
                 .iter()
@@ -200,7 +200,7 @@ pub async fn shell_start(
                         let slice = &buf[..n];
                         let chunk = decode_chunk(&mut tail, slice);
                         {
-                            let mut guard = tasks_arc.lock().await;
+                            let mut guard = tasks_arc.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(t) = guard.get_mut(&tid_out) {
                                 t.append_output(slice);
                             }
@@ -233,7 +233,7 @@ pub async fn shell_start(
                         let slice = &buf[..n];
                         let chunk = decode_chunk(&mut tail, slice);
                         {
-                            let mut guard = tasks_arc_err.lock().await;
+                            let mut guard = tasks_arc_err.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(t) = guard.get_mut(&tid_err) {
                                 t.append_output(slice);
                             }
@@ -257,7 +257,11 @@ pub async fn shell_start(
     let app_wait = app.clone();
     tokio::spawn(async move {
         let status = child.wait().await;
-        if let Some(t) = tasks_arc_wait.lock().await.get_mut(&tid_wait) {
+        if let Some(t) = tasks_arc_wait
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&tid_wait)
+        {
             #[cfg(unix)]
             if let Some(pid) = t.pid {
                 kill_process_tree(pid);
@@ -270,7 +274,7 @@ pub async fn shell_start(
         let _ = stderr_handle.await;
         let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
         {
-            let mut guard = tasks_arc_wait.lock().await;
+            let mut guard = tasks_arc_wait.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = guard.get_mut(&tid_wait) {
                 t.running = false;
                 t.exit_code = Some(code);
@@ -298,7 +302,7 @@ pub async fn shell_write_stdin(
     let pipe = state
         .tasks
         .lock()
-        .await
+        .unwrap_or_else(|e| e.into_inner())
         .get(&task_id)
         .and_then(|t| t.stdin.clone())
         .ok_or("Task stdin closed")?;
@@ -318,21 +322,20 @@ pub(crate) async fn write_pipe(pipe: Arc<Mutex<ChildStdin>>, bytes: &[u8]) -> Re
 
 impl ShellManager {
     pub fn stop_all_sync(&self) {
-        if let Ok(mut tasks) = self.tasks.try_lock() {
-            #[cfg(unix)]
-            for task in tasks.values_mut() {
-                if let Some(pid) = task.pid.take() {
-                    kill_process_tree(pid);
-                }
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(unix)]
+        for task in tasks.values_mut() {
+            if let Some(pid) = task.pid.take() {
+                kill_process_tree(pid);
             }
-            tasks.clear();
         }
+        tasks.clear();
     }
 }
 
 #[tauri::command]
 pub async fn shell_kill(state: State<'_, ShellManager>, task_id: String) -> Result<(), String> {
-    let mut guard = state.tasks.lock().await;
+    let mut guard = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
     let task = guard.get_mut(&task_id).ok_or("Unknown task")?;
     if task.running {
         #[cfg(windows)]
@@ -350,7 +353,7 @@ pub async fn shell_status(
     state: State<'_, ShellManager>,
     task_id: String,
 ) -> Result<ShellTaskStatus, String> {
-    let guard = state.tasks.lock().await;
+    let guard = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
     let task = guard
         .get(&task_id)
         .ok_or_else(|| format!("Unknown task_id: {}", task_id))?;
@@ -366,7 +369,7 @@ pub async fn shell_status(
 
 #[tauri::command]
 pub async fn shell_list(state: State<'_, ShellManager>) -> Result<Vec<ShellTaskStatus>, String> {
-    let guard = state.tasks.lock().await;
+    let guard = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
     let list = guard
         .iter()
         .map(|(id, task)| ShellTaskStatus {

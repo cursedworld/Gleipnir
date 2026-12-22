@@ -13,7 +13,7 @@ export interface Verification {
 export type VerificationState = "passed" | "failed" | "retry" | "denied" | "unavailable" | "unchanged" | "timeout"
   | "noChecks" | "noNativeBuild" | "noScripts" | "noDotnet" | "noRust" | "noPython"
   | "snapshotError" | "discoveryError" | "saveError" | "missingTool" | "syntaxPassed" | "syntaxFailed";
-interface Check { command: string; cwd: string; syntaxOnly?:boolean }
+interface Check { command: string; cwd: string; syntaxOnly?:boolean; note?:string }
 
 const js = /\.(?:[cm]?[jt]sx?|json|vue|svelte|css|scss|html)$/i;
 
@@ -32,7 +32,7 @@ function noChecksReason(paths: string[]): VerificationState {
 // Manifests supply availability, never shell text. Keep command names fixed.
 export async function detectChecks(bridge: HostBridge, root: string, paths: string[]): Promise<Check[]> {
   const checks: Check[] = [];
-  const add = (command: string, cwd: string) => checks.push({command,cwd});
+  const add = (command: string, cwd: string, note?: string) => checks.push({command,cwd,...(note?{note}:{})});
   const stats = new Map<string, ReturnType<HostBridge["fsStat"]>>();
   const stat = (dir:string, file:string) => {
     const path = resolveWorkspacePath(dir,file);
@@ -59,18 +59,29 @@ export async function detectChecks(bridge: HostBridge, root: string, paths: stri
     return found;
   }
   for(const dir of await projects(js,async dir=>(await stat(dir,"package.json")).is_file)) {
-    const exists = async (path:string)=>(await stat(dir,path)).is_file;
+    const existsUp = async (file:string)=>{
+      let cur = dir;
+      const rootNorm = root.replace(/[\\/]+$/, "").toLowerCase();
+      while (true) {
+        if ((await stat(cur, file)).is_file) return true;
+        const curNorm = cur.replace(/[\\/]+$/, "").toLowerCase();
+        if (curNorm === rootNorm) return false;
+        const next = cur.replace(/[\\/][^\\/]+$/, "");
+        if (!next || next === cur) return false;
+        cur = next;
+      }
+    };
     const raw = await bridge.fsReadText(resolveWorkspacePath(dir, "package.json"));
     let pkg;
     try { pkg = JSON.parse(raw.content.replace(/^\uFEFF/, "")); }
     catch { throw Error("Invalid package.json"); }
     const scripts = pkg?.scripts ?? {};
     const manager = /^((?:npm|pnpm|yarn|bun))@/.exec(String(pkg?.packageManager ?? ""))?.[1] ??
-      (await exists("pnpm-lock.yaml") ? "pnpm" : await exists("yarn.lock") ? "yarn" :
-        await exists("bun.lock") || await exists("bun.lockb") ? "bun" : "npm");
+      (await existsUp("pnpm-lock.yaml") ? "pnpm" : await existsUp("yarn.lock") ? "yarn" :
+        await existsUp("bun.lock") || await existsUp("bun.lockb") ? "bun" : "npm");
     for (const choices of [["typecheck","type-check","check"],["lint"],["test:unit","test"],["build"]]) {
       const name = choices.find(k => typeof scripts[k] === "string" && !scripts[k].includes("Error: no test specified"));
-      if (name) add(`${manager} run ${name}`, dir);
+      if (name) add(`${manager} run ${name}`, dir, `${scripts[name]}`.slice(0, 140));
     }
   }
   for(const dir of await projects(rust,async dir=>(await stat(dir,"Cargo.toml")).is_file)) {
@@ -114,8 +125,10 @@ export async function detectChecks(bridge: HostBridge, root: string, paths: stri
     const list=await names(dir);
     return hasSolution(list) || (!list.some(f=>/\.slnx?$/i.test(f)) && one(list,/\.csproj$/i));
   })) {
-    if(nativeDirs.has(dir))continue;
-    if(!linux && (await names(dir)).some(f=>/\.vcxproj$/i.test(f)))add("msbuild /m:1 /t:Build",dir);
+    const list=await names(dir);
+    const hasMsbuild = !linux && (hasSolution(list) || list.some(f=>/\.vcxproj$/i.test(f)));
+    if(nativeDirs.has(dir) && hasMsbuild)continue;
+    if(!linux && list.some(f=>/\.vcxproj$/i.test(f)))add("msbuild /m:1 /t:Build",dir);
     else {
       add("dotnet build --no-restore -m:1",dir);
       add("dotnet test --no-build --no-restore",dir);
@@ -210,8 +223,23 @@ export function createVerifier(config: Verification, baseUrl: string) {
       originalChecks = checks;
       if (!checks.length) { notify(noChecksReason(changed.map(c=>c.path))); return; }
       ctx.signal?.throwIfAborted();
-      const decision = await ctx.requestApproval({ kind: "verification", title: "Verification",
-        detail: "Verification\n" + checks.map(c => `${c.command} (cwd: ${c.cwd})`).join("\n") });
+      const manifestParts: string[] = [];
+      for (const dir of new Set(checks.map(c => c.cwd))) {
+        for (const mf of ["package.json", "Cargo.toml", "build.rs", "pyproject.toml", "pytest.ini"]) {
+          try {
+            const fp = resolveWorkspacePath(dir, mf);
+            if ((await ctx.bridge.fsStat(fp)).is_file) {
+              const txt = await ctx.bridge.fsReadText(fp);
+              manifestParts.push(`${dir}/${mf}:${txt.content}`);
+            }
+          } catch { /* missing manifest is fine */ }
+        }
+      }
+      const digestBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(manifestParts.join("\n---\n")));
+      const manifestHash = Array.from(new Uint8Array(digestBuf), b => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+      const detail = "Verification\n" + checks.map(c => `${c.command}${c.note ? ` → ${c.note}` : ""} (cwd: ${c.cwd})`).join("\n");
+      const scopeKey = checks.map(c => `${c.command}@${c.cwd}`).join("\n") + "#" + manifestHash;
+      const decision = await ctx.requestApproval({ kind: "verification", title: "Verification", detail, scopeKey });
       if (decision === "deny") { notify("denied"); return; }
       ctx.signal?.throwIfAborted();
       stage="saveError";
@@ -238,7 +266,7 @@ export function createVerifier(config: Verification, baseUrl: string) {
           "If unrelated or unsafe to fix, explain the blocker. Checks will run again after edits.\n" +
           JSON.stringify(output);
       }
-      notify(checks.some(check=>check.syntaxOnly) ? "syntaxPassed" : "passed", checks.length);
+      notify(checks.every(check=>check.syntaxOnly) ? "syntaxPassed" : "passed", checks.length);
     } catch {
       if (!ctx.signal?.aborted) notify(stage);
     }

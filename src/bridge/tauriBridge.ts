@@ -204,6 +204,10 @@ export class TauriBridge implements HostBridge {
     return invoke<string>("model_log_tail", { lines: lines ?? null });
   }
 
+  async onModelExit(cb: (ev: { pid: number; code: number | null }) => void): Promise<UnlistenFn> {
+    return listen<{ pid: number; code: number | null }>("model-exit", (e) => cb(e.payload));
+  }
+
   fetch(input: string, init?: RequestInit): Promise<Response> {
     return tauriFetch(input, init);
   }

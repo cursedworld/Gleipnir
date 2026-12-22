@@ -1,4 +1,4 @@
-import { pathKey } from "./platform";
+import { pathKey, workspaceFileKey } from "./platform";
 import type { ChangeSummary, LineStats } from "./checkpoints";
 import type { UiTimelineItem } from "./conversations";
 
@@ -79,7 +79,7 @@ function summarize(items: ActionItem[], total: TurnActivity, single: boolean): T
   if (single && (!measured || total.changes?.checkpointId)) return { ...summary, ...total, servers: servers.length ? servers : total.servers };
   if (paths.size) {
     const files = measured ? [] : total.changes?.files?.filter(file => [...paths].some(path =>
-      path.endsWith("/" + (path.startsWith("/") ? file.path : file.path.toLowerCase())))) ?? [];
+      path.endsWith("/" + (path.startsWith("/") && !path.startsWith("//") ? file.path : file.path.toLowerCase())))) ?? [];
     const lines = { added: 0, removed: 0, partial: false };
     for (const file of files) {
       lines.added += file.lines.added;
@@ -141,7 +141,7 @@ export function trackEdits(workspace: string, probe: (path: string) => Promise<L
   update: (summary: ChangeSummary) => void) {
   const root = workspace.replace(/\\/g, "/").replace(/\/+$/, "") + "/";
   const latest = new Map<string, number>();
-  const files = new Map<string, LineStats>();
+  const files = new Map<string, { path: string; lines: LineStats }>();
   let closed = false;
   return {
     close() { closed = true; },
@@ -149,7 +149,7 @@ export function trackEdits(workspace: string, probe: (path: string) => Promise<L
       const normalized = fullPath.replace(/\\/g, "/");
       if (!pathKey(normalized).startsWith(pathKey(root))) return;
       const path = normalized.slice(root.length);
-      const key = root.startsWith("/") ? path : path.toLowerCase();
+      const key = workspaceFileKey(workspace, path);
       const version = (latest.get(key) ?? 0) + 1;
       latest.set(key, version);
       let delta;
@@ -160,15 +160,15 @@ export function trackEdits(workspace: string, probe: (path: string) => Promise<L
         delta = null;
       }
       if (closed || latest.get(key) !== version) return;
-      if (delta) files.set(key, delta);
+      if (delta) files.set(key, { path, lines: delta });
       else files.delete(key);
       const lines = { added: 0, removed: 0, partial: false };
       for (const row of files.values()) {
-        lines.added += row.added;
-        lines.removed += row.removed;
-        lines.partial ||= row.partial;
+        lines.added += row.lines.added;
+        lines.removed += row.lines.removed;
+        lines.partial ||= row.lines.partial;
       }
-      update({ count: files.size, lines, files: Array.from(files, ([path, lines]) => ({ path, lines })) });
+      update({ count: files.size, lines, files: Array.from(files.values()) });
     },
   };
 }

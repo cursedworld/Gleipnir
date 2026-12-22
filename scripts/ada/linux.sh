@@ -10,4 +10,5 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF   -D
 cmake --build build -j 2 --target basalt basalt-device basalt-vision basalt-bench
 # Upstream only accepts a single '-' in a version. Keep the engine directory used by profiles.
 sed -i 's/^    top = f"basalt-{a.tag}-{a.platform}"/    top = f"basalt-v0.10.0-gleipnir-sm89-{a.platform}"/' tools/package_release.py
+grep -q 'basalt-v0\.10\.0-gleipnir-sm89-' tools/package_release.py
 python3 tools/package_release.py --tag v0.10.0-gleipnir.sm89 --platform linux-x64 --out "$root/dist-ada"

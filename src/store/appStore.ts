@@ -445,7 +445,7 @@ async function withRunLock(
         const completed = { ...chat, uiItems: chat.uiItems.map(item =>
           item.kind === "user" && item.id === clock.turn ? { ...item, durationMs } : item) };
         set({ activeConversation: completed, taskStartedAt: undefined });
-        await saveConversation(bridge, completed, false).catch(error => set(state => ({
+        await saveConversation(bridge, completed, true).catch(error => set(state => ({
           activeConversation: { ...state.activeConversation, uiItems: [...state.activeConversation.uiItems,
             { kind: "notice", id: makeId("err"), text: String(error), isError: true }] },
         })));
@@ -456,6 +456,7 @@ async function withRunLock(
       }
     }
     await usageArchive.flush();
+    if (!usageArchive.hasPending()) set({ usageWarning: false });
     abortController = null;
     set({
       isRunning: false, taskStartedAt: undefined, workerProgress: {}, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
@@ -1049,8 +1050,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       bridge, gate:mcpGate, hub:mcpHub, denied:new Set(), skills:()=>get().skills,
       prefs:()=>get().settings.skills.routing?.projects?.[project] ?? {},
       environment, phase:effectiveMode==="plan"?"plan":planItemId?"implement":"",plan:effectiveMode==="plan",
-      unavailable:()=>Object.keys(get().mcpConfig.mcpServers).filter(name=>
-        !get().mcpStatuses.some(s=>s.name===name && s.status==="ready")),
+      unavailable:()=>Object.entries(get().mcpConfig.mcpServers)
+        .filter(([name,entry])=>entry.enabled!==false && !get().mcpStatuses.some(s=>s.name===name && s.status==="ready"))
+        .map(([name])=>name),
       ru:settings.language==="ru",missing:get().mcpStatuses.some(s=>s.status==="error"),
       mode:settings.skills.routing?.mode??"suggest",remember:settings.skills.routing?.remember,
       publish:(key,trace)=>{
@@ -1471,6 +1473,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         turnId:userItem.id,
         cluster:settings.cluster?.enabled ? {
           nodes:trusted(settings.cluster,convUpdated.workspacePath),
+          resolveNode:id=>trusted(get().settings.cluster,convUpdated.workspacePath).find(n=>n.id===id),
           authorize:(n,starting)=>{
             const s=get();
             const cfg=s.settings.cluster;
@@ -1481,6 +1484,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           approve:approveTransfer,
           record:(a,response)=>{
             void usageArchive.record(convUpdated,a.model,response,{worker:{key:a.id,name:a.name+" · "+a.model,node:a.name}})
+              .then(()=>{if(!usageArchive.hasPending())set({usageWarning:false})})
               .catch(()=>set({usageWarning:true}));
           },
         }:undefined,
@@ -1489,13 +1493,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           if (controller !== abortController || controller.signal.aborted || get().activeConversation.id !== convUpdated.id) return;
           set(s => ({ workerProgress: { ...s.workerProgress, [key]: progress } }));
         },
-        onTasks:rows=>{
+        onTasks:(rows,ephemeral)=>{
           if(get().activeConversation.id!==convUpdated.id || controller!==abortController)return;
           const chat=get().activeConversation;
           const progress = get().workerProgress;
           const tasks = rows.map(job => ({ ...job, trace: traceOf(progress[taskKey(job)]) }));
           const updated={...chat,uiItems:chat.uiItems.map(item=>item.kind==="user"&&item.id===userItem.id?{...item,tasks}:item)};
           set({activeConversation:updated});
+          if(ephemeral)return;
           void saveConversation(bridge,updated,false).catch(error=>{
             if(controller===abortController && get().activeConversation.id===convUpdated.id)
               handleEvent({type:"error",message:String(error)});
@@ -1892,12 +1897,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   updateModelProfile: async (profile) => {
     const cur = get().settings;
-    const nextModels = cur.models.map((m) => (m.id === profile.id ? profile : m));
     const isActive = cur.activeModelId === profile.id;
+    const endpointChanged =
+      isActive && (profile.provider !== cur.model.provider || profile.baseUrl !== cur.model.baseUrl);
+    if (endpointChanged) {
+      const st = get().modelStatus.state;
+      if (st === "ready" || st === "starting") {
+        await modelManager.stop();
+        if (get().modelStatus.state === "error") return;
+      }
+    }
+    const latest = get().settings;
+    const nextModels = latest.models.map((m) => (m.id === profile.id ? profile : m));
     const next: AppSettings = {
-      ...cur,
+      ...latest,
       models: nextModels,
-      model: isActive ? applyProfileToModelSettings(cur.model, profile) : cur.model,
+      model: latest.activeModelId === profile.id ? applyProfileToModelSettings(latest.model, profile) : latest.model,
     };
     await get().updateSettings(next);
   },
@@ -2006,8 +2021,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return {...item,routes:Object.fromEntries(Object.entries(item.routes).map(([k,trace])=>
         [k,{...trace,items:trace.items.map(r=>r===entry?{...r,confirmed:true}:r)}]))};
     })};
-    set({activeConversation:updated});
     await saveConversation(bridge,updated);
+    set({activeConversation:updated});
   },
   setRoutePreference:async(id,patch)=>{
     const settings=get().settings;

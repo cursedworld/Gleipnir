@@ -27,17 +27,39 @@ export function safeRead(item:McpEntry, args:Record<string,unknown>) {
 export class McpGate {
   private tails = new Map<string,Promise<void>>();
   private uncertain = new Set<string>();
-  async run<T>(server:string, job:(uncertain:boolean, mark:(value:boolean)=>void)=>Promise<T>) {
+  async run<T>(server:string, job:(uncertain:boolean, mark:(value:boolean)=>void)=>Promise<T>, signal?:AbortSignal) {
+    signal?.throwIfAborted();
     const resource = /unity/i.test(server) ? "unity" : /blender/i.test(server) ? "blender" : server.toLowerCase();
     const previous = this.tails.get(resource) ?? Promise.resolve();
-    const result = previous.then(()=>job(this.uncertain.has(resource), value=>{
-      if(value)this.uncertain.add(resource);
-      else this.uncertain.delete(resource);
-    }));
-    const tail = result.then(()=>{},()=>{});
-    this.tails.set(resource,tail);
-    try { return await result; }
-    finally { if(this.tails.get(resource)===tail)this.tails.delete(resource); }
+    let release!: () => void;
+    let acquired = false;
+    const done = new Promise<void>(r => { release = r; });
+    const tail = previous.then(() => done);
+    this.tails.set(resource, tail);
+    try {
+      if (signal) {
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(new Error("MCP call cancelled while queued"));
+          signal.addEventListener("abort", onAbort, { once: true });
+          previous.then(() => { signal.removeEventListener("abort", onAbort); resolve(); });
+        });
+      } else {
+        await previous;
+      }
+      acquired = true;
+      signal?.throwIfAborted();
+      return await job(this.uncertain.has(resource), value => {
+        if (value) this.uncertain.add(resource);
+        else this.uncertain.delete(resource);
+      });
+    } finally {
+      release();
+      if (acquired) {
+        if (this.tails.get(resource) === tail) this.tails.delete(resource);
+      } else {
+        void tail.then(() => { if (this.tails.get(resource) === tail) this.tails.delete(resource); });
+      }
+    }
   }
 }
 
@@ -118,7 +140,7 @@ export function guardCatalog(tools:AgentTool[], entries:BoundTool[], access:Acce
           report("failed");
           throw Error(String(error)+". Outcome unknown. Inspect state before retrying, or report unverified work.");
         }
-      });
+      }, ctx.signal);
     }
   }));
 }

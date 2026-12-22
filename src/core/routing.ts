@@ -19,6 +19,11 @@ export type RouteTrace = { skillTokens?:number; mcpTokens?:number; mcpSection?:s
 export const projectKey = (path:string) => "project:" + pathKey(path.replace(/\\/g,"/")).replace(/\/+$/,"");
 export const skillId = (name:string) => "skill:" + name.toLowerCase();
 export const mcpId = (server:string,name:string) => "mcp:" + JSON.stringify([server,name]);
+export function hasToken(text:string, needle:string):boolean {
+  if (!needle) return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_-])${escaped}(?![\\p{L}\\p{N}_-])`, "iu").test(text);
+}
 export async function digest(value:unknown) {
   const data = new TextEncoder().encode(JSON.stringify(value));
   const hash = await crypto.subtle.digest("SHA-256",data);
@@ -88,7 +93,7 @@ export function rank<T extends Candidate>(items:T[],ctx:MatchContext) {
       score+=[10,6,5][pos]; hits.add(key);
     }
     const label=name.replace(/[^\p{L}\p{N}]+/gu," ").trim();
-    const named = ctx.task.toLowerCase().includes("$"+item.name.toLowerCase());
+    const named = hasToken(ctx.task, "$"+item.name);
     const explicit=!!label && phrase.includes(" "+label+" ") &&
       (named || label.includes(" ") || /(?:use |skill |скилл |используй )/.test(query));
     if(explicit)score+=named?150:70;

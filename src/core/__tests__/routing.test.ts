@@ -226,3 +226,50 @@ it("passes only the trusted read to a real worker loop, preserving the task and 
   expect(s.hub.callToolRich).toHaveBeenCalledOnce();
   expect(s.traces["test/t1"].items.find(i=>i.id===op)?.state).toBe("returned");
 });
+
+it("avoids prefix collisions for $skill and manual MCP names", async () => {
+  const { hasToken } = await import("../routing");
+  expect(hasToken("run $git-review now", "$git-review")).toBe(true);
+  expect(hasToken("run $git-review now", "$git")).toBe(false);
+  expect(hasToken("call get_scene_hierarchy", "get_scene")).toBe(false);
+  expect(hasToken("call Get_Scene now", "get_scene")).toBe(true);
+});
+
+it("keeps McpGate mutual exclusion when a queued caller aborts", async () => {
+  const { McpGate } = await import("../mcpPolicy");
+  const gate = new McpGate();
+  let active = 0;
+  let release1!: () => void;
+  let t3Started = false;
+  let overlap = false;
+
+  const t1 = gate.run("UnityMCP", async () => {
+    active++;
+    await new Promise<void>(resolve => { release1 = resolve; });
+    active--;
+    return 1;
+  });
+
+  await vi.waitFor(() => expect(release1).toBeDefined());
+
+  const ac = new AbortController();
+  const t2 = gate.run("UnityMCP", async () => 2, ac.signal);
+  ac.abort();
+  await expect(t2).rejects.toThrow("cancelled while queued");
+
+  const t3 = gate.run("UnityMCP", async () => {
+    t3Started = true;
+    overlap = active > 0;
+    return 3;
+  });
+
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(t3Started).toBe(false);
+
+  release1();
+  expect(await t1).toBe(1);
+  expect(await t3).toBe(3);
+  expect(t3Started).toBe(true);
+  expect(overlap).toBe(false);
+});

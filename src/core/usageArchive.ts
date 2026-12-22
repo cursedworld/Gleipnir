@@ -27,6 +27,10 @@ export class UsageArchive {
     return (await this.bridge.getAppDataDir()).replace(/[\\/]+$/, "") + "/usage-v1";
   }
 
+  hasPending(): boolean {
+    return this.dirty.size > 0;
+  }
+
   private async get(id: string, dir: string) {
     if (!validId.test(id)) throw Error("Invalid session ID");
     const pending = this.dirty.get(id);
@@ -60,7 +64,7 @@ export class UsageArchive {
     return this.run(async () => {
       const dir = await this.dir();
       const data = await this.get(id, dir);
-      const row = data?.rows.find(r => r.kind === "main" && r.model === model && r.day === day);
+      const row = data?.rows.find(r => r.kind === "main" && !r.worker && r.model === model && r.day === day);
       if (data && row && elapsed > (row.longestTaskMs ?? 0)) {
         row.longestTaskMs = Math.floor(elapsed);
         await this.put(dir, data);
@@ -91,17 +95,22 @@ export class UsageArchive {
     for (const id of all) {
       signal.throwIfAborted();
       // Serialize only one session at a time, leaving room for generation updates.
+      // Isolate corrupted files so a single damaged archive never breaks /stats.
       const session = await this.run(async () => {
-        const stored = await this.get(id, dir);
-        if (stored) {
-          if (this.dirty.has(id)) await this.put(dir, stored);
-          return stored;
+        try {
+          const stored = await this.get(id, dir);
+          if (stored) {
+            if (this.dirty.has(id)) await this.put(dir, stored).catch(() => {});
+            return stored;
+          }
+          const chat = await load(id);
+          if (!chat) return;
+          const seed = snapshot(chat, buckets(chat));
+          await this.put(dir, seed).catch(() => {});
+          return seed;
+        } catch {
+          return undefined;
         }
-        const chat = await load(id);
-        if (!chat) return;
-        const seed = snapshot(chat, buckets(chat));
-        await this.put(dir, seed);
-        return seed;
       });
       if (session) sessions.push(session);
     }

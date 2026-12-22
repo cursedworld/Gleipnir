@@ -42,14 +42,16 @@ export function chooseNode(nodes:ClusterNode[],workspace:string,role:WorkerRole,
 
 export interface ClusterRuntime {
   nodes:ClusterNode[];
+  resolveNode?:(id:string)=>ClusterNode|undefined;
   authorize:(n:ClusterNode,starting:boolean)=>boolean;
   approve:(n:ClusterNode,text:string,signal:AbortSignal)=>Promise<boolean>;
   record:(a:Assignment,r:LlmResponse)=>void;
   call?:typeof rpc;
 }
-const sensitive=/(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|secret|authorization|access[_-]?token)\s*["']?\s*[:=]|(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}|bearer\s+\S+|:\/\/[^/\s]+:[^/\s]+@)/i;
+const sensitive=/(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|secret|authorization|access[_-]?token)[ \t]{0,16}["']?[ \t]{0,16}[:=]|(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}|bearer[ \t]+\S+|:\/\/[^/\s:]{1,64}:[^/\s@]{1,128}@)/i;
 const contains=(part:string,needle:string)=>part.replace(/\r\n/g,"\n").includes(needle.replace(/\r\n/g,"\n"));
-const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0;
+const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<=10_000_000;
+const deterministicSubmitError=/Cluster requires Node|Cluster helper missing|ENOENT|Busy|paused|Low RAM|Invalid|Conflicting|Protocol mismatch|denied/i;
 function pause(signal:AbortSignal,ms=900){
   return new Promise<void>((resolve,reject)=>{
     const abort=()=>{clearTimeout(timer);reject(Error("Cancelled"))};
@@ -60,9 +62,10 @@ function pause(signal:AbortSignal,ms=900){
 }
 
 export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:string,row:TaskRow,
-  prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:()=>void,patches:Proposal[]=[]){
+  prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:(ephemeral?:boolean)=>void,
+  patches:Proposal[]=[],onApproved?:()=>void){
   const a=row.remote!;
-  const n=runtime.nodes.find(n=>n.id===a.node);
+  const n=runtime.resolveNode?.(a.node)??runtime.nodes.find(n=>n.id===a.node);
   if(!n)throw Error("Unknown worker");
   const policy=n.projects[projectKey(root)];
   let starting=true;
@@ -72,10 +75,11 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   };
   const call=runtime.call??rpc;
   const query={node:a.node,id:a.id};
-  const phase=(value:string)=>{ensure();a.phase=value;notify()};
+  const phase=(value:string,ephemeral=false)=>{ensure();a.phase=value;notify(ephemeral)};
   phase("preparing");
   const sources=new Map<string,string>();
   const originals=new Map<string,string>();
+  const ranges=new Map<string,{normOriginal:string;start:number;end:number}>();
   if(policy.files.length>8)throw Error("Select up to eight files");
   for(const selection of policy.files){
     const [,relative,first,last]=selection.match(/^(.+?)(?:#L([1-9]\d*)-L([1-9]\d*))?$/)??[];
@@ -89,11 +93,15 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
     if(!stat.is_file||stat.size>(first?1048576:65536))throw Error("Use a range for files over 64 KiB (1 MiB max)");
     const data=await bridge.fsReadText(path);
     const original=(data.has_bom?"\uFEFF":"")+data.content;
-    let excerpt=original;
+    const normOriginal=original.replace(/\r\n/g,"\n");
+    let excerpt=normOriginal;
     if(first){
-      const lines=original.split("\n");
+      const lines=normOriginal.split("\n");
       if(+first>+last||+last>lines.length)throw Error("Invalid line range");
+      const before=lines.slice(0,+first-1).join("\n");
+      const start=+first>1?before.length+1:0;
       excerpt=lines.slice(+first-1,+last).join("\n");
+      ranges.set(relative,{normOriginal,start,end:start+excerpt.length});
     }
     if(new TextEncoder().encode(excerpt).length>65536)throw Error("Select up to 64 KiB");
     if(sensitive.test(excerpt))throw Error("Possible secret blocked");
@@ -123,8 +131,10 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   phase("approval");
   if(!await runtime.approve(n,text,signal))throw Error("Transfer declined");
   ensure();
-  const deadline=(row.started??Date.now())+row.limit.ms;
-  const ms=Math.min(n.seconds*1000,deadline-Date.now());
+  onApproved?.();
+  const approvedAt=Date.now();
+  const deadline=approvedAt+row.limit.ms;
+  const ms=Math.min(n.seconds*1000,deadline-approvedAt);
   if(ms<1000)throw Error("Task expired");
   starting=false;
   const input={model:a.model,prompt:text,tokens,ms};
@@ -135,32 +145,44 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   try{
     phase("sending");
     let reply:Reply;
-    let failures=0,submitError:unknown;
-    try{reply=await call<Reply>({...query,op:"submit",input})}
+    let failures=0,submitError:unknown,everResponded=false;
+    try{reply=await call<Reply>({...query,op:"submit",input});everResponded=true}
     catch(error){
       ensure();
+      const msg=error instanceof Error?error.message:String(error);
+      if(deterministicSubmitError.test(msg)){
+        if(/Cluster requires Node|Cluster helper missing|ENOENT/i.test(msg))finished=true;
+        throw error;
+      }
       // Never replay a generation if its acknowledgement was lost.
       submitError=error;
-      try{reply=await call<Reply>({...query,op:"status"})}
+      try{reply=await call<Reply>({...query,op:"status"});everResponded=true}
       catch{phase("offline");failures=1;reply={state:"running"}}
     }
     while(reply.state==="running"){
       if(Date.now()>start+ms)throw Error("Cluster timeout");
-      if(!failures&&(a.phase!=="running"||a.generated!==reply.generated)){
-        a.generated=reply.generated;
-        phase("running");
+      if(submitError&&!everResponded&&failures>=3)throw submitError;
+      if(!failures){
+        const nextGen=typeof reply.generated==="number"&&Number.isFinite(reply.generated)&&reply.generated>=0?reply.generated:a.generated;
+        const onlyCount=a.phase==="running"&&a.generated!==nextGen;
+        if(a.phase!=="running"||a.generated!==nextGen){
+          a.generated=nextGen;
+          phase("running",onlyCount);
+        }
       }
       await pause(signal,Math.min(5000,900*2**failures));
       ensure();
-      try{reply=await call<Reply>({...query,op:"status"});failures=0}
+      try{reply=await call<Reply>({...query,op:"status"});failures=0;everResponded=true}
       catch{if(!failures++)phase("offline")}
     }
     ensure();
     if(reply.state==="unknown"&&submitError)throw submitError;
     if(Date.now()>start+ms)throw Error("Cluster timeout");
-    if(reply.state!=="complete"||!reply.result)throw Error(reply.reason||"Worker lost task");
+    const reason=typeof reply.reason==="string"?reply.reason:"";
+    if(reply.state!=="complete"||!reply.result)throw Error(reason||"Worker lost task");
     finished=true;
     const {text:answer,usage}=reply.result;
+    if(typeof answer!=="string")throw Error("Invalid worker response");
     const measured=valid(usage?.prompt_tokens)&&valid(usage?.completion_tokens);
     const promptTokens=measured?usage.prompt_tokens!:estimateTokens(text);
     const completionTokens=measured?usage.completion_tokens!:estimateTokens(answer);
@@ -173,6 +195,14 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
     const original=originals.get(edit.path);
     if(!original||typeof edit.target!=="string"||!edit.target||!contains(sources.get(edit.path)!,edit.target)||typeof edit.replacement!=="string")
       throw Error("Unapproved patch");
+    const range=ranges.get(edit.path);
+    if(range){
+      const needle=edit.target.replace(/\r\n/g,"\n");
+      const firstHit=range.normOriginal.indexOf(needle);
+      const lastHit=range.normOriginal.lastIndexOf(needle);
+      if(firstHit<0||firstHit!==lastHit||firstHit<range.start||firstHit+needle.length>range.end)
+        throw Error("Unapproved patch");
+    }
     const result=applyAtomicEdits(original,[{Target:edit.target,Replacement:edit.replacement}]);
     if(!result.ok||result.content===original)throw Error("Invalid cluster patch");
     propose({path:resolveWorkspacePath(root,edit.path),original,content:result.content,before:edit.target,after:edit.replacement});

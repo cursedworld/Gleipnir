@@ -71,15 +71,14 @@ function parseCliArgs(argv: string[]): CliArgs {
 }
 
 async function ensureModelReady(bridge: NodeBridge, allowStart: boolean): Promise<string> {
-  const { minRamMiB, minVramMiB, customVramReserveMib, ecoMode, writeLogs } = (await loadSettings(bridge)).model;
-  const manager = new ModelManager(bridge, {
-    ...DEFAULT_MODEL_CONFIG, minRamMiB, minVramMiB, customVramReserveMib, ecoMode, writeLogs,
-  });
+  const savedModel = (await loadSettings(bridge)).model;
+  const activeConfig = { ...DEFAULT_MODEL_CONFIG, ...savedModel };
+  const manager = new ModelManager(bridge, activeConfig);
   let status = await manager.checkNow();
   if (status.state !== "ready") {
     if (!allowStart) {
       throw new Error(
-        `Model server is not running at ${DEFAULT_MODEL_CONFIG.baseUrl}. Start it from Gleipnir or pass --start-model.`,
+        `Model server is not running at ${activeConfig.baseUrl}. Start it from Gleipnir or pass --start-model.`,
       );
     }
     console.error("Model not running, starting Strata...");
@@ -174,7 +173,7 @@ async function main() {
     const result = await runAgent({
       bridge,
       llm,
-      baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
+      baseUrl: settings.model.baseUrl || DEFAULT_MODEL_CONFIG.baseUrl,
       model: modelId,
       workspacePath: args.workspace,
       artifactsDir,
@@ -238,7 +237,7 @@ async function main() {
 
     if (result.hitLoop) process.exitCode = 1;
     if (!result.finalText && result.stepsUsed === 0) {
-      process.exit(1);
+      process.exitCode = 1;
     }
   } finally {
     await mcpHub.stopAll();

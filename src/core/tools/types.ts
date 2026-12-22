@@ -11,6 +11,8 @@ export interface ApprovalRequest {
   kind: "command" | "write-outside" | "lsp" | "verification" | "patch" | "mcp";
   title: string;
   detail: string;
+  scopeKey?: string;
+  untrusted?: boolean;
 }
 
 export interface QuestionItem {

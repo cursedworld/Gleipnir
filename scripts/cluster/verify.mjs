@@ -104,6 +104,8 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   await assert.rejects(call("info"),/denied/);
   await call("forget");
   await assert.rejects(call("info"));
+  // Forget must succeed even when the local key file is already missing.
+  assert.deepEqual(await call("forget"),{ok:true});
 });
 
 test("worker refuses a new job below its memory reserve",async t=>{

@@ -39,6 +39,7 @@ pub async fn cluster_rpc(
             .current_dir(&resources)
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
+            .env_remove("NODE_TLS_REJECT_UNAUTHORIZED")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

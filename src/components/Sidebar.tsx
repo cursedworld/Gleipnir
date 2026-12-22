@@ -2,11 +2,12 @@ import { WorkerSidebar } from "./WorkersPanel";
 import React, { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
+import { pathKey } from "../core/platform";
 import type { ConversationSummary } from "../core/conversations";
 import { useAppStore } from "../store/appStore";
 
 function normalizePath(p: string): string {
-  return p.replace(/[\\/]+$/, "").toLowerCase();
+  return pathKey(p.replace(/[\\/]+$/, ""));
 }
 
 function formatRelativeAge(ts: number): string {

@@ -8,7 +8,7 @@ import tls from "node:tls";
 import net from "node:net";
 import dgram from "node:dgram";
 import {execFileSync} from "node:child_process";
-import {randomBytes,createHash,X509Certificate} from "node:crypto";
+import {randomBytes,createHash,timingSafeEqual,X509Certificate} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 
@@ -42,6 +42,7 @@ function issue(name,purpose) {
   ssl("req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=gleipnir-"+name,"-keyout",name+".key","-out",name+".csr");
   ssl("x509","-req","-in",name+".csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-days","365","-extfile","ext.txt","-out",name+".pem");
   unlink(name+".csr");
+  unlink("ext.txt");
 }
 
 export function invite() {
@@ -55,10 +56,10 @@ export function revoke(){
   for(const file of ["owner","invite","controller.key","controller.pem"])unlink(file);
 }
 const owner=()=>{try{return read("owner")}catch{return ""}};
-async function bounded(stream) {
+async function bounded(stream,cap=maxBytes) {
   const chunks=[];let size=0;
   for await(const chunk of stream){
-    size+=chunk.length;check(size<=maxBytes,"Payload too large");chunks.push(chunk);
+    size+=chunk.length;check(size<=cap,"Payload too large");chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString());
 }
@@ -97,7 +98,7 @@ async function sensors(){
 // Only keep completion text and counters. Never execute upstream tool calls.
 async function streamResult(body,job){
   const decoder=new TextDecoder();
-  let text="",buffer="",usage,done=false,bytes=0;
+  let text="",buffer="",usage,done=false,truncated=false,bytes=0;
   const line=s=>{
     if(!s.startsWith("data:"))return;
     const json=s.slice(5).trim();
@@ -106,7 +107,10 @@ async function streamResult(body,job){
     const event=JSON.parse(json);
     if(event.usage)usage=event.usage;
     const choice=event.choices?.[0];
-    if(choice?.finish_reason)done=true;
+    if(choice?.finish_reason){
+      done=true;
+      if(choice.finish_reason==="length")truncated=true;
+    }
     if(choice?.delta?.content){
       text+=choice.delta.content;
       check(text.length<=64000,"Oversized response");
@@ -122,6 +126,7 @@ async function streamResult(body,job){
   }
   line(buffer+decoder.decode());
   check(done,"Incomplete stream");
+  check(!truncated,"Response truncated at token limit");
   return {choices:[{message:{content:text}}],usage};
 }
 
@@ -130,7 +135,10 @@ async function backend(cfg,payload,signal,job){
   const res=await fetch(url,{method:payload?"POST":"GET",redirect:"error",signal,
     headers:{"Content-Type":"application/json",...(process.env.GLEIPNIR_WORKER_API_KEY?{Authorization:"Bearer "+process.env.GLEIPNIR_WORKER_API_KEY}:{})},
     body:payload?JSON.stringify(payload):undefined});
-  check(res.ok&&res.body,"Backend HTTP "+res.status);
+  if(!res.ok||!res.body){
+    void res.body?.cancel().catch(()=>{});
+    throw Error("Backend HTTP "+res.status);
+  }
   if(job&&res.headers.get("content-type")?.includes("text/event-stream"))return streamResult(res.body,job);
   return bounded(res.body);
 }
@@ -138,12 +146,14 @@ async function backend(cfg,payload,signal,job){
 const beacon="gleipnir-discovery-1";
 function advertise(cfg){
   const socket=dgram.createSocket({type:"udp4",reuseAddr:true});
-  socket.on("error",()=>socket.close());
+  let closed=false;
+  const close=()=>{if(!closed){closed=true;try{socket.close()}catch{}}};
+  socket.on("error",close);
   socket.on("message",(data,peer)=>{
     if(data.toString()===beacon)socket.send(beacon+" "+cfg.port,peer.port,peer.address);
   });
-  socket.bind(39842,()=>{try{socket.addMembership("239.255.98.42",cfg.host)}catch{socket.close()}});
-  return socket;
+  socket.bind(39842,()=>{try{socket.addMembership("239.255.98.42",cfg.host)}catch{close()}});
+  return {close};
 }
 async function discover(){
   const found=new Set();
@@ -166,12 +176,19 @@ async function discover(){
 
 export function serve(){
   const cfg=config();
-  check(/^http:\/\/127\.0\.0\.1:\d{1,5}\/v1$/.test(cfg.api)&&limit(cfg.slots,1,8)&&limit(cfg.context,1024,1048576)&&limit(cfg.reserveMiB,512,1048576),"Invalid worker.json");
+  check(net.isIP(cfg.host)===4&&cfg.host!=="0.0.0.0"&&limit(cfg.port,1024,65535)&&/^http:\/\/127\.0\.0\.1:\d{1,5}\/v1$/.test(cfg.api)&&limit(+new URL(cfg.api).port,1,65535)&&+new URL(cfg.api).port!==cfg.port&&limit(cfg.slots,1,8)&&limit(cfg.context,1024,1048576)&&limit(cfg.reserveMiB,512,1048576),"Invalid worker.json");
   const jobs=new Map();
   let lastRate=null;
   const active=()=>[...jobs.values()].filter(j=>j.state==="running");
   const paused=()=>fs.existsSync(path.join(dir,"paused"));
   const stop=(j,reason)=>{if(j.state==="running"){j.state="failed";j.reason=reason;j.control.abort()}};
+  const trimJobs=()=>{
+    while(jobs.size>=128){
+      const old=[...jobs.entries()].find(([,j])=>j.state!=="running");
+      if(!old)break;
+      jobs.delete(old[0]);
+    }
+  };
   const timer=setInterval(()=>{
     const now=Date.now(),trusted=owner(),ram=memory();
     for(const [id,j] of jobs){
@@ -183,30 +200,36 @@ export function serve(){
   },1000);
   const udp=cfg.discover?advertise(cfg):null;
   const ca=read("ca.pem");
-  const server=https.createServer({ca,key:read("worker.key"),cert:read("worker.pem")+ca,requestCert:true,rejectUnauthorized:false,minVersion:"TLSv1.2",requestTimeout:10000,headersTimeout:8000},async(req,res)=>{
+  const server=https.createServer({ca,key:read("worker.key"),cert:read("worker.pem")+ca,requestCert:true,rejectUnauthorized:false,minVersion:"TLSv1.2",handshakeTimeout:10000,requestTimeout:10000,headersTimeout:8000},async(req,res)=>{
     const send=(data,code=200)=>{
+      if(res.headersSent||res.writableEnded)return;
       res.writeHead(code,{"content-type":"application/json","cache-control":"no-store","connection":"close"});
       res.end(JSON.stringify({version,...data}));
     };
     try{
       check(req.method==="POST"&&req.url==="/v1","Protocol");
-      const q=await bounded(req);
+      const peer=req.socket.getPeerCertificate();
+      const trustedOwner=owner();
+      const authed=!!(req.socket.authorized&&peer.raw&&trustedOwner&&hash(peer.raw)===trustedOwner);
+      const q=await bounded(req,trustedOwner&&!authed?1024:maxBytes);
       check(q.version===version,"Protocol mismatch");
       if(q.op==="pair"){
-        check(!owner()&&fs.existsSync(path.join(dir,"invite")),"Pairing closed");
+        check(!trustedOwner&&fs.existsSync(path.join(dir,"invite")),"Pairing closed");
         const offer=JSON.parse(read("invite"));
-        check(offer.expires>Date.now()&&hash(String(q.code))===offer.digest,"Wrong or expired code");
+        const given=Buffer.from(hash(String(q.code)),"hex");
+        const expected=typeof offer.digest==="string"?Buffer.from(offer.digest,"hex"):Buffer.alloc(0);
+        check(offer.expires>Date.now()&&given.length===expected.length&&timingSafeEqual(given,expected),"Wrong or expired code");
         const cert=read("controller.pem"),key=read("controller.key");
         unlink("invite");unlink("controller.key");
         write("owner",hash(new X509Certificate(cert).raw));
         return send({cert,key});
       }
-      const peer=req.socket.getPeerCertificate();
-      check(req.socket.authorized&&peer.raw&&hash(peer.raw)===owner(),"Access denied");
-      const identity=owner();
+      check(authed,"Access denied");
+      const identity=trustedOwner;
       if(q.op==="info"){
         const [models,gpu]=await Promise.all([backend(cfg,null,AbortSignal.timeout(3000)).catch(()=>null),sensors()]);
-        return send({name:os.hostname(),models:models?.data?.slice(0,32).map(m=>String(m.id).slice(0,128))??[],...processor(),
+        const list=Array.isArray(models?.data)?models.data.slice(0,32).map(m=>String(m.id).slice(0,128)):[];
+        return send({name:os.hostname(),models:list,...processor(),
           ...memory(),gpu,lastRate,slots:cfg.slots,active:active().length,context:cfg.context,tools:!!cfg.tools,paused:paused(),reserve:cfg.reserveMiB});
       }
       if(q.op==="revoke"){revoke();return send({ok:true})}
@@ -215,13 +238,14 @@ export function serve(){
       if(prev)check(prev.owner===identity,"Access denied");
       if(q.op==="cancel"){
         if(prev)stop(prev,"Cancelled");
-        else if(jobs.size<128)jobs.set(q.id,{owner:identity,state:"failed",reason:"Cancelled",deadline:Date.now()});
+        else{trimJobs();if(jobs.size<128)jobs.set(q.id,{owner:identity,state:"failed",reason:"Cancelled",deadline:Date.now()})}
         return send({ok:true});
       }
       if(q.op==="status")return send(prev?{state:prev.state,reason:prev.reason,result:prev.result,generated:prev.generated}:{state:"unknown"});
       check(q.op==="submit","Unknown operation");
       const input=q.input,digest=hash(JSON.stringify(input));
       if(prev){check(prev.digest===digest,"Conflicting task");return send({state:prev.state})}
+      trimJobs();
       check(jobs.size<128&&active().length<cfg.slots&&!paused(),"Busy or paused");
       check(memory().free>=cfg.reserveMiB,"Low RAM");
       check(typeof input.model==="string"&&input.model.length<=128&&typeof input.prompt==="string"&&limit(input.tokens,1,4096)&&limit(input.ms,1000,600000),"Invalid task");
@@ -240,10 +264,18 @@ export function serve(){
           j.result={text,usage:data.usage&&{prompt_tokens:data.usage.prompt_tokens,completion_tokens:data.usage.completion_tokens}};
           lastRate=Number.isSafeInteger(data.usage?.completion_tokens)?Math.round(10000*data.usage.completion_tokens/Math.max(1,Date.now()-started))/10:null;
           j.state="complete";
-        }).catch(()=>stop(j,"Local API failed"));
-    }catch(error){send({error:error.message},400)}
+        }).catch(err=>{
+          const msg=err instanceof Error&&!("code" in err)&&err.message?err.message.slice(0,120):"Local API failed";
+          stop(j,msg);
+        });
+    }catch(error){
+      const msg=error&&typeof error==="object"&&"code" in error?"Worker I/O error":String(error?.message||"Invalid request").slice(0,160);
+      send({error:msg},400);
+    }
   });
-  server.on("close",()=>{clearInterval(timer);udp?.close();for(const j of active())stop(j,"Stopping")});
+  const cleanup=()=>{clearInterval(timer);udp?.close()};
+  server.on("error",cleanup);
+  server.on("close",()=>{cleanup();for(const j of active())stop(j,"Stopping")});
   server.maxConnections=32;
   server.listen(cfg.port,cfg.host);
   return server;
@@ -298,8 +330,8 @@ export async function client(q,home){
   }
   check(/^[a-f0-9]{48}$/.test(q.node),"Invalid node");
   const file=path.join(home,q.node);
+  if(q.op==="forget"){fs.rmSync(file,{force:true});return {ok:true}}
   const auth=JSON.parse(fs.readFileSync(file,"utf8"));
-  if(q.op==="forget"){fs.unlinkSync(file);return {ok:true}}
   if(q.op==="revoke"){
     await request(auth,{op:"revoke"});
     fs.unlinkSync(file);

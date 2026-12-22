@@ -482,6 +482,7 @@ export class ModelManager {
   private emit(next: ModelStatusSnapshot): void {
     const changed =
       next.basaltPlan !== this.snapshot.basaltPlan ||
+      next.serverSlots !== this.snapshot.serverSlots ||
       next.state !== this.snapshot.state ||
       next.modelId !== this.snapshot.modelId ||
       next.error !== this.snapshot.error ||
@@ -644,6 +645,31 @@ export class ModelManager {
   private stopPromise: Promise<void> | null = null;
   private epoch = 0;
   private launchPromise: Promise<ModelStatusSnapshot> | null = null;
+  private unlistenExit: (() => void) | null = null;
+  private listeningExit = false;
+
+  private ensureExitListener(): void {
+    if (this.listeningExit || !this.bridge.onModelExit) return;
+    this.listeningExit = true;
+    void this.bridge.onModelExit((ev) => {
+      if (this.startingSince !== null && !this.transitioning) {
+        this.startingSince = null;
+        this.consecutiveFailures = 0;
+        this.emit({
+          state: "error",
+          modelId: null,
+          error: `Model process exited during startup (code ${ev.code ?? "unknown"})`,
+          launchedMaxContext: null,
+          launchedEcoMode: null,
+        });
+      }
+    }).then((fn) => {
+      if (!this.listeningExit) fn();
+      else this.unlistenExit = fn;
+    }).catch(() => {
+      this.listeningExit = false;
+    });
+  }
 
   start(): Promise<ModelStatusSnapshot> {
     this.launchPromise ??= this.launch().finally(() => { this.launchPromise = null; });
@@ -662,6 +688,7 @@ export class ModelManager {
       return current;
     }
 
+    this.ensureExitListener();
     const desiredContext = this.config.maxContext ?? (this.config.provider === "cpu" ? 8192 : 65536);
     const provider = this.config.provider ?? "strata";
     const config = this.config;
@@ -731,7 +758,9 @@ export class ModelManager {
       } else if (provider === "basalt") {
         const profiles = joinWin(await this.bridge.getAppDataDir(), "profiles");
         const path = joinWin(profiles, "basalt-active.json");
-        const packKey = new TextEncoder().encode(config.basaltModelPath?.startsWith("/") ? config.basaltModelPath : config.basaltModelPath?.toLowerCase());
+        const rawPack = (config.basaltModelPath ?? "").trim();
+        const normalizedPack = rawPack.startsWith("/") ? rawPack : rawPack.replace(/\\/g, "/").toLowerCase();
+        const packKey = new TextEncoder().encode(normalizedPack);
         const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", packKey));
         const id = Array.from(hash.slice(0, 8), b => b.toString(16).padStart(2, "0")).join("");
         const plan = basaltConfig(config, resources, joinWin(profiles, `basalt-${id}.prof`), reduce);
@@ -803,6 +832,15 @@ export class ModelManager {
         await new Promise((r) => setTimeout(r, 250));
         stillAlive = await this.isEndpointReachable();
       }
+      if (!stillAlive && this.config.provider === "cpu" && this.bridge.cpuPortAvailable) {
+        let port = 0;
+        try { port = Number(cpuPort(this.config.baseUrl)); } catch { port = 0; }
+        if (port > 0) {
+          for (let attempt = 0; attempt < 16 && !(await this.bridge.cpuPortAvailable(port)); attempt++) {
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        }
+      }
 
       if (stillAlive) {
         this.emit({
@@ -842,6 +880,7 @@ export class ModelManager {
 
   startPolling(intervalMs = 2000): void {
     if (this.pollTimer) return;
+    this.ensureExitListener();
     void this.checkNow();
     this.pollTimer = setInterval(() => {
       void this.checkNow();
@@ -853,5 +892,8 @@ export class ModelManager {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.listeningExit = false;
+    this.unlistenExit?.();
+    this.unlistenExit = null;
   }
 }

@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{ChildStdin, Command};
@@ -46,14 +46,13 @@ impl Drop for McpProcess {
 
 #[derive(Default)]
 pub struct McpManager {
-    procs: Arc<Mutex<HashMap<String, McpProcess>>>,
+    procs: Arc<StdMutex<HashMap<String, McpProcess>>>,
 }
 
 impl McpManager {
     pub fn stop_all_sync(&self) {
-        if let Ok(mut guard) = self.procs.try_lock() {
-            guard.clear();
-        }
+        let mut guard = self.procs.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clear();
     }
 }
 
@@ -67,7 +66,7 @@ pub async fn mcp_spawn(
     env: Option<HashMap<String, String>>,
     cwd: Option<String>,
 ) -> Result<(), String> {
-    state.procs.lock().await.remove(&id);
+    state.procs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     let generation = uuid::Uuid::new_v4();
     let mut exe = Path::new(&command).to_path_buf();
     #[cfg(windows)]
@@ -126,7 +125,7 @@ pub async fn mcp_spawn(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    state.procs.lock().await.insert(
+    state.procs.lock().unwrap_or_else(|e| e.into_inner()).insert(
         id.clone(),
         McpProcess {
             #[cfg(not(windows))]
@@ -151,11 +150,13 @@ pub async fn mcp_spawn(
                     Ok(n) if n > 0 && n < MAX as usize => {}
                     _ => break,
                 }
-                let guard = current.lock().await;
-                if guard
-                    .get(&id_out)
-                    .is_none_or(|p| p.generation != generation)
-                {
+                let active = {
+                    let guard = current.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .get(&id_out)
+                        .is_some_and(|p| p.generation == generation)
+                };
+                if !active {
                     break;
                 }
                 let line = line.trim_end().to_owned();
@@ -196,7 +197,10 @@ pub async fn mcp_spawn(
     tokio::spawn(async move {
         let status = child.wait().await;
         #[cfg(unix)]
-        if let Some(proc) = procs_wait.lock().await.get_mut(&id_wait)
+        if let Some(proc) = procs_wait
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&id_wait)
             && proc.generation == generation
             && let Some(pid) = proc.pid.take()
         {
@@ -215,18 +219,25 @@ pub async fn mcp_spawn(
                 Some(trimmed)
             }
         };
-        let mut guard = procs_wait.lock().await;
-        if guard
-            .get(&id_wait)
-            .is_none_or(|p| p.generation != generation)
-        {
+        let removed = {
+            let mut guard = procs_wait.lock().unwrap_or_else(|e| e.into_inner());
+            if guard
+                .get(&id_wait)
+                .is_none_or(|p| p.generation != generation)
+            {
+                false
+            } else {
+                #[cfg(not(windows))]
+                if let Some(p) = guard.get_mut(&id_wait) {
+                    p.pid = None;
+                }
+                guard.remove(&id_wait);
+                true
+            }
+        };
+        if !removed {
             return;
         }
-        #[cfg(not(windows))]
-        if let Some(p) = guard.get_mut(&id_wait) {
-            p.pid = None;
-        }
-        guard.remove(&id_wait);
         let _ = app_wait.emit(
             "mcp-exit",
             McpExitEvent {
@@ -249,7 +260,7 @@ pub async fn mcp_send(
     let pipe = state
         .procs
         .lock()
-        .await
+        .unwrap_or_else(|e| e.into_inner())
         .get(&id)
         .ok_or("MCP server stopped")?
         .stdin
@@ -264,6 +275,6 @@ pub async fn mcp_send(
 
 #[tauri::command]
 pub async fn mcp_kill(state: State<'_, McpManager>, id: String) -> Result<(), String> {
-    state.procs.lock().await.remove(&id);
+    state.procs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     Ok(())
 }

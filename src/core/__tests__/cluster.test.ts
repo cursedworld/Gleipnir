@@ -163,3 +163,48 @@ it("sends only selected lines and rejects a patch outside them",async()=>{
   expect(JSON.stringify(call.mock.calls)).not.toMatch(/hidden|password/);
   expect(propose).not.toHaveBeenCalled();
 });
+
+it("handles CRLF line ranges accurately and blocks mixed-CR escapes",async()=>{
+  const n=node("crlf");n.projects[key].files=["win.ts#L2-L2"];
+  const {call,runtime,control,propose}=fixture(n);
+  const crlfSource={...bridge,fsReadText:async()=>({content:"line1\r\nline2\r\nline3\r\n",has_bom:false,total_lines:3})};
+  call.mockResolvedValueOnce(completed(JSON.stringify({path:"win.ts",target:"line2",replacement:"LINE2"})));
+  await remoteTask(runtime,crlfSource,root,{...row(n),role:"patch"},"fix",control.signal,propose,()=>{});
+  expect(propose).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    path:"/work/win.ts",content:"line1\r\nLINE2\r\nline3\r\n",
+  }));
+
+  const mixedSource={...bridge,fsReadText:async()=>({content:"a\r\nfoo\r\nfoo\rbar",has_bom:false,total_lines:3})};
+  const f2=fixture(n);
+  f2.call.mockResolvedValueOnce(completed(JSON.stringify({path:"win.ts",target:"foo\r",replacement:"X"})));
+  await expect(remoteTask(f2.runtime,mixedSource,root,{...row(n),role:"patch"},"fix",f2.control.signal,f2.propose,()=>{})).rejects.toThrow(/Unapproved/);
+  expect(f2.propose).not.toHaveBeenCalled();
+});
+
+it("fails cleanly on invalid worker text, fast-fails deterministic submit errors, and supports dynamic resolveNode",async()=>{
+  const bad=fixture();
+  bad.call.mockResolvedValueOnce({state:"complete",result:{text:{not:"string"},usage:{prompt_tokens:1,completion_tokens:1}}});
+  await expect(bad.execute()).rejects.toThrow(/Invalid worker response/);
+
+  const det=fixture();
+  det.call.mockRejectedValueOnce(Error("Cluster helper missing"));
+  await expect(det.execute()).rejects.toThrow(/Cluster helper missing/);
+  expect(det.call).toHaveBeenCalledTimes(1);
+
+  const dynamicNode=node("dyn");
+  const dyn=fixture(a);
+  dyn.runtime.resolveNode=id=>id==="dyn"?dynamicNode:undefined;
+  await expect(dyn.execute(row(dynamicNode))).resolves.toBe("ok");
+
+  vi.useFakeTimers();
+  try{
+    const off=fixture();
+    off.call.mockRejectedValue(Error("ECONNREFUSED"));
+    const p=off.execute();
+    const assertion=expect(p).rejects.toThrow(/ECONNREFUSED/);
+    await vi.waitFor(()=>expect(off.call).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(20000);
+    await assertion;
+    expect(off.call.mock.calls.length).toBeLessThanOrEqual(5);
+  }finally{vi.useRealTimers()}
+});

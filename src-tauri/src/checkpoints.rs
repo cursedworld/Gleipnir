@@ -196,7 +196,11 @@ impl Store {
 
     fn target(&self, relative: &str) -> Result<PathBuf> {
         let mut path = self.root.clone();
-        if relative.is_empty() || relative.contains([':', '\\']) {
+        #[cfg(windows)]
+        let invalid = relative.is_empty() || relative.contains([':', '\\']);
+        #[cfg(not(windows))]
+        let invalid = relative.is_empty() || relative.contains('\\');
+        if invalid {
             return Err("Invalid project path".into());
         }
         for part in Path::new(relative).components() {
@@ -278,17 +282,17 @@ impl Store {
             if files.len() >= 20_000 {
                 return Err("Checkpoint limit — 20,000 files".into());
             }
-            #[cfg(unix)]
-            if entry.file_name().to_string_lossy().contains('\\') {
-                return Err("Backslash in Unix filename is unsupported for snapshots".into());
-            }
-            let name = entry
+            let raw_name = entry
                 .path()
                 .strip_prefix(&self.root)
                 .map_err(|e| e.to_string())?
                 .to_str()
-                .ok_or("Unsupported file name")?
-                .replace('\\', "/");
+                .ok_or("Unsupported file name")?;
+            #[cfg(unix)]
+            if raw_name.contains('\\') {
+                return Err("Backslash in Unix filename is unsupported for snapshots".into());
+            }
+            let name = raw_name.replace('\\', "/");
             let size = entry.metadata().map_err(|e| e.to_string())?.len();
             if size > MAX_BYTES || total + size > MAX_TOTAL {
                 files.insert(name, String::new());

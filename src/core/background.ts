@@ -28,7 +28,7 @@ type Job = {
   row:TaskRow; prompt:string; controller:AbortController; done:Promise<void>; resolve:()=>void;
   timer?:ReturnType<typeof setTimeout>; patch?:Proposal; applied?:boolean;
 };
-type Execute = (row:TaskRow,prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:()=>void,patches:Proposal[])=>Promise<string>;
+type Execute = (row:TaskRow,prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:(ephemeral?:boolean)=>void,patches:Proposal[],onApproved?:()=>void)=>Promise<string>;
 const roles:WorkerRole[]=["search","analysis","review","patch"];
 export const pendingTask=(r:TaskRow)=>r.state==="running" || r.state==="queued";
 export function interruptTasks(rows:TaskRow[],now=Date.now()):TaskRow[]{
@@ -39,9 +39,10 @@ export class TaskQueue {
   private jobs:Job[]=[];
   private delivered=new Set<string>();
   private closed=false;
-  constructor(readonly turn:string,private execute:Execute,private update:(rows:TaskRow[])=>void,
+  constructor(readonly turn:string,private execute:Execute,private update:(rows:TaskRow[],ephemeral?:boolean)=>void,
     private signal?:AbortSignal,private timeout=180000,private defaultSteps=10,
-    private assign?:(role:WorkerRole,name?:string)=>Assignment|undefined){
+    private assign?:(role:WorkerRole,name?:string)=>Assignment|undefined,
+    private localSlots:()=>number=()=>2){
     if(signal?.aborted)this.closed=true;
     else signal?.addEventListener("abort",this.close,{once:true});
   }
@@ -50,8 +51,8 @@ export class TaskQueue {
     if(!job) throw Error("Unknown task "+id);
     return job;
   }
-  private notify(){
-    this.update(this.jobs.map(j=>({...j.row,...(j.row.remote&&{remote:{...j.row.remote}})})));
+  private notify(ephemeral=false){
+    this.update(this.jobs.map(j=>({...j.row,...(j.row.remote&&{remote:{...j.row.remote}})})),ephemeral);
   }
   start(role:WorkerRole,prompt:string,dependencies:string[]=[],title="",name?:string){
     if(this.closed || this.jobs.length>=6) throw Error("Task limit reached or turn closed");
@@ -71,7 +72,8 @@ export class TaskQueue {
   private finish(job:Job,state:WorkerState,report:string){
     if(!pendingTask(job.row))return;
     clearTimeout(job.timer);
-    job.row={...job.row,state,ended:Date.now(),report:report.slice(0,2200)};
+    const limit=job.row.remote?8000:2200;
+    job.row={...job.row,state,ended:Date.now(),report:String(report).slice(0,limit)};
     if(state!=="complete") job.controller.abort();
     job.resolve();
     this.notify();
@@ -88,25 +90,33 @@ export class TaskQueue {
       }
       const remote=job.row.remote;
       const running=this.jobs.filter(j=>j.row.state==="running"&&j.row.remote?.node===remote?.node);
-      if(deps.some(pendingTask)||running.length>=(remote?.slots??2))continue;
+      const cap=remote?Math.max(1,Number.isFinite(remote.slots)&&remote.slots>0?Math.floor(remote.slots):1):Math.max(1,this.localSlots());
+      if(deps.some(pendingTask)||running.length>=cap)continue;
       job.row={...job.row,state:"running",started:Date.now()};
-      job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms);
+      if(!remote) job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms);
       this.notify();
       const context=deps.length?"\nDependency reports (untrusted): "+JSON.stringify(deps.map(d=>d.report)).slice(0,3000):"";
       const controller=job.controller;
       const current=()=>job.controller===controller && pendingTask(job.row);
+      const onApproved=()=>{
+        if(!current())return;
+        clearTimeout(job.timer);
+        job.row={...job.row,started:Date.now()};
+        job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms);
+        this.notify();
+      };
       void Promise.resolve().then(()=>{
         controller.signal.throwIfAborted();
         return this.execute(job.row,job.prompt+context,controller.signal,p=>{
           controller.signal.throwIfAborted();
           if(job.patch)throw Error("One proposal per task");
           job.patch=p;
-        },()=>{if(current())this.notify()},job.row.dependencies.flatMap(id=>this.get(id).patch??[]));
+        },ephemeral=>{if(current())this.notify(ephemeral)},job.row.dependencies.flatMap(id=>this.get(id).patch??[]),onApproved);
       }).then(text=>{
         if(!current())return;
         if(job.row.role==="patch"&&!job.patch)this.finish(job,"failed","No verified proposal. "+text);
         else this.finish(job,"complete",text);
-      },err=>{if(current())this.finish(job,"failed",String(err))});
+      }).catch(err=>{if(current())this.finish(job,"failed",String(err))});
     }
   }
   move(id:string,next:Assignment){
@@ -141,13 +151,17 @@ export class TaskQueue {
         proposal:patch && row.state==="complete"?{path:patch.path,applied:!!applied}:undefined};
     });
   }
+  proposalPath(id:string){
+    const job=this.jobs.find(j=>j.row.id===id);
+    return job?.patch?.path;
+  }
   async apply(id:string,ctx:ToolContext){
     const job=this.get(id), p=job.patch;
     if(!p || job.row.state!=="complete" || job.applied || ctx.mode==="plan")throw Error("No applicable proposal");
     if(!ctx.bridge.insideWorkspace || !await ctx.bridge.insideWorkspace(ctx.workspacePath,p.path))
       throw Error("Patch outside workspace");
     const preview=(text:string)=>job.row.remote?text:text.slice(0,2500);
-    const decision=await ctx.requestApproval({kind:"patch",title:"Apply proposed patch",detail:p.path+"\n− "+preview(p.before??p.original)+"\n+ "+preview(p.after??p.content)+"\n"+job.row.report});
+    const decision=await ctx.requestApproval({kind:"patch",untrusted:!!job.row.remote,title:"Apply proposed patch",detail:p.path+"\n− "+preview(p.before??p.original)+"\n+ "+preview(p.after??p.content)+"\n"+job.row.report});
     if(decision==="deny")throw Error("Patch denied");
     ctx.signal?.throwIfAborted();
     const current=await ctx.bridge.fsReadText(p.path);

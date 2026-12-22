@@ -49,8 +49,10 @@ fn topology(info: &mut CpuInfo) {
             let bits = core.ProcessorMask & package.ProcessorMask;
             mask |= bits & bits.wrapping_neg();
         }
-        info.first_mask = Some(format!("{mask:x}"));
-        info.first_cores = mask.count_ones() as usize;
+        if mask != 0 {
+            info.first_mask = Some(format!("{mask:x}"));
+            info.first_cores = mask.count_ones() as usize;
+        }
     }
 }
 
@@ -71,7 +73,7 @@ fn topology(info: &mut CpuInfo) {
 #[cfg(any(not(windows), test))]
 fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&str>) {
     use std::collections::{BTreeMap, BTreeSet};
-    let mut packages = BTreeMap::<u32, (BTreeSet<(bool, u32)>, u128)>::new();
+    let mut packages = BTreeMap::<u32, (BTreeSet<String>, u128)>::new();
     let mut nodes = BTreeSet::new();
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -107,8 +109,21 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
             continue;
         }
         // Some ARM and RISC-V boards expose -1 for package id or omit topology.
+        // Multi-cluster ARM64 / multi-die x86 can reuse core_id across clusters/dies.
         let socket = number("topology/physical_package_id").unwrap_or(0);
-        let core = number("topology/core_id").map_or((false, cpu), |id| (true, id));
+        let core = std::fs::read_to_string(path.join("topology/core_cpus_list"))
+            .or_else(|_| std::fs::read_to_string(path.join("topology/thread_siblings_list")))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let die = number("topology/die_id").unwrap_or(0);
+                let cluster = number("topology/cluster_id").unwrap_or(0);
+                match number("topology/core_id") {
+                    Some(id) => format!("c:{die}:{cluster}:{id}"),
+                    None => format!("u:{cpu}"),
+                }
+            });
         let (cores, mask) = packages.entry(socket).or_default();
         if cores.insert(core) {
             *mask |= 1u128.checked_shl(cpu).unwrap_or(0);
@@ -160,6 +175,10 @@ pub async fn cpu_info(app: tauri::AppHandle) -> Result<CpuInfo, String> {
     } else {
         info.cores.min(info.logical)
     };
+    info.first_cores = info.first_cores.min(info.logical);
+    if info.first_cores == 0 {
+        info.first_mask = None;
+    }
     info.sockets = info.sockets.max(1);
     info.nodes = info.nodes.max(1);
     Ok(info)
@@ -219,6 +238,21 @@ fn linux_affinity_and_quota() {
     };
     linux_topology(&mut board, &root, Some("7"));
     assert_eq!((board.cores, board.sockets), (1, 1));
+    let arm_root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for (cpu, cluster) in [(0, 0), (1, 0), (2, 1), (3, 1)] {
+        let p = arm_root.join(format!("cpu{cpu}/topology"));
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("physical_package_id"), "0").unwrap();
+        std::fs::write(p.join("cluster_id"), cluster.to_string()).unwrap();
+        std::fs::write(p.join("core_id"), (cpu % 2).to_string()).unwrap();
+    }
+    let mut arm = CpuInfo {
+        logical: 4,
+        ..Default::default()
+    };
+    linux_topology(&mut arm, &arm_root, Some("0-3"));
+    assert_eq!((arm.sockets, arm.cores, arm.first_cores), (1, 4, 4));
+    std::fs::remove_dir_all(arm_root).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 

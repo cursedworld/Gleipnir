@@ -1,10 +1,17 @@
 import type { LineStats } from "../checkpoints";
 import {
   isPathInsideWorkspace,
+  normalizedPath,
   resolveWorkspacePath,
   type AgentTool,
   type ToolContext,
 } from "./types";
+
+function resolveCleanPath(workspacePath: string, rawPath: string): string {
+  const resolved = resolveWorkspacePath(workspacePath, rawPath);
+  const clean = normalizedPath(resolved);
+  return workspacePath.includes("\\") ? clean.replace(/\//g, "\\") : clean;
+}
 
 async function writeTracked(ctx: ToolContext, path: string, content: string, overwrite: boolean, append: boolean) {
   let lines: LineStats | undefined;
@@ -195,7 +202,7 @@ export function createFsTools(): AgentTool[] {
     async execute(args, ctx) {
       const rawPath = String(args.Path ?? "").trim();
       if (!rawPath) throw new Error("Missing required parameter 'Path'.");
-      const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
+      const fullPath = resolveCleanPath(ctx.workspacePath, rawPath);
       if (typeof args.Content !== "string") throw new Error("Content must be a string.");
       const content = args.Content;
       const { Overwrite: overwrite = false, Append: append = false } = args;
@@ -250,7 +257,7 @@ export function createFsTools(): AgentTool[] {
     async execute(args, ctx) {
       const rawPath = String(args.Path ?? "").trim();
       if (!rawPath) throw new Error("Missing required parameter 'Path'.");
-      const fullPath = resolveWorkspacePath(ctx.workspacePath, rawPath);
+      const fullPath = resolveCleanPath(ctx.workspacePath, rawPath);
 
       if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
           (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(ctx.workspacePath, fullPath))) {

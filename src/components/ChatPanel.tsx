@@ -1047,7 +1047,7 @@ export const ChatPanel: React.FC = () => {
                 <button className="btn btn-primary btn-sm" onClick={() => resolveApproval("allow")}>
                   {t("chat.allow")}
                 </button>
-                {pendingApproval.request.kind!=="mcp" && <button
+                {pendingApproval.request.kind!=="mcp" && pendingApproval.request.kind!=="patch" && <button
                   className="btn btn-secondary btn-sm"
                   onClick={() => resolveApproval("allow-always")}
                 >

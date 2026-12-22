@@ -592,6 +592,19 @@ describe("repetition guard", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("caps unchanged polls of a stuck background task so loopGuard stops runaway turns", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture(Array.from({ length: 16 }, () => [status]));
+      f.bridge.shellStatus = async () => running;
+      const result = f.run();
+      await vi.advanceTimersByTimeAsync(0);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(30000);
+      const out = await result;
+      expect(out.hitLoop || f.events.some(e => e.includes("loop") || e.includes("repeat"))).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("wakes only for the watched command and returns its actual final output", async () => {
     vi.useFakeTimers();
     try {

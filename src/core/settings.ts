@@ -751,12 +751,15 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
           : defaults.model.visionMaxTokens,
     };
 
+    const validSlotMode = (v: unknown): "single" | "auto" | "two" =>
+      v === "auto" || v === "two" ? v : "single";
     const rawModels =
       Array.isArray(parsed.models) && parsed.models.length > 0
         ? parsed.models.map((p) => ({
             ...profileFromModelSettings(p.id || "model_default", p.name || "Local Model", defaults.model),
             ...p,
             provider: p.provider ?? "strata",
+            slotMode: validSlotMode(p.slotMode),
             fastRouting: p.fastRouting === true,
             thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, defaults.model.thinkingEffort),
           }))
@@ -783,6 +786,27 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       ? mergeSkillRoots(configuredRoots, importedSkillRoots(userHome))
       : configuredRoots;
 
+    const clampInt = (v: unknown, min: number, max: number, fallback: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fallback;
+    const rawCluster = parsed.cluster && typeof parsed.cluster === "object"
+      ? {
+          enabled: parsed.cluster.enabled === true,
+          nodes: Array.isArray(parsed.cluster.nodes)
+            ? parsed.cluster.nodes
+                .filter((n): n is NonNullable<typeof n> => !!n && typeof n === "object" && typeof n.id === "string")
+                .map((n) => ({
+                  ...n,
+                  slots: clampInt(n.slots, 1, 8, 1),
+                  context: clampInt(n.context, 1024, 16384, 8192),
+                  tokens: clampInt(n.tokens, 1, 4096, 2048),
+                  seconds: clampInt(n.seconds, 1, 180, 160),
+                  paused: n.paused === true,
+                  projects: n.projects && typeof n.projects === "object" ? n.projects : {},
+                }))
+            : [],
+        }
+      : undefined;
+
     const migrated = syncActiveModelSettings({
       ...defaults,
       ...parsed,
@@ -796,9 +820,10 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       },
       verification: parsed.verification === "off" || parsed.verification === "check" ? parsed.verification : defaults.verification,
       requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
-      model: mergedModel,
+      model: { ...mergedModel, slotMode: validSlotMode(mergedModel.slotMode) },
       models: rawModels,
       activeModelId,
+      cluster: rawCluster,
       ui: {
         ...defaults.ui,
         ...(parsed.ui ?? {}),
@@ -828,8 +853,14 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   }
 }
 
+let settingsWriteQueue: Promise<void> = Promise.resolve();
+
 export async function saveSettings(bridge: HostBridge, settings: AppSettings): Promise<void> {
-  const appDataDir = await bridge.getAppDataDir();
-  const filePath = joinPath(appDataDir, "settings.json");
-  await bridge.fsWriteText(filePath, JSON.stringify(settings, null, 2), true, false, true);
+  const job = settingsWriteQueue.then(async () => {
+    const appDataDir = await bridge.getAppDataDir();
+    const filePath = joinPath(appDataDir, "settings.json");
+    await bridge.fsWriteText(filePath, JSON.stringify(settings, null, 2), true, false, true);
+  });
+  settingsWriteQueue = job.then(() => {}, () => {});
+  return job;
 }
