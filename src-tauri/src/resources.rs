@@ -246,7 +246,7 @@ pub async fn system_resources() -> Result<Resources, String> {
     })
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

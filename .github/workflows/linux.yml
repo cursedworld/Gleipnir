@@ -28,7 +28,8 @@ jobs:
           apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libgomp1 libxdo-dev
           npm ci
           python3 scripts/pack_cpu.py
-      - uses: actions/cache@v4
+      - run: npm test -- src/core/__tests__/cpu.test.ts
+      - uses: actions/cache/restore@v4
         with:
           path: |
             /usr/local/cargo/registry
@@ -36,8 +37,21 @@ jobs:
           key: linux-bookworm-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
           restore-keys: linux-bookworm-${{ hashFiles('src-tauri/Cargo.lock') }}-
       - run: npm run tauri -- build --no-bundle
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            /usr/local/cargo/registry
+            src-tauri/target/release
+          key: linux-bookworm-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --lib
       - run: bash scripts/linux/package.sh
+      - name: Install and reinstall Debian package in container
+        run: |
+          apt-get install -y --no-install-recommends ./dist-linux/*.deb
+          dpkg -i dist-linux/*.deb
+          test -x /usr/bin/gleipnir
+          test -x /usr/lib/gleipnir/cpu/llama-server
+          dpkg-query -W gleipnir
       - uses: actions/upload-artifact@v4
         with:
           name: linux-desktop
@@ -58,6 +72,12 @@ jobs:
           su - builder -c 'makepkg --nodeps'
           cp /home/builder/*.pkg.tar.zst .
           pacman -Qip ./*.pkg.tar.zst
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          test -x /usr/bin/gleipnir
+          test -x /usr/lib/gleipnir/cpu/llama-server
+          ldd /usr/bin/gleipnir > deps
+          LD_LIBRARY_PATH=/usr/lib/gleipnir/cpu ldd /usr/lib/gleipnir/cpu/llama-server >> deps
+          if grep 'not found' deps; then exit 1; fi
       - uses: actions/upload-artifact@v4
         with:
           name: arch

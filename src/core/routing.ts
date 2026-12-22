@@ -1,3 +1,4 @@
+import { pathKey } from "./platform";
 export type SelectionMode = "manual" | "suggest" | "auto";
 export type Role = "main" | "search" | "analysis" | "patch" | "review";
 export type Preference = {
@@ -15,7 +16,7 @@ export type RouteItem = {
   state:"suggested"|"loaded"|"called"|"returned"|"failed"|"denied"|"unavailable"|"changed";
 };
 export type RouteTrace = { skillTokens?:number; mcpTokens?:number; mcpSection?:string; role:Role; items:RouteItem[]; missing?:boolean };
-export const projectKey = (path:string) => "project:" + path.replace(/\\/g,"/").toLowerCase().replace(/\/+$/,"");
+export const projectKey = (path:string) => "project:" + pathKey(path.replace(/\\/g,"/")).replace(/\/+$/,"");
 export const skillId = (name:string) => "skill:" + name.toLowerCase();
 export const mcpId = (server:string,name:string) => "mcp:" + JSON.stringify([server,name]);
 export async function digest(value:unknown) {

@@ -2,6 +2,7 @@
   "cpu": {
     "hardware": "Physical cores: {{cores}} · Sockets: {{sockets}} · NUMA: {{nodes}}",
     "select": "Choose a GGUF file using the pencil button",
+    "peak": "Peak system RAM",
     "threads": "CPU threads",
     "auto": "Auto ({{n}})",
     "all": "All sockets · Auto",
@@ -221,7 +222,7 @@
     "snapshotError": "Could not list changes. Check the project checkpoint.",
     "discoveryError": "Could not determine checks. Check project configuration and access permissions.",
     "saveError": "Verification skipped because the chat state could not be saved.",
-    "missingTool": "Could not start “{{command}}”. Check the installation and PowerShell PATH.",
+    "missingTool": "Could not start “{{command}}”. Check the installation and shell PATH.",
     "unavailable": "Could not start or read results from “{{command}}”. See command details.",
     "unchanged": "Repair stopped. No new edits to verify after the failure.",
     "retry": "Verification failed. Repair attempt {{attempt}} of 2."

@@ -1,3 +1,4 @@
+import { pathKey } from "./platform";
 import type {HostBridge} from "./bridge";
 import {estimateTokens} from "./llm";
 import {planMcp} from "./mcp";
@@ -81,8 +82,8 @@ export function createRoutes(input:RouteInputs):RouteFactory {
       return rank(pool.map(s=>({...s,id:skillId(s.name)})),{...context,task:query}).slice(0,limit).map(r=>r.item);
     })];
     const onRead=(path:string,text:string)=>{
-      const target=normalizedPath(path).toLowerCase();
-      const s=candidates.find(s=>normalizedPath(s.path).toLowerCase()===target);
+      const target=pathKey(normalizedPath(path));
+      const s=candidates.find(s=>pathKey(normalizedPath(s.path))===target);
       if(s)report({id:s.id,name:s.name,version:s.version,reason:"read_file",state:"loaded",tokens:estimateTokens(text)});
     };
     const hints:string[]=[];

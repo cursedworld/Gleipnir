@@ -12,9 +12,9 @@ export interface CpuOptions {
 
 export function cpuThreads(cpu:CpuInfo, options?:CpuOptions) {
   const cores = options?.numa==="first" ? cpu.firstCores : cpu.cores;
-  const auto = Math.max(1, cores - (cores >= 12 ? 2 : 1));
+  const auto = Math.max(1, cores - (cores >= 10 ? 2 : 1));
   const threads = options?.threads || auto;
-  if (!Number.isSafeInteger(threads) || threads < 1 || threads > cpu.logical)
+  if (!Number.isSafeInteger(threads) || threads < 1 || threads > (options?.numa==="first"?Math.min(cpu.logical,cpu.firstCores):cpu.logical))
     throw Error("Invalid CPU thread count");
   return threads;
 }

@@ -39,14 +39,17 @@ fn topology(info: &mut CpuInfo) {
         .iter()
         .find(|r| r.Relationship == RelationProcessorPackage)
     {
-        info.first_mask = Some(format!("{:x}", package.ProcessorMask));
-        info.first_cores = records
+        // One hardware thread per physical core, even if SMT siblings are adjacent.
+        let mut mask = 0usize;
+        for core in records
             .iter()
-            .filter(|r| {
-                r.Relationship == RelationProcessorCore
-                    && r.ProcessorMask & package.ProcessorMask != 0
-            })
-            .count();
+            .filter(|r| r.Relationship == RelationProcessorCore)
+        {
+            let bits = core.ProcessorMask & package.ProcessorMask;
+            mask |= bits & bits.wrapping_neg();
+        }
+        info.first_mask = Some(format!("{mask:x}"));
+        info.first_cores = mask.count_ones() as usize;
     }
 }
 
@@ -85,8 +88,9 @@ fn topology(info: &mut CpuInfo) {
             continue;
         };
         let (cores, mask) = packages.entry(socket).or_default();
-        cores.insert(core);
-        *mask |= 1u128.checked_shl(cpu).unwrap_or(0);
+        if cores.insert(core) {
+            *mask |= 1u128.checked_shl(cpu).unwrap_or(0);
+        }
         for item in std::fs::read_dir(path).into_iter().flatten().flatten() {
             if let Some(node) = item
                 .file_name()

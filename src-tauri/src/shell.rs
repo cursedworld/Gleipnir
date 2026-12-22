@@ -380,3 +380,25 @@ pub async fn shell_list(state: State<'_, ShellManager>) -> Result<Vec<ShellTaskS
         .collect();
     Ok(list)
 }
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn bash_group_closes_inherited_pipes() {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = Command::new("/bin/bash")
+        .process_group(0)
+        .args(["-c", "sleep 30 & echo ready; wait"])
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("ready"));
+    kill_process_tree(child.id().unwrap());
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        assert!(!child.wait().await.unwrap().success());
+        assert!(lines.next_line().await.unwrap().is_none());
+    })
+    .await
+    .unwrap();
+}

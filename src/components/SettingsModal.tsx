@@ -225,7 +225,7 @@ export const SettingsModal: React.FC = () => {
                 />
                 <span>{t("settings.autoStart")}</span>
               </label>
-              {(["writeLogs", "basaltLogs"] as const).map(key => (
+              {(["writeLogs", "basaltLogs"] as const).filter(k=>k==="writeLogs" || !cpu).map(key => (
                 <label key={key} className="checkbox-row">
                   <input type="checkbox" checked={draft.model[key] === true}
                     onChange={e => setDraft({ ...draft, model: { ...draft.model, [key]: e.target.checked } })} />
@@ -477,7 +477,7 @@ export const SettingsModal: React.FC = () => {
                   </label>
                 </div>
               )}
-              <div className="settings-group-title">{basalt ? "Basalt-Ada · Qwen4" : t("settings.groupStrataEngine")}</div>
+              {!cpu && <><div className="settings-group-title">{basalt ? "Basalt-Ada · Qwen4" : t("settings.groupStrataEngine")}</div>
               <div className="form-row-3">
                 <label className="form-field">
                   <span>{t("settings.thinkingEffort")}</span>
@@ -707,6 +707,7 @@ export const SettingsModal: React.FC = () => {
                 </>
               )}
 
+              </>}
               <div className="compact-box">
                 <label className="checkbox-row">
                   <input

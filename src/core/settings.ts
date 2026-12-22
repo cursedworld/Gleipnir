@@ -460,7 +460,7 @@ function importedSkillRoots(home: string): string[] {
 }
 
 function mergeSkillRoots(existing: string[], additions: string[]): string[] {
-  const key = (root: string) => root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const key = (root: string) => pathKey(root.replace(/\\/g, "/").replace(/\/+$/, ""));
   const seen = new Set(existing.map(key));
   // Existing roots come last and keep priority over newly discovered copies.
   return [...additions.filter((root) => !seen.has(key(root))), ...existing];
@@ -602,6 +602,7 @@ export const SWIFT_PACK = packs.swift.file;
 
 export function samePack(left: string | undefined, right: string) {
   const normalize = (s: string) => s.replace(/\//g, "\\").toLowerCase();
+  if (right.startsWith("/")) return left===right;
   return !!left && normalize(left) === normalize(right);
 }
 
@@ -677,10 +678,28 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   const appDataDir = await bridge.getAppDataDir();
   const userHome = (await bridge.getHomeDir?.().catch(() => undefined)) || homeFromAppData(appDataDir);
   const defaults = getDefaultSettings(appDataDir, userHome);
+  const workspace = joinPath(appDataDir,"workspace");
+  if (linux) {
+    defaults.projects = ensureProjectForPath([],workspace);
+    defaults.lastWorkspace = workspace;
+  }
   const filePath = joinPath(appDataDir, "settings.json");
   try {
     const stat = await bridge.fsStat(filePath);
-    if (!stat.exists) return await discoverBasalt(bridge, defaults);
+    if (!stat.exists) {
+      const fresh = await discoverBasalt(bridge, defaults);
+      if (!linux && fresh.model.provider==="strata" &&
+          !(await bridge.fsStat(fresh.model.scriptPath).catch(()=>null))?.is_file) {
+        const cpu = MODEL_TEMPLATES.find(t=>t.id==="cpu")!.defaults;
+        fresh.models = [{...cpu,id:"model_default"}, ...fresh.models.filter(m=>m.id!=="model_default")];
+        fresh.model = applyProfileToModelSettings(fresh.model, fresh.models[0]);
+      }
+      if (!linux && !(await bridge.fsStat(fresh.lastWorkspace).catch(()=>null))?.is_dir) {
+        fresh.projects=ensureProjectForPath([],workspace);
+        fresh.lastWorkspace=workspace;
+      }
+      return fresh;
+    }
     const { content } = await bridge.fsReadText(filePath);
     const parsed = JSON.parse(content) as Partial<AppSettings>;
     const lastWs = parsed.lastWorkspace || defaults.lastWorkspace;

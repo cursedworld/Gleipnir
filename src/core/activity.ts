@@ -1,3 +1,4 @@
+import { pathKey } from "./platform";
 import type { ChangeSummary, LineStats } from "./checkpoints";
 import type { UiTimelineItem } from "./conversations";
 
@@ -65,7 +66,7 @@ function summarize(items: ActionItem[], total: TurnActivity, single: boolean): T
       written.removed += stats.removed;
       written.partial ||= stats.partial;
     }
-    for (const path of item.action?.paths ?? []) paths.add(path.toLowerCase());
+    for (const path of item.action?.paths ?? []) paths.add(pathKey(path));
     if (item.kind === "tool" && item.name === "read_file" && item.done && !item.isError) {
       try {
         const { Path, path } = JSON.parse(item.argumentsRaw);
@@ -78,7 +79,7 @@ function summarize(items: ActionItem[], total: TurnActivity, single: boolean): T
   if (single && (!measured || total.changes?.checkpointId)) return { ...summary, ...total, servers: servers.length ? servers : total.servers };
   if (paths.size) {
     const files = measured ? [] : total.changes?.files?.filter(file => [...paths].some(path =>
-      path.endsWith("/" + file.path.toLowerCase()))) ?? [];
+      path.endsWith("/" + (path.startsWith("/") ? file.path : file.path.toLowerCase())))) ?? [];
     const lines = { added: 0, removed: 0, partial: false };
     for (const file of files) {
       lines.added += file.lines.added;
@@ -146,9 +147,9 @@ export function trackEdits(workspace: string, probe: (path: string) => Promise<L
     close() { closed = true; },
     async written(fullPath: string) {
       const normalized = fullPath.replace(/\\/g, "/");
-      if (!normalized.toLowerCase().startsWith(root.toLowerCase())) return;
+      if (!pathKey(normalized).startsWith(pathKey(root))) return;
       const path = normalized.slice(root.length);
-      const key = path.toLowerCase();
+      const key = root.startsWith("/") ? path : path.toLowerCase();
       const version = (latest.get(key) ?? 0) + 1;
       latest.set(key, version);
       let delta;

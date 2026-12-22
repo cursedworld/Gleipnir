@@ -285,6 +285,7 @@ interface AppStoreState {
   monitorMetrics: StrataMetricsSnapshot | null;
   lastTps: number;
   responseTiming?: { prepMs: number; firstTokenMs?: number; textMs?: number; cached?: number };
+  cpuPeakMiB?: number;
   performanceSamples: LlmMetrics[];
   liveTps: number;
   liveGeneratedTokens: number;
@@ -486,6 +487,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set(monitor ? { resources, monitorMetrics: sampleHardware(monitor, resources) } : { resources });
       const owned = modelStatus.launchedMaxContext !== null &&
         (modelStatus.state === "ready" || modelStatus.state === "starting");
+      if (owned && settings.model.provider==="cpu")
+        set(s=>({cpuPeakMiB:Math.max(s.cpuPeakMiB??0,resources.ramTotal-resources.ramFree)}));
       const supported=owned && modelStatus.state==="ready" && modelStatus.serverSlots===2 && settings.model.provider==="basalt";
       slots.sample(resources,settings.model,supported);
       llm.kvBudget=modelStatus.launchedMaxContext ?? settings.model.maxContext;
@@ -1840,7 +1843,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     syncModelManagerConfig(next.model);
     set({
       settings: next,
-      responseTiming: undefined, performanceSamples: [], lastTps: 0,
+      responseTiming: undefined, performanceSamples: [], lastTps: 0, cpuPeakMiB: undefined,
       pendingRestartForContext: false,
       monitorMetrics: null,
     });
@@ -1911,7 +1914,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   startModel: async () => {
     if (get().setup.running) return;
     criticalSamples = 0;
-    set({ guardAlert: null });
+    set({ guardAlert: null, cpuPeakMiB: undefined });
     syncModelManagerConfig(get().settings.model);
     set({ pendingRestartForContext: false });
     await modelManager.start();
@@ -1925,7 +1928,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   restartModel: async () => {
     if (get().setup.running || get().isRunning) return;
     criticalSamples = 0;
-    set({ guardAlert: null });
+    set({ guardAlert: null, cpuPeakMiB: undefined });
     syncModelManagerConfig(get().settings.model);
     set({ pendingRestartForContext: false });
     await modelManager.restart();

@@ -72,6 +72,19 @@ export const HardwareMonitor: React.FC<{ metrics: StrataMetricsSnapshot | null }
   const speed = React.useMemo(() => speedSummary(samples), [samples]);
   const liveTps = useAppStore(s => s.settings.model.provider === "basalt" && s.isRunning ? s.liveTps : 0);
 
+  const cpu = useAppStore(s=>s.settings.model.provider==="cpu");
+  const resource = useAppStore(s=>s.resources);
+  const peak = useAppStore(s=>s.cpuPeakMiB);
+  if (cpu) return <section className="hw-card hw-card-wide">
+    <div className="hw-card-head">llama.cpp · CPU</div>
+    <div className="hw-kv-table">
+      <div className="hw-kv-row"><span>CPU</span><span>{resource?.cpuPct==null?"—":resource.cpuPct.toFixed(0)+"%"}</span></div>
+      <div className="hw-kv-row"><span>{t("cpu.peak")}</span><span>{peak?(peak/1024).toFixed(1)+" GiB":"—"}</span></div>
+      <div className="hw-kv-row"><span>TTFT</span><span>{seconds(timing?.firstTokenMs)}</span></div>
+      <div className="hw-kv-row"><span>{t("monitor.decodeAvg")}</span><span>{speed.tps==null?"—":speed.tps.toFixed(1)+" t/s"}</span></div>
+    </div>
+  </section>;
+
   if (!metrics) {
     return (
       <div className="hw-offline-card">

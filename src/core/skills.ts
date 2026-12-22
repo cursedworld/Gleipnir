@@ -1,3 +1,4 @@
+import { pathKey } from "./platform";
 import YAML from "yaml";
 import type { HostBridge } from "./bridge";
 import { estimateTokens } from "./llm";
@@ -94,7 +95,7 @@ export function getSkillRootsForWorkspace(
   }
   const normalized = new Map<string, string>();
   for (const root of roots) {
-    const key = root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const key = pathKey(root.replace(/\\/g, "/").replace(/\/+$/, ""));
     normalized.delete(key);
     normalized.set(key, root);
   }

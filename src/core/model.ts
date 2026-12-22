@@ -537,6 +537,11 @@ export class ModelManager {
         const id = override
           ? (ids.find((x) => x === override) ?? override)
           : (ids[0] ?? null);
+        if (id && this.config.provider==="cpu" && this.snapshot.launchedMaxContext===null) {
+          // A manually started server belongs in an API profile, never bind a selected GGUF to it.
+          this.emit({...this.snapshot,state:"error",modelId:null,error:"CPU: port in use. Choose another port or use an API profile."});
+          return this.getSnapshot();
+        }
         if (id) {
           this.startingSince = null;
           this.consecutiveFailures = 0;
@@ -634,7 +639,8 @@ export class ModelManager {
     const epoch = this.epoch;
     const current = await this.checkNow();
     if (epoch !== this.epoch) return this.getSnapshot();
-    if (current.state === "ready" || current.state === "starting") {
+    if (current.state === "ready" || current.state === "starting" ||
+        (this.config.provider==="cpu" && current.error?.startsWith("CPU: port in use"))) {
       return current;
     }
 

@@ -11,6 +11,10 @@ lerna-debug.log*
 node_modules/
 dist/
 dist-ssr/
+/dist-linux/
+/dist-ada/
+*.pkg.tar.zst
+*.deb
 .vite/
 .vite-temp/
 *.tsbuildinfo

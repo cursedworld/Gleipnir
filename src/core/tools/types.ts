@@ -132,6 +132,7 @@ export function normalizedPath(p: string): string {
 }
 
 export function isPathInsideWorkspace(workspacePath: string, targetPath: string): boolean {
+  if (!workspacePath.trim()) return false;
   const normWs = pathKey(normalizedPath(workspacePath));
   const normTarget = pathKey(normalizedPath(resolveWorkspacePath(workspacePath, targetPath)));
   return normTarget === normWs || normTarget.startsWith(`${normWs}/`);

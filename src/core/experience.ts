@@ -1,3 +1,4 @@
+import { pathKey } from "./platform";
 import type { HostBridge } from "./bridge";
 import type { AgentEvent } from "./events";
 import { resolveWorkspacePath } from "./tools/types";
@@ -17,7 +18,7 @@ type Counts = Partial<Record<Kind, number>>;
 const kinds = Object.keys(advice) as Kind[];
 
 async function memoryFile(bridge: HostBridge, workspace: string) {
-  const id = workspace.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const id = pathKey(workspace.replace(/\\/g, "/").replace(/\/+$/, ""));
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
   const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   return resolveWorkspacePath(await bridge.getAppDataDir(), `memory/experience/${hex}.json`);

@@ -1,5 +1,4 @@
 import { linux } from "../core/platform";
-import { TauriBridge } from "../bridge/tauriBridge";
 import { cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
 import React, { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -65,7 +64,7 @@ export const ModelTab: React.FC = () => {
   const [hardware,setHardware] = useState<CpuInfo>();
   useEffect(()=>{
     if(mProvider==="cpu" || modelSettings.provider==="cpu")
-      void new TauriBridge().cpuInfo().then(setHardware).catch(()=>setHardware(undefined));
+      void useAppStore.getState().bridge.cpuInfo?.().then(setHardware).catch(()=>setHardware(undefined));
   },[mProvider,modelSettings.provider]);
   const setup = useAppStore(s => s.setup);
   const switchEngine = useAppStore(s => s.switchEngine);
@@ -269,7 +268,7 @@ export const ModelTab: React.FC = () => {
             {t(modelStatus.state === "ready" ? "basalt.restartWith" : "basalt.switch")} → {alternate.name}
           </button>}
         {!linux && <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />}
-        {modelSettings.provider==="cpu" && <div className="muted">
+        {modelSettings.provider==="cpu" && <div className="muted" style={{overflowWrap:"anywhere"}}>
           {hardware && <>{t("cpu.hardware",{...hardware})} · {hardware.avx2?"AVX2":"x64"}<br/></>}
           {modelSettings.scriptPath || t("cpu.select")}
         </div>}
@@ -361,7 +360,7 @@ export const ModelTab: React.FC = () => {
               <label className="form-field">
                 {mProvider==="cpu" ? <>
                   <span>{t("cpu.threads")}</span>
-                  <input className="text-input" type="number" min={0} max={hardware?.logical??1024}
+                  <input className="text-input" type="number" min={0} max={(cpu.numa==="first"?hardware?.firstCores:hardware?.logical)??1024}
                     value={cpu.threads||""} placeholder={hardware ? t("cpu.auto",{n:cpuThreads(hardware,{...cpu,threads:0})}) : "Auto"}
                     onChange={e=>setCpu({...cpu,threads:Number(e.target.value)})}/>
                 </> : mProvider === "basalt" ? <>
@@ -398,7 +397,7 @@ export const ModelTab: React.FC = () => {
             {mProvider==="cpu" && <label className="form-field">
               <span>NUMA</span>
               <select className="text-input" value={cpu.numa}
-                onChange={e=>setCpu({...cpu,numa:e.target.value as CpuOptions["numa"]})}>
+                onChange={e=>setCpu({...cpu,threads:0,numa:e.target.value as CpuOptions["numa"]})}>
                 <option value="auto">{t("cpu.all")}</option>
                 <option value="first" disabled={!hardware?.firstMask}>{t("cpu.first")}</option>
                 <option value="off">{t("cpu.os")}</option>

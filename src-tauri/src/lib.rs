@@ -1,7 +1,7 @@
-mod cpu;
 mod basalt;
 mod checkpoints;
 mod code;
+mod cpu;
 pub mod fs;
 mod lsp;
 pub mod mcp;
@@ -20,7 +20,7 @@ fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app_data_dir: {}", e))?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create app_data_dir: {}", e))?;
+    std::fs::create_dir_all(dir.join("workspace")).map_err(|e| format!("Failed to create app_data_dir: {}", e))?;
     Ok(dir.to_string_lossy().to_string())
 }
 

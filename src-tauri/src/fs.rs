@@ -387,6 +387,21 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn preserves_private_executable_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("modes");
+        let path = dir.join("run.sh");
+        atomic_write(&path, b"first").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        atomic_write(&path, b"next").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn atomic_replace_and_failed_rename_leave_no_partial_file() {
         let dir = temp_dir("atomic");
