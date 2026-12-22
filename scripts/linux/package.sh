@@ -9,6 +9,8 @@ install -m755 "$dir/gleipnir" "$root/usr/bin/"
 cp -a "$dir/lsp" "$lib/"
 cp -a src-tauri/target/cpu-package "$lib/cpu"
 cp src-tauri/TREE-SITTER-NOTICES.txt "$lib/"
+cp scripts/linux/prepare_q5.py src-tauri/src/basalt_draft.py src-tauri/src/basalt_packs.json "$lib/"
+python3 -B "$lib/prepare_q5.py" --help
 install -Dm644 src-tauri/icons/128x128.png "$root/usr/share/icons/hicolor/128x128/apps/gleipnir.png"
 cat > "$root/usr/share/applications/gleipnir.desktop" <<'EOF'
 [Desktop Entry]
