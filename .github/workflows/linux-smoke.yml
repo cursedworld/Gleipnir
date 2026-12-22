@@ -1,0 +1,62 @@
+name: Clean desktop launch
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Linux desktop workflow run
+        required: true
+        type: string
+  push:
+    branches: [codex/linux-smoke]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  debian:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the tested desktop package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          run_id=$RUN_ID
+          if [ -z "$run_id" ]; then
+            run_id=$(gh run list --branch codex/linux-build --status success --limit 20 --json databaseId,workflowName --jq '[.[] | select(.workflowName=="Linux desktop")][0].databaseId')
+          fi
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          gh run download "$run_id" -n linux-desktop -D packages
+      - name: Install into a disposable OS
+        run: |
+          cp packages/*.deb packages/app.deb
+          docker build -t desktop-smoke packages -f- <<'EOF'
+          FROM debian:bookworm
+          COPY app.deb /tmp/
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/app.deb xvfb xauth xdotool imagemagick dbus-x11 fonts-dejavu-core libgl1-mesa-dri && useradd -m tester
+          USER tester
+          EOF
+      - name: Open a new profile without network, weights or user files
+        run: |
+          mkdir shots
+          chmod 777 shots
+          docker run --rm --network=none --shm-size 512m -v "$PWD/shots:/shots" \
+            -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+            desktop-smoke dbus-run-session xvfb-run -a -s '-screen 0 1440x960x24' bash -eu -c '
+              gleipnir >/dev/null 2>&1 &
+              pid=$!
+              sleep 14
+              kill -0 "$pid"
+              import -window root /shots/launch.png
+              xdotool search --name "[Gg]leipnir"
+              kill "$pid"
+            '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-shot
+          path: shots/
+          retention-days: 1
