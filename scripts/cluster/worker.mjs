@@ -212,6 +212,7 @@ export function serve(){
       const trustedOwner=owner();
       const authed=!!(req.socket.authorized&&peer.raw&&trustedOwner&&hash(peer.raw)===trustedOwner);
       const q=await bounded(req,trustedOwner&&!authed?1024:maxBytes);
+      check(owner()===trustedOwner,"Access denied");
       check(q.version===version,"Protocol mismatch");
       if(q.op==="pair"){
         check(!trustedOwner&&fs.existsSync(path.join(dir,"invite")),"Pairing closed");
@@ -228,6 +229,7 @@ export function serve(){
       const identity=trustedOwner;
       if(q.op==="info"){
         const [models,gpu]=await Promise.all([backend(cfg,null,AbortSignal.timeout(3000)).catch(()=>null),sensors()]);
+        check(owner()===identity,"Access denied");
         const list=Array.isArray(models?.data)?models.data.slice(0,32).map(m=>String(m.id).slice(0,128)):[];
         return send({name:os.hostname(),models:list,...processor(),
           ...memory(),gpu,lastRate,slots:cfg.slots,active:active().length,context:cfg.context,tools:!!cfg.tools,paused:paused(),reserve:cfg.reserveMiB});
@@ -241,10 +243,11 @@ export function serve(){
         else{trimJobs();if(jobs.size<128)jobs.set(q.id,{owner:identity,state:"failed",reason:"Cancelled",deadline:Date.now()})}
         return send({ok:true});
       }
-      if(q.op==="status")return send(prev?{state:prev.state,reason:prev.reason,result:prev.result,generated:prev.generated}:{state:"unknown"});
+      const snapshot=prev?{state:prev.state,reason:prev.reason,result:prev.result,generated:prev.generated}:{state:"unknown"};
+      if(q.op==="status")return send(snapshot);
       check(q.op==="submit","Unknown operation");
       const input=q.input,digest=hash(JSON.stringify(input));
-      if(prev){check(prev.digest===digest,"Conflicting task");return send({state:prev.state})}
+      if(prev){check(prev.digest===digest,"Conflicting task");return send(snapshot)}
       trimJobs();
       check(jobs.size<128&&active().length<cfg.slots&&!paused(),"Busy or paused");
       check(memory().free>=cfg.reserveMiB,"Low RAM");
@@ -259,6 +262,7 @@ export function serve(){
           if(j.state!=="running")return;
           if(j.deadline<=Date.now())return stop(j,"Expired");
           if(j.owner!==owner())return stop(j,"Revoked");
+          check(data.choices?.[0]?.finish_reason!=="length","Response truncated at token limit");
           const text=data.choices?.[0]?.message?.content;
           check(typeof text==="string"&&text.trim()&&text.length<=64000,"Empty or oversized response");
           j.result={text,usage:data.usage&&{prompt_tokens:data.usage.prompt_tokens,completion_tokens:data.usage.completion_tokens}};

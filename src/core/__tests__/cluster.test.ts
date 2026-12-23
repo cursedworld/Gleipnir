@@ -208,3 +208,25 @@ it("fails cleanly on invalid worker text, fast-fails deterministic submit errors
     expect(off.call.mock.calls.length).toBeLessThanOrEqual(5);
   }finally{vi.useRealTimers()}
 });
+
+it("does not use stale assignments after a node was removed or its model changed",async()=>{
+  const {runtime,call,execute}=fixture();
+  runtime.resolveNode=()=>undefined;
+  await expect(execute()).rejects.toThrow(/Unknown worker/);
+  runtime.resolveNode=()=>({...a,model:"different"});
+  await expect(execute()).rejects.toThrow(/assignment changed/);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it("blocks a review when an applied deletion or duplicate could be outside the approved range",async()=>{
+  const n=node("review");
+  const {runtime,control,call,propose}=fixture(n);
+  n.projects[key].files=["a.ts#L1-L1"];
+  const source={...bridge,fsReadText:async()=>({content:"public\r\npublic"})} as unknown as HostBridge;
+  for(const after of ["","public"]){
+    const change={path:"/work/a.ts",original:after?"public\r\nhidden":"public\r\npublichidden",content:"public\r\npublic",before:"hidden",after};
+    await expect(remoteTask(runtime,source,root,{...row(n),role:"review"},"review",control.signal,propose,()=>{},[change]))
+      .rejects.toThrow(/approved/);
+  }
+  expect(call).not.toHaveBeenCalled();
+});

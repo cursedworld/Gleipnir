@@ -49,7 +49,6 @@ export interface ClusterRuntime {
   call?:typeof rpc;
 }
 const sensitive=/(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|secret|authorization|access[_-]?token)[ \t]{0,16}["']?[ \t]{0,16}[:=]|(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}|bearer[ \t]+\S+|:\/\/[^/\s:]{1,64}:[^/\s@]{1,128}@)/i;
-const contains=(part:string,needle:string)=>part.replace(/\r\n/g,"\n").includes(needle.replace(/\r\n/g,"\n"));
 const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<=10_000_000;
 const deterministicSubmitError=/Cluster requires Node|Cluster helper missing|ENOENT|Busy|paused|Low RAM|Invalid|Conflicting|Protocol mismatch|denied/i;
 function pause(signal:AbortSignal,ms=900){
@@ -65,8 +64,9 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:(ephemeral?:boolean)=>void,
   patches:Proposal[]=[],onApproved?:()=>void){
   const a=row.remote!;
-  const n=runtime.resolveNode?.(a.node)??runtime.nodes.find(n=>n.id===a.node);
+  const n=runtime.resolveNode?runtime.resolveNode(a.node):runtime.nodes.find(n=>n.id===a.node);
   if(!n)throw Error("Unknown worker");
+  if(n.paused||n.model!==a.model)throw Error("Cluster assignment changed, reassign task");
   const policy=n.projects[projectKey(root)];
   let starting=true;
   const ensure=()=>{
@@ -108,10 +108,19 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
     originals.set(relative,original);
     sources.set(relative,excerpt);
   }
+  // A partial file grant must identify the edit unambiguously, including after it was applied.
+  const approvedSnippet=(path:string,value:string)=>{
+    const needle=value.replace(/\r\n/g,"\n");
+    if(!sources.get(path)?.includes(needle))return false;
+    const range=ranges.get(path);
+    if(!range)return true;
+    const start=range.normOriginal.indexOf(needle);
+    return !!needle&&start>=range.start&&start+needle.length<=range.end&&start===range.normOriginal.lastIndexOf(needle);
+  };
   const review=row.role==="review"?patches.map(p=>{
     const path=[...sources.keys()].find(file=>resolveWorkspacePath(root,file)===p.path);
     if(!path||![p.original,p.content].includes(originals.get(path)!)
-      ||!contains(sources.get(path)!,originals.get(path)===p.original?(p.before??p.original):(p.after??p.content)))
+      ||!approvedSnippet(path,originals.get(path)===p.original?(p.before??p.original):(p.after??p.content)))
       throw Error("Review requires the approved, unchanged source file");
     if(sensitive.test(p.before??p.original)||sensitive.test(p.after??p.content))
       throw Error("Possible secret blocked");
@@ -193,16 +202,8 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
     if(!patch)return answer;
     const edit=JSON.parse(answer.replace(/^```(?:json)?\s*|\s*```$/g,""));
     const original=originals.get(edit.path);
-    if(!original||typeof edit.target!=="string"||!edit.target||!contains(sources.get(edit.path)!,edit.target)||typeof edit.replacement!=="string")
+    if(!original||typeof edit.target!=="string"||!edit.target||!approvedSnippet(edit.path,edit.target)||typeof edit.replacement!=="string")
       throw Error("Unapproved patch");
-    const range=ranges.get(edit.path);
-    if(range){
-      const needle=edit.target.replace(/\r\n/g,"\n");
-      const firstHit=range.normOriginal.indexOf(needle);
-      const lastHit=range.normOriginal.lastIndexOf(needle);
-      if(firstHit<0||firstHit!==lastHit||firstHit<range.start||firstHit+needle.length>range.end)
-        throw Error("Unapproved patch");
-    }
     const result=applyAtomicEdits(original,[{Target:edit.target,Replacement:edit.replacement}]);
     if(!result.ok||result.content===original)throw Error("Invalid cluster patch");
     propose({path:resolveWorkspacePath(root,edit.path),original,content:result.content,before:edit.target,after:edit.replacement});

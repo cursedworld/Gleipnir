@@ -15,7 +15,7 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gleipnir test "));
   const home=path.join(root,"clients");
   const servers=[];
-  let stream=false,count=0,peak=0,calls=0,held=true;
+  let stream=false,truncated=false,count=0,peak=0,calls=0,held=true;
   const api=http.createServer(async(req,res)=>{
     if(req.url==="/v1/models")return res.end(JSON.stringify({data:[{id:"mock"}]}));
     calls++;peak=Math.max(peak,++count);
@@ -24,9 +24,10 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
     if(stream){
       res.setHeader("content-type","text/event-stream");
       res.write('data: {"choices":[{"delta":{"content":"Поток"}}]}\r\n\r\n');
+      if(truncated)return res.end('data: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n');
       return res.end('data: {"usage":{"completion_tokens":3,"prompt_tokens":5}}\n\ndata: [DONE]\n\n');
     }
-    res.end(JSON.stringify({choices:[{message:{content:"Успех"}}],usage:{prompt_tokens:8,completion_tokens:2}}));
+    res.end(JSON.stringify({choices:[{message:{content:"Успех"},finish_reason:truncated?"length":"stop"}],usage:{prompt_tokens:8,completion_tokens:2}}));
   }).listen(0,"127.0.0.1");
   await once(api,"listening");
   t.after(()=>{
@@ -71,6 +72,8 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   }));
   assert.equal((await call("status")).state,"failed");
   for(const n of nodes.slice(1))assert.equal((await n("status")).result.text,"Успех");
+  // A lost acknowledgement can lead to a retry after the original job finished.
+  for(const n of nodes)assert.deepEqual(await n("submit",{input}),await n("status"));
   assert.equal(calls,5);
   const cli=()=>new Promise((resolve,reject)=>{
     const child=execFile(process.execPath,[fileURLToPath(new URL("./worker.mjs",import.meta.url)),"client",home],
@@ -99,6 +102,16 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   const answer=await call("status",{id});
   assert.equal(answer.result.text,"Поток");
   assert.equal(answer.result.usage.completion_tokens,3);
+  truncated=true;
+  for(stream of [false,true]){
+    const id=randomUUID();
+    await call("submit",{input,id});
+    for(let i=0;i<50&&(await call("status",{id})).state==="running";i++)await delay(20);
+    const failed=await call("status",{id});
+    assert.equal(failed.state,"failed");
+    assert.match(failed.reason,/truncated/);
+    assert.equal(failed.result,undefined);
+  }
   await call("revoke");
   fs.writeFileSync(saved,credential);
   await assert.rejects(call("info"),/denied/);

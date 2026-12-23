@@ -13,7 +13,11 @@ case "$arch" in
   arm64|riscv64) cpu=cpu-package-$arch ;;
   *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
 esac
-python3 scripts/linux/check_arch.py "$arch" "$dir/gleipnir" "src-tauri/target/$cpu/llama-server" "src-tauri/target/$cpu"/*.so*
+# The ARM64 and RISC-V CPU packages link llama.cpp statically.
+(
+  shopt -s nullglob
+  python3 scripts/linux/check_arch.py "$arch" "$dir/gleipnir" "src-tauri/target/$cpu/llama-server" "src-tauri/target/$cpu"/*.so*
+)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 lib=$root/usr/lib/gleipnir
