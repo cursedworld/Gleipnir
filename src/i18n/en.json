@@ -6,7 +6,7 @@
     "estimate": "Estimated free RAM needed for GGUF, buffers, context and reserve: {{size}}.",
     "guard": "The CPU profile reserves RAM for other apps. GPU memory is ignored.",
     "peak": "Peak system RAM",
-    "threads": "CPU threads",
+    "threads": "Decode threads",
     "auto": "Auto ({{n}})",
     "all": "All sockets · Auto",
     "first": "First socket · pin workers",

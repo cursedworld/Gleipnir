@@ -1,3 +1,4 @@
+import { CpuFields, CpuPerformance } from "./CpuPerformance";
 import { linux } from "../core/platform";
 import { cpuLabel, cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
 import React, { useCallback, useEffect, useState } from "react";
@@ -65,7 +66,7 @@ export const ModelTab: React.FC = () => {
   useEffect(()=>{
     if(mProvider==="cpu" || modelSettings.provider==="cpu")
       void useAppStore.getState().bridge.cpuInfo?.().then(setHardware).catch(()=>setHardware(undefined));
-  },[mProvider,modelSettings.provider]);
+  },[mProvider,modelSettings.provider,modelStatus.state,formOpen]);
   const setup = useAppStore(s => s.setup);
   const switchEngine = useAppStore(s => s.switchEngine);
   const alternate = models.find(m => m.provider === (modelSettings.provider === "basalt" ? "strata" : "basalt"));
@@ -401,16 +402,7 @@ export const ModelTab: React.FC = () => {
               </label>
             </div>
 
-            {mProvider==="cpu" && <label className="form-field">
-              <span>NUMA</span>
-              <select className="text-input" value={cpu.numa}
-                onChange={e=>setCpu({...cpu,threads:0,numa:e.target.value as CpuOptions["numa"]})}>
-                <option value="auto">{t("cpu.all")}</option>
-                <option value="first" disabled={!canFirstSocket}>{t("cpu.first")}</option>
-                <option value="off">{t("cpu.os")}</option>
-              </select>
-              {hardware && <small>{t("cpu.hardware",{...hardware})} · {cpuLabel(hardware)}</small>}
-            </label>}
+            {mProvider==="cpu" && <CpuFields hardware={hardware} cpu={cpu} change={setCpu}/>}
             <label className="form-field">
               <span>{t("settings.maxContext")}</span>
               <select
@@ -441,6 +433,7 @@ export const ModelTab: React.FC = () => {
           </form>
         )}
 
+        {!formOpen&&modelSettings.provider==="cpu"&&<CpuPerformance key={activeModelId} hardware={hardware}/>}
         <ResourceGuard />
         <div className="info-row">
           <span className={`status-badge state-${modelStatus.state}`}>
@@ -451,7 +444,7 @@ export const ModelTab: React.FC = () => {
             <button
               className="btn btn-primary btn-xs"
               disabled={
-                (modelSettings.provider==="cpu" && !modelSettings.scriptPath) ||
+                (modelSettings.provider==="cpu" && (isRunning||!modelSettings.scriptPath)) ||
                 setup.running || busyAction !== null ||
                 modelStatus.state === "starting" ||
                 modelStatus.state === "ready"

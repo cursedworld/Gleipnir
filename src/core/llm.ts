@@ -314,6 +314,8 @@ export function processSseDataLine(
 
 export class LlmClient {
   private readonly bridge: HostBridge;
+  private readonly workerPool = new RequestPool();
+  cpuWorker?: {base:string; url:string; model:string};
   private readonly pool = new RequestPool(()=>this.slots(),()=>this.kvBudget);
   slots:()=>number = ()=>1;
   kvBudget=Infinity;
@@ -328,9 +330,11 @@ export class LlmClient {
   async chatCompletion(opts: LlmCallOptions): Promise<LlmResponse> {
     const report=this.onUsage?.(opts);
     const cost=Math.ceil(estimateTokens(JSON.stringify([opts.messages,opts.tools]))*1.2)+(opts.maxTokens ?? 16384);
-    return this.pool.run(cost,opts.signal,async ()=>{
+    const worker=opts.scope?.worker && opts.baseUrl===this.cpuWorker?.base ? this.cpuWorker : undefined;
+    return (worker?this.workerPool:this.pool).run(cost,opts.signal,async ()=>{
+      if(worker&&worker!==this.cpuWorker)throw Error("CPU worker stopped");
       opts.onAdmitted?.();
-      return this.chatCompletionUnlocked(opts,false,report);
+      return this.chatCompletionUnlocked(worker?{...opts,baseUrl:worker.url,model:worker.model}:opts,false,report);
     });
   }
 

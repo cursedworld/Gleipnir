@@ -47,7 +47,7 @@ Section: devel
 Priority: optional
 Architecture: $arch
 Maintainer: Gleipnir <cursedworld@users.noreply.github.com>
-Depends: libxdo3, libwebkit2gtk-4.1-0, libgtk-3-0, libssl3, libgomp1, libstdc++6, bash, openssl, libayatana-appindicator3-1, librsvg2-2, nodejs (>= 18)
+Depends: libxdo3, libwebkit2gtk-4.1-0, libgtk-3-0, libssl3, libgomp1, numactl, libstdc++6, bash, openssl, libayatana-appindicator3-1, librsvg2-2, nodejs (>= 18)
 Description: Local coding agent with embedded llama.cpp CPU server
 EOF
 test -f "$lib/lsp/server/lib/cli.mjs"

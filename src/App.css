@@ -3597,3 +3597,20 @@ button.activity-counts:hover { background:#ffffff0f; text-decoration:underline; 
   overflow-wrap: anywhere;
   color: var(--red, #ff8888);
 }
+
+.cpu-performance {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 12px;
+}
+.cpu-performance summary { cursor: pointer; font-weight: 600; }
+.cpu-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 9px; font-size: 12px; }
+.cpu-performance .cpu-fields { margin-top: 10px; }
+.cpu-fields .btn-row { flex-wrap: wrap; }
+.cpu-fields small { color: var(--text-muted); line-height: 1.45; overflow-wrap: anywhere; font-size: 11.5px; }
+.cpu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(134px,100%),1fr)); gap: 8px; }
+.cpu-grid .form-field, .cpu-fields .text-input { min-width: 0; width: 100%; }
+.cpu-trial { display: grid; grid-template-columns: 1fr auto; font-variant-numeric: tabular-nums; }
+.cpu-trial small { grid-column: 1 / -1; }

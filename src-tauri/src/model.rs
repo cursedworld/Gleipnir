@@ -56,6 +56,8 @@ const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
 #[derive(Default)]
 struct ModelProcessState {
     pid: Option<u32>,
+    #[cfg(unix)]
+    worker_pid: Option<u32>,
     #[cfg(windows)]
     job: Option<OwnedHandle>,
     log_path: Option<PathBuf>,
@@ -75,6 +77,9 @@ impl ModelProcessState {
         }
         #[cfg(not(windows))]
         {
+            if let Some(pid) = self.worker_pid.take() {
+                kill_process_tree(pid);
+            }
             if let Some(pid) = self.pid.take() {
                 kill_process_tree(pid);
                 return true;
@@ -102,6 +107,12 @@ fn resolve_log_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn build_model_command(script_path: &str, args: &[String]) -> Command {
+    bound_command(script_path, args, &[])
+}
+
+fn bound_command(script_path: &str, args: &[String], policy: &[String]) -> Command {
+    #[cfg(windows)]
+    debug_assert!(policy.is_empty());
     let script = Path::new(script_path);
     let ext = script
         .extension()
@@ -148,7 +159,11 @@ pub fn build_model_command(script_path: &str, args: &[String]) -> Command {
 
     #[cfg(not(windows))]
     let mut cmd = {
-        let mut c = if ext == "sh" {
+        let mut c = if !policy.is_empty() {
+            let mut numa = Command::new("/usr/bin/numactl");
+            numa.args(policy).arg("--").arg(script_path);
+            numa
+        } else if ext == "sh" {
             let mut bash = Command::new("/bin/bash");
             bash.arg(script_path);
             bash
@@ -163,9 +178,8 @@ pub fn build_model_command(script_path: &str, args: &[String]) -> Command {
         {
             let mut paths = vec![dir.to_path_buf()];
             if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
-                paths.extend(
-                    std::env::split_paths(&existing).filter(|p| !p.as_os_str().is_empty()),
-                );
+                paths
+                    .extend(std::env::split_paths(&existing).filter(|p| !p.as_os_str().is_empty()));
             }
             if let Ok(joined) = std::env::join_paths(&paths) {
                 c.env("LD_LIBRARY_PATH", joined);
@@ -186,6 +200,41 @@ pub fn build_model_command(script_path: &str, args: &[String]) -> Command {
     cmd
 }
 
+#[derive(serde::Deserialize)]
+pub struct CpuBinding {
+    policy: Vec<String>,
+    worker: Option<CpuWorker>,
+}
+
+#[derive(serde::Deserialize)]
+struct CpuWorker {
+    policy: Vec<String>,
+    args: Vec<String>,
+}
+
+fn validate_binding(binding: &CpuBinding) -> Result<(), String> {
+    fn valid(s: &str) -> bool {
+        ["--membind=", "--interleave=", "--physcpubind="]
+            .iter()
+            .any(|prefix| {
+                s.strip_prefix(*prefix)
+                    .is_some_and(|ids| ids.split(',').all(|x| x.parse::<u32>().is_ok()))
+            })
+    }
+    let valid_policy =
+        |p: &[String]| !p.is_empty() && p.len() <= 2 && p.iter().all(|arg| valid(arg));
+    if !cfg!(target_os = "linux")
+        || !valid_policy(&binding.policy)
+        || binding
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.args.is_empty() || !valid_policy(&w.policy))
+    {
+        return Err("Invalid Linux NUMA policy".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn model_start(
     app: AppHandle,
@@ -193,6 +242,7 @@ pub async fn model_start(
     script_path: String,
     args: Vec<String>,
     write_logs: Option<bool>,
+    cpu_binding: Option<CpuBinding>,
 ) -> Result<u32, String> {
     let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
     if guard.pid.is_some() {
@@ -218,7 +268,20 @@ pub async fn model_start(
     {
         return Err("Unsafe batch launcher argument".into());
     }
-    let mut cmd = build_model_command(&script_path, &args);
+    let mut cmd = if let Some(binding) = &cpu_binding {
+        validate_binding(binding)?;
+        let server = app
+            .path()
+            .resource_dir()
+            .map_err(|e| e.to_string())?
+            .join("cpu/llama-server");
+        if script != server {
+            return Err("NUMA requires the bundled CPU server".into());
+        }
+        bound_command(&script_path, &args, &binding.policy)
+    } else {
+        build_model_command(&script_path, &args)
+    };
     cmd.stdin(Stdio::null());
     let log_path = if write_logs == Some(true) {
         let path = resolve_log_path(&app)?;
@@ -247,6 +310,26 @@ pub async fn model_start(
             format!("Failed to track model process: {err}")
         })?);
     }
+    #[cfg(unix)]
+    let mut worker = if let Some(extra) = cpu_binding.and_then(|b| b.worker) {
+        let mut second = bound_command(&script_path, &extra.args, &extra.policy);
+        second
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match second.spawn() {
+            Ok(c) => {
+                guard.worker_pid = c.id();
+                Some(c)
+            }
+            Err(err) => {
+                kill_process_tree(pid);
+                return Err(format!("CPU worker failed to start: {err}"));
+            }
+        }
+    } else {
+        None
+    };
     let log_path_wait = log_path.clone();
     guard.pid = Some(pid);
     guard.log_path = log_path;
@@ -255,7 +338,18 @@ pub async fn model_start(
     let inner_arc = state.inner.clone();
     let app_wait = app.clone();
     tokio::spawn(async move {
+        #[cfg(windows)]
         let status = child.wait().await;
+        #[cfg(unix)]
+        let status = if let Some(second) = worker.as_mut() {
+            // The pair owns both listeners. Never leave a lone worker serving a stale profile.
+            tokio::select! {
+                status = child.wait() => status,
+                status = second.wait() => status,
+            }
+        } else {
+            child.wait().await
+        };
         let exit_code = status.as_ref().ok().and_then(|s| s.code());
         let exit_desc = match status {
             Ok(s) => format!("{:?}", s.code()),
@@ -265,7 +359,12 @@ pub async fn model_start(
             let mut guard = inner_arc.lock().unwrap_or_else(|e| e.into_inner());
             if guard.pid == Some(pid) {
                 #[cfg(unix)]
-                kill_process_tree(pid);
+                {
+                    kill_process_tree(pid);
+                    if let Some(other) = guard.worker_pid.take() {
+                        kill_process_tree(other);
+                    }
+                }
                 guard.pid = None;
                 #[cfg(windows)]
                 guard.job.take();
@@ -274,13 +373,23 @@ pub async fn model_start(
                 false
             }
         };
+        #[cfg(unix)]
+        if let Some(second) = worker.as_mut() {
+            let _ = tokio::join!(child.wait(), second.wait());
+        }
         if let Some(mut f) =
             log_path_wait.and_then(|path| OpenOptions::new().append(true).open(path).ok())
         {
             let _ = writeln!(f, "\n=== Model process exited (code: {}) ===", exit_desc);
         }
         if was_active {
-            let _ = app_wait.emit("model-exit", ModelExitEvent { pid, code: exit_code });
+            let _ = app_wait.emit(
+                "model-exit",
+                ModelExitEvent {
+                    pid,
+                    code: exit_code,
+                },
+            );
         }
     });
 
@@ -425,5 +534,69 @@ async fn linux_launcher_keeps_argv_and_library_directory() {
     assert_eq!(
         output.next().unwrap(),
         format!("{}\n2\n--model\n{path}\n", dir.display()).as_bytes()
+    );
+}
+
+#[test]
+fn rejects_unrelated_numactl_options() {
+    let binding = CpuBinding {
+        policy: vec!["--show".into()],
+        worker: None,
+    };
+    assert!(validate_binding(&binding).is_err());
+    let binding = CpuBinding {
+        policy: vec!["--membind=0".into()],
+        worker: Some(CpuWorker {
+            policy: vec!["--physcpubind=1,3".into(), "--membind=1".into()],
+            args: vec!["--no-mmap".into()],
+        }),
+    };
+    assert_eq!(
+        validate_binding(&binding).is_ok(),
+        cfg!(target_os = "linux")
+    );
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn linux_numa_profiles_keep_both_process_groups_under_management() {
+    let mut first = build_model_command("/bin/sleep", &["20".to_string()])
+        .spawn()
+        .unwrap();
+    let mut second = build_model_command("/bin/sleep", &["20".to_string()])
+        .spawn()
+        .unwrap();
+    let mut pair = ModelProcessState {
+        pid: first.id(),
+        worker_pid: second.id(),
+        log_path: None,
+    };
+    assert!(pair.stop());
+    assert!(!pair.stop());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        assert!(!first.wait().await.unwrap().success());
+        assert!(!second.wait().await.unwrap().success());
+    })
+    .await
+    .unwrap();
+    // Inspect the wrapper argv only. There are no GGUF files or engine launches in this test.
+    let cmd = bound_command(
+        "/tmp/cpu/llama-server",
+        &["--no-mmap".to_owned()],
+        &["--interleave=0,1".to_owned()],
+    );
+    let args: Vec<_> = cmd
+        .as_std()
+        .get_args()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "--interleave=0,1",
+            "--",
+            "/tmp/cpu/llama-server",
+            "--no-mmap"
+        ]
     );
 }

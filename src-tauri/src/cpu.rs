@@ -3,6 +3,16 @@ use tauri::Manager;
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct CpuNode {
+    id: u32,
+    socket: u32,
+    cpus: Vec<u32>,
+    #[serde(rename = "freeMiB")]
+    free_mib: Option<u64>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CpuInfo {
     cores: usize,
     logical: usize,
@@ -13,6 +23,11 @@ pub struct CpuInfo {
     avx2: bool,
     arch: &'static str,
     server: String,
+    domains: Vec<CpuNode>,
+    numactl: bool,
+    channels: Vec<(u32, usize)>,
+    microarch: Option<&'static str>,
+    haswell_kernel: bool,
 }
 
 #[cfg(windows)]
@@ -75,6 +90,7 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
     use std::collections::{BTreeMap, BTreeSet};
     let mut packages = BTreeMap::<u32, (BTreeSet<String>, u128)>::new();
     let mut nodes = BTreeSet::new();
+    let mut domains = BTreeMap::<(u32, u32), BTreeMap<String, u32>>::new();
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -125,7 +141,7 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
                 }
             });
         let (cores, mask) = packages.entry(socket).or_default();
-        if cores.insert(core) {
+        if cores.insert(core.clone()) {
             *mask |= 1u128.checked_shl(cpu).unwrap_or(0);
         }
         for item in std::fs::read_dir(path).into_iter().flatten().flatten() {
@@ -136,9 +152,44 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
                 .and_then(|s| s.parse::<u32>().ok())
             {
                 nodes.insert(node);
+                let selected = domains
+                    .entry((socket, node))
+                    .or_default()
+                    .entry(core.clone())
+                    .or_insert(cpu);
+                *selected = (*selected).min(cpu);
             }
         }
     }
+    info.domains = domains
+        .into_iter()
+        .map(|((socket, id), map)| {
+            let mut cpus: Vec<_> = map.into_values().collect();
+            cpus.sort_unstable();
+            let free_mib = root
+                .parent()
+                .and_then(|base| {
+                    std::fs::read_to_string(base.join(format!("node/node{id}/meminfo"))).ok()
+                })
+                .and_then(|text| {
+                    text.lines().find_map(|line| {
+                        line.split_once("MemFree:")?
+                            .1
+                            .split_whitespace()
+                            .next()?
+                            .parse::<u64>()
+                            .ok()
+                    })
+                })
+                .map(|kb| kb / 1024);
+            CpuNode {
+                socket,
+                id,
+                cpus,
+                free_mib,
+            }
+        })
+        .collect();
     info.nodes = nodes.len();
     info.sockets = packages.len();
     info.cores = packages.values().map(|(cores, _)| cores.len()).sum();
@@ -149,6 +200,63 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
         info.first_mask = Some(format!("{mask:x}"));
         info.first_cores = cores.len().min(info.logical);
     }
+}
+
+// Count populated channels per EDAC controller. Do not infer channels from DIMM count.
+#[cfg(any(target_os = "linux", test))]
+fn memory_channels(root: &std::path::Path) -> Vec<(u32, usize)> {
+    let mut result = Vec::new();
+    for controller in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let Some(id) = controller
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("mc")?.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let mut channels = std::collections::BTreeSet::new();
+        for dimm in std::fs::read_dir(controller.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let read =
+                |name: &str| std::fs::read_to_string(dimm.path().join(name)).unwrap_or_default();
+            if read("size").trim().parse::<u64>().unwrap_or(0) == 0 {
+                continue;
+            }
+            let location = read("dimm_location").to_ascii_lowercase();
+            let mut parts = location.split_whitespace();
+            if parts.any(|s| s.trim_end_matches(':') == "channel")
+                && let Some(channel) = parts.next().and_then(|s| s.parse::<u32>().ok())
+            {
+                channels.insert(channel);
+            }
+        }
+        if !channels.is_empty() {
+            result.push((id, channels.len()));
+        }
+    }
+    result.sort_unstable();
+    result
+}
+
+#[test]
+fn channel_inventory_skips_empty_and_shared_slots() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    assert!(memory_channels(&root).is_empty());
+    for (slot, channel, size) in [(0, 0, 4096), (1, 0, 8192), (2, 1, 0), (3, 2, 8192)] {
+        let dimm = root.join(format!("mc1/dimm{slot}"));
+        std::fs::create_dir_all(&dimm).unwrap();
+        std::fs::write(dimm.join("size"), size.to_string()).unwrap();
+        std::fs::write(
+            dimm.join("dimm_location"),
+            format!("channel {channel} slot {slot}"),
+        )
+        .unwrap();
+    }
+    assert_eq!(memory_channels(&root), vec![(1, 2)]);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tauri::command]
@@ -168,6 +276,33 @@ pub async fn cpu_info(app: tauri::AppHandle) -> Result<CpuInfo, String> {
     #[cfg(target_arch = "x86_64")]
     {
         info.avx2 = std::is_x86_feature_detected!("avx2");
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let family = std::arch::x86_64::__cpuid(1).eax;
+        let vendor = std::arch::x86_64::__cpuid(0);
+        if (vendor.ebx, vendor.edx, vendor.ecx) == (0x756e6547, 0x49656e69, 0x6c65746e)
+            && (family >> 8) & 15 == 6
+        {
+            info.microarch = match ((family >> 12) & 240) | ((family >> 4) & 15) {
+                0x3f => Some("Haswell-EP"),
+                0x4f => Some("Broadwell-EP"),
+                _ => None,
+            };
+        }
+        info.haswell_kernel = info.avx2
+            && server
+                .with_file_name(if cfg!(windows) {
+                    "ggml-cpu-haswell.dll"
+                } else {
+                    "libggml-cpu-haswell.so"
+                })
+                .is_file();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        info.numactl = std::path::Path::new("/usr/bin/numactl").is_file();
+        info.channels = memory_channels(std::path::Path::new("/sys/devices/system/edac/mc"));
     }
     topology(&mut info);
     info.cores = if info.cores == 0 {
@@ -225,6 +360,8 @@ fn linux_affinity_and_quota() {
         info.first_mask.as_deref(),
         Some("20000000c" | "200000018")
     ));
+    assert_eq!(info.domains[0].cpus, vec![2, 3, 33]);
+    assert_eq!(info.domains[0].id, 1);
     let mut wide = CpuInfo {
         logical: 2,
         ..Default::default()

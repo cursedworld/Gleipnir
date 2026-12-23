@@ -1,3 +1,4 @@
+import { tuneCpu, type CpuTrial } from "../core/cpuTune";
 import { approveTransfer } from "./clusterApproval";
 import { assignment, trusted } from "../core/cluster";
 import { localDay } from "../core/tokenStats";
@@ -142,6 +143,7 @@ export function compareUsage(restart = false) {
 let currentQueue:TaskQueue|undefined;
 const slots = new SlotGuard();
 llm.slots=()=>slots.slots();
+let tuning:AbortController|undefined;
 const modelManager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
 const mcpHub = new McpHub(bridge);
 const mcpGate = new McpGate();
@@ -202,7 +204,7 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
 function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model"]): boolean {
   return (
     a.provider !== b.provider ||
-    a.cpu?.threads !== b.cpu?.threads || a.cpu?.numa !== b.cpu?.numa ||
+    JSON.stringify(a.cpu) !== JSON.stringify(b.cpu) ||
     a.writeLogs !== b.writeLogs ||
     (a.provider === "basalt" && a.basaltLogs !== b.basaltLogs) ||
     a.basaltModelPath !== b.basaltModelPath ||
@@ -282,6 +284,9 @@ interface AppStoreState {
   mcpPromptSection: string;
   modelStatus: ModelStatusSnapshot;
   generationSlots?: number;
+  cpuTune?:{id:string;trials:CpuTrial[];index:number;running:boolean;best?:string;error?:string};
+  optimizeCpu:()=>Promise<void>;
+  cancelCpuTune:()=>void;
   slotWarning?: boolean;
   usageWarning?: boolean;
   monitorMetrics: StrataMetricsSnapshot | null;
@@ -563,6 +568,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     syncModelManagerConfig(settings.model);
 
     modelManager.subscribe((status) => {
+      llm.cpuWorker=status.state==="ready"?status.cpuWorker:undefined;
       if(status.state!=="ready" || status.serverSlots!==2) {
         slots.sample(null,get().settings.model,false);
         set({generationSlots:1,slotWarning:false});
@@ -1737,6 +1743,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   cancelWorker:(turn,id)=>{ if(currentQueue?.turn===turn) currentQueue.cancel(id); },
   stopAgent: (reason) => {
+    tuning?.abort();
     if (abortController) {
       abortController.abort(reason);
     }
@@ -1949,8 +1956,39 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  cancelCpuTune:()=>tuning?.abort(),
+  optimizeCpu:async()=>{
+    const {settings,modelStatus,isRunning,setup}=get();
+    const model=settings.model;
+    if(tuning||isRunning||setup.running||modelStatus.state!=="stopped"||model.provider!=="cpu"||
+        !model.scriptPath||model.cpu?.numa==="dual")return;
+    const control=tuning=new AbortController();
+    const id=settings.activeModelId;
+    const state={id,trials:[] as CpuTrial[],index:0,running:true};
+    set({isRunning:true,cpuTune:{...state}});
+    let best:string|undefined,error:string|undefined;
+    try{
+      const winner=await tuneCpu(modelManager,bridge,model,control.signal,(trials,index)=>{
+        state.trials=trials.map(t=>({...t}));state.index=index;
+        set({cpuTune:{...state}});
+      });
+      control.signal.throwIfAborted();
+      const current=get().settings;
+      if(id!==current.activeModelId||JSON.stringify(model)!==JSON.stringify(current.model))
+        throw Error("CPU profile changed");
+      await get().updateSettings({...current,model:{...model,cpu:winner.cpu}});
+      best=winner.label;
+    }catch(e){
+      error=control.signal.aborted?i18n.t("app.cancel"):String(e);
+    }finally{
+      tuning=undefined;
+      syncModelManagerConfig(get().settings.model);
+      set({isRunning:false,cpuTune:{...state,running:false,best,error}});
+    }
+  },
+
   startModel: async () => {
-    if (get().setup.running) return;
+    if (get().setup.running||tuning) return;
     criticalSamples = 0;
     set({ guardAlert: null, cpuPeakMiB: undefined });
     syncModelManagerConfig(get().settings.model);
@@ -1959,6 +1997,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   stopModel: async () => {
+    tuning?.abort();
     set({ pendingRestartForContext: false, monitorMetrics: null });
     await modelManager.stop();
   },
@@ -2162,6 +2201,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   updateSettings: async (next) => {
     const prev = get().settings;
+    const test=get().cpuTune;
+    if(tuning && test && test.index < test.trials.length &&
+        JSON.stringify(prev.model)!==JSON.stringify(next.model))tuning.abort();
     const activeExisting = next.models.find((m) => m.id === next.activeModelId);
     const updatedModels = activeExisting
       ? next.models.map((m) =>
@@ -2173,7 +2215,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const synced: AppSettings = { ...next, models: updatedModels };
     await saveSettings(bridge, synced);
     void i18n.changeLanguage(synced.language);
-    syncModelManagerConfig(synced.model);
+    if(!tuning)syncModelManagerConfig(synced.model);
     const needRestart =
       get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, synced.model);
     set((s) => ({

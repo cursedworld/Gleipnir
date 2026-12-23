@@ -125,7 +125,7 @@ export interface HostBridge {
   cpuPortAvailable?(port:number): Promise<boolean>;
   cpuInfo?(): Promise<import("./cpu").CpuInfo>;
   systemResources?(): Promise<import("./resourceGuard").Resources>;
-  modelStart(scriptPath: string, args: string[], writeLogs?: boolean): Promise<number>;
+  modelStart(scriptPath: string, args: string[], writeLogs?: boolean, cpuBinding?: import("./cpu").CpuBinding): Promise<number>;
   modelStop(): Promise<boolean>;
   modelLogTail(lines?: number): Promise<string>;
   onModelExit?(cb: (ev: { pid: number; code: number | null }) => void): Promise<UnlistenFn>;

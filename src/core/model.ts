@@ -1,4 +1,4 @@
-import { cpuLaunch, cpuPort } from "./cpu";
+import { cpuLaunch, cpuPort, workerUrl, type CpuBinding } from "./cpu";
 import { basaltConfig, type BasaltPlan } from "./basalt";
 import { launchBudget, vramReserve, type MemoryLimits } from "./resourceGuard";
 import type { HostBridge } from "./bridge";
@@ -20,6 +20,7 @@ export interface ModelStatusSnapshot {
   launchedEcoMode: boolean | null;
   basaltPlan?: BasaltPlan;
   serverSlots?: number;
+  cpuWorker?: { base:string; url:string; model:string };
 }
 
 export interface StrataLaunchSettings {
@@ -482,6 +483,7 @@ export class ModelManager {
   private emit(next: ModelStatusSnapshot): void {
     const changed =
       next.basaltPlan !== this.snapshot.basaltPlan ||
+      next.cpuWorker !== this.snapshot.cpuWorker ||
       next.serverSlots !== this.snapshot.serverSlots ||
       next.state !== this.snapshot.state ||
       next.modelId !== this.snapshot.modelId ||
@@ -561,6 +563,13 @@ export class ModelManager {
           ? (ids.find((x) => x === override) ?? override)
           : (ids[0] ?? null);
         if (id) {
+          const worker=this.snapshot.cpuWorker;
+          if(worker){
+            const check=await this.bridge.fetch(worker.url+"/models",{method:"GET",signal:controller.signal});
+            const meta=check.ok ? await check.json() as {data?:{id:string}[]} : null;
+            if(revision!==this.probeRevision)return this.getSnapshot();
+            if(!meta?.data?.some(m=>m.id===worker.model))throw Error("CPU worker not ready");
+          }
           this.startingSince = null;
           this.consecutiveFailures = 0;
           this.emit({
@@ -569,7 +578,7 @@ export class ModelManager {
             error: null,
             launchedMaxContext: this.snapshot.launchedMaxContext,
             launchedEcoMode: this.snapshot.launchedEcoMode,
-            basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots,
+            basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots, cpuWorker:this.snapshot.cpuWorker,
           });
           return this.getSnapshot();
         }
@@ -606,7 +615,7 @@ export class ModelManager {
           error: null,
           launchedMaxContext: this.snapshot.launchedMaxContext,
           launchedEcoMode: this.snapshot.launchedEcoMode,
-          basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots,
+          basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots, cpuWorker:this.snapshot.cpuWorker,
         });
       }
     } else if (this.snapshot.state === "ready" && !opts?.forceImmediate) {
@@ -647,18 +656,22 @@ export class ModelManager {
   private launchPromise: Promise<ModelStatusSnapshot> | null = null;
   private unlistenExit: (() => void) | null = null;
   private listeningExit = false;
+  private managedPid:number|null=null;
 
   private ensureExitListener(): void {
     if (this.listeningExit || !this.bridge.onModelExit) return;
     this.listeningExit = true;
     void this.bridge.onModelExit((ev) => {
-      if (this.startingSince !== null && !this.transitioning) {
+      if (this.managedPid!==null && ev.pid!==this.managedPid)return;
+      if ((this.startingSince !== null || this.snapshot.cpuWorker) && !this.transitioning) {
+        this.probeRevision++;
+        this.checkPromise=null;
         this.startingSince = null;
         this.consecutiveFailures = 0;
         this.emit({
           state: "error",
           modelId: null,
-          error: `Model process exited during startup (code ${ev.code ?? "unknown"})`,
+          error: `Model process exited (code ${ev.code ?? "unknown"})`,
           launchedMaxContext: null,
           launchedEcoMode: null,
         });
@@ -693,6 +706,7 @@ export class ModelManager {
     const provider = this.config.provider ?? "strata";
     const config = this.config;
     try {
+      let binding:CpuBinding|undefined;
       let launchScript = config.scriptPath;
       let launchArgs = config.scriptArgs;
       if (provider === "cpu") {
@@ -724,6 +738,13 @@ export class ModelManager {
         const launch = cpuLaunch(config,cpu,resources,file.size);
         launchScript = launch.scriptPath;
         launchArgs = launch.args;
+        binding=launch.binding;
+        if(launch.workerId){
+          const url=workerUrl(config.baseUrl);
+          if(!await this.bridge.cpuPortAvailable?.(Number(cpuPort(url))))throw Error("CPU: worker port in use");
+          if(epoch!==this.epoch||this.startingSince===null||this.transitioning)return this.getSnapshot();
+          this.emit({...this.snapshot,cpuWorker:{base:config.baseUrl,url,model:launch.workerId}});
+        }
       } else if (provider === "strata") {
         const generated = await prepareStrataLauncher(this.bridge, this.config.scriptPath, {
           maxContext: desiredContext,
@@ -792,7 +813,10 @@ export class ModelManager {
       }
 
       if (epoch !== this.epoch || this.startingSince === null || this.transitioning) return this.getSnapshot();
-      await this.bridge.modelStart(launchScript, launchArgs, config.writeLogs === true);
+      this.managedPid=null;
+      this.managedPid=binding
+        ? await this.bridge.modelStart(launchScript,launchArgs,config.writeLogs===true,binding)
+        : await this.bridge.modelStart(launchScript,launchArgs,config.writeLogs===true);
       if (epoch === this.epoch && this.snapshot.state === "error") await this.bridge.modelStop();
     } catch (err) {
       this.startingSince = null;
@@ -821,6 +845,7 @@ export class ModelManager {
     this.busy = false;
     try {
       await this.launchPromise;
+      const worker=this.snapshot.cpuWorker;
       const owned = await this.bridge.modelStop();
       // External servers remain available and are never stopped by port.
       if (!owned) {
@@ -842,6 +867,16 @@ export class ModelManager {
         }
       }
 
+      if(worker&&this.bridge.cpuPortAvailable){
+        const port=Number(cpuPort(worker.url));
+        for(let i=0;i<16&&!await this.bridge.cpuPortAvailable(port);i++)
+          await new Promise(resolve=>setTimeout(resolve,250));
+        if(!await this.bridge.cpuPortAvailable(port)){
+          this.emit({state:"error",modelId:null,error:"CPU: worker port in use",
+            launchedMaxContext:null,launchedEcoMode:null});
+          return;
+        }
+      }
       if (stillAlive) {
         this.emit({
           state: "error",

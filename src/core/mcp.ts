@@ -502,7 +502,7 @@ export class McpHub {
         {
           protocolVersion: "2025-06-18",
           capabilities: {},
-          clientInfo: { name: "Gleipnir", version: "0.18.3" },
+          clientInfo: { name: "Gleipnir", version: "0.18.4" },
         },
         INIT_TIMEOUT_MS,
       );

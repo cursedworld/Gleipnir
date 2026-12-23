@@ -192,8 +192,8 @@ export class TauriBridge implements HostBridge {
     return invoke("system_resources");
   }
 
-  modelStart(scriptPath: string, args: string[], writeLogs?: boolean): Promise<number> {
-    return invoke<number>("model_start", { scriptPath, args, writeLogs });
+  modelStart(scriptPath: string, args: string[], writeLogs?: boolean, cpuBinding?: import("../core/cpu").CpuBinding): Promise<number> {
+    return invoke<number>("model_start", { scriptPath, args, writeLogs, cpuBinding });
   }
 
   modelStop(): Promise<boolean> {
