@@ -42,7 +42,7 @@ fn skip(r: &mut (impl Read + Seek), kind: u64, n: u64) -> Option<()> {
     Some(())
 }
 
-fn estimate(mut r: impl Read + Seek) -> Option<u64> {
+fn metadata(mut r: impl Read + Seek) -> Option<(u64, u64)> {
     if number::<4>(&mut r)? != u32::from_le_bytes(*b"GGUF") as u64
         || !matches!(number::<4>(&mut r)?, 2 | 3)
     {
@@ -86,7 +86,15 @@ fn estimate(mut r: impl Read + Seek) -> Option<u64> {
         .checked_mul(kv)?
         .checked_mul(k.checked_add(v)?)?
         .checked_mul(2)?;
-    (bytes > 0 && bytes <= u32::MAX as u64).then_some(bytes)
+    (bytes > 0 && bytes <= u32::MAX as u64).then_some((layers, bytes))
+}
+
+fn estimate(r: impl Read + Seek) -> Option<u64> {
+    metadata(r).map(|(_, bytes)| bytes)
+}
+
+pub(crate) fn layout(path: &std::path::Path) -> Option<(u64, u64)> {
+    metadata(BufReader::new(std::fs::File::open(path).ok()?))
 }
 
 #[tauri::command]

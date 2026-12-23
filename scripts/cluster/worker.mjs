@@ -188,6 +188,7 @@ async function discover(){
 }
 
 export function serve(){
+  const rates=new Map();
   const cfg=config();
   check(net.isIP(cfg.host)===4&&cfg.host!=="0.0.0.0"&&limit(cfg.port,1024,65535)&&/^http:\/\/127\.0\.0\.1:\d{1,5}\/v1$/.test(cfg.api)&&limit(+new URL(cfg.api).port,1,65535)&&+new URL(cfg.api).port!==cfg.port&&limit(cfg.slots,1,8)&&limit(cfg.context,1024,1048576)&&limit(cfg.reserveMiB,512,1048576),"Invalid worker.json");
   const jobs=new Map();
@@ -249,7 +250,7 @@ export function serve(){
         check(owner()===identity,"Access denied");
         const list=Array.isArray(models?.data)?models.data.slice(0,32).map(m=>String(m.id).slice(0,128)):[];
         return send({name:os.hostname(),models:list,apiError,waitStatus:true,...telemetry(),...processor(),
-          ...memory(),gpu,lastRate,slots:cfg.slots,active:active().length,context:cfg.context,tools:false,paused:paused(),reserve:cfg.reserveMiB});
+          ...memory(),gpu,lastRate,rates:[...rates.values()],slots:cfg.slots,active:active().length,context:cfg.context,tools:false,paused:paused(),reserve:cfg.reserveMiB});
       }
       if(q.op==="revoke"){revoke();return send({ok:true})}
       check(/^[a-f0-9-]{36}$/.test(q.id),"Invalid task");
@@ -275,7 +276,9 @@ export function serve(){
       trimJobs();
       check(!paused(),"Worker paused");
       check(jobs.size<128&&active().length<cfg.slots,"Busy");
-      check(memory().free>=cfg.reserveMiB,"Low RAM");
+      const headroom=input.extraMiB??0;
+      check(limit(headroom,0,1048576),"Invalid RAM requirement");
+      check(memory().free>=cfg.reserveMiB+headroom,"Low RAM");
       check(typeof input.model==="string"&&input.model.length<=128&&typeof input.prompt==="string"&&limit(input.tokens,1,4096)&&limit(input.ms,1000,600000),"Invalid task");
       check(input.prompt.length/2+input.tokens<=cfg.context,"Context limit");
       const started=Date.now();
@@ -292,6 +295,13 @@ export function serve(){
           check(typeof text==="string"&&text.trim()&&text.length<=64000,"Empty or oversized response");
           j.result={text,usage:data.usage&&{prompt_tokens:data.usage.prompt_tokens,completion_tokens:data.usage.completion_tokens}};
           lastRate=Number.isSafeInteger(data.usage?.completion_tokens)?Math.round(10000*data.usage.completion_tokens/Math.max(1,Date.now()-started))/10:null;
+          if(lastRate>0&&["search","analysis","review","patch"].includes(input.role)){
+            const key=JSON.stringify([input.role,input.model]);
+            const rate=Math.round((rates.has(key)?rates.get(key).rate*.7+lastRate*.3:lastRate)*10)/10;
+            rates.delete(key);
+            rates.set(key,{model:input.model,role:input.role,rate});
+            if(rates.size>128)rates.delete(rates.keys().next().value);
+          }
           j.state="complete";
         }).catch(err=>{
           const msg=err instanceof Error&&!("code" in err)&&err.message?err.message.slice(0,120):"Local API failed";

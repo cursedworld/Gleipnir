@@ -1,9 +1,10 @@
+import { InferenceLab } from "./InferenceLab";
 import {FleetPanel} from "./FleetPanel";
 import {cpuLabel} from "../core/cpu";
 import {ask} from "@tauri-apps/plugin-dialog";
 import {useEffect,useState} from "react";
 import {useTranslation} from "react-i18next";
-import {capacity,modelHealth,rpc,trusted,type ClusterSettings,type ClusterNode,type Info,type Reply} from "../core/cluster";
+import {capacity,modelHealth,permits,rpc,trusted,type ClusterSettings,type ClusterNode,type Info,type Reply} from "../core/cluster";
 import {pendingTask,type TaskRow} from "../core/background";
 import {projectKey} from "../core/routing";
 import {useAppStore} from "../store/appStore";
@@ -73,6 +74,16 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
     </div>
     <small>{label("Доступ настраивается для текущего проекта. Перед каждой отправкой появится предпросмотр.","Permissions apply to this project. Preview every outgoing task.")}</small>
     <code>{root}</code>
+    <section className="cluster-box">
+      <label><input type="checkbox" checked={!!value.automatic} onChange={e=>change({...value,automatic:e.target.checked})}/>
+        {label("Автовыбор узла и модели","Automatic node and model selection")}</label>
+      {value.automatic&&<>
+        <small>{label("Имя закрепляет узел и основную модель. Для роли сравниваются разрешённые модели, RAM, контекст, загрузка, задержка, оценка качества и скорость. Инструменты проекта доступны локально.","A name pins the host and primary model. Roles compare allowed models by memory, context, load, latency, rating and throughput. Workspace tools stay local.")}</small>
+        <label><input type="checkbox" checked={value.fallback==="local"} onChange={e=>change({...value,fallback:e.target.checked?"local":"wait"})}/>
+          {label("Если нет исполнителя для роли, выполнить локально. Иначе ждать до 90 секунд.","If no worker fits a role, run locally. Otherwise wait up to 90 seconds.")}</label>
+      </>}
+    </section>
+    <InferenceLab draft={value} busy={busy} setBusy={v=>{setBusy(v);onBusyChange?.(v)}}/>
     <FleetPanel nodes={value.nodes} select={(ip,invite)=>{addressSet(ip);codeSet(invite??"")}}/>
     <details className="cluster-box"><summary>{label("Подключение Worker","Connect a Worker")}</summary>
       <p>{label("На другом ПК с Node.js 18+ и OpenSSL 3 укажи его адрес LAN или VPN и адрес уже настроенного API. Ссылки на загрузку в REQUIREMENTS.md рядом с worker.mjs. Файл worker.mjs находится в папке cluster приложения.","Use Node.js 18+ and OpenSSL 3 on the worker. Set its LAN or VPN address and existing API URL. See REQUIREMENTS.md for downloads. Find worker.mjs in the app’s cluster directory.")}</p>
@@ -91,7 +102,7 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
       <button className="btn btn-primary" disabled={busy||!address||!code} onClick={()=>void run(pair)}>{label("Связать","Pair")}</button>
     </div>
     {error&&<small role="alert">{error}</small>}
-    {value.nodes.map(n=><NodeCard key={n.id} n={n} root={root} enabled={value.enabled} busy={busy}
+    {value.nodes.map(n=><NodeCard automatic={!!value.automatic} key={n.id} n={n} root={root} enabled={value.enabled} busy={busy}
       update={patch=>change(prev=>({...prev,nodes:prev.nodes.map(item=>item.id===n.id?{...item,...patch}:item)}))}
       remove={forget=>void run(async()=>{
         if(!await ask(forget?label("Удалить локальный ключ? На узле выполни revoke.","Forget local key? Run revoke on the node."):label("Отозвать доступ и удалить узел?","Revoke and remove this node?")))return;
@@ -102,12 +113,13 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
   </section>;
 }
 
-function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string;enabled:boolean;busy:boolean;update:(p:Partial<ClusterNode>)=>void;remove:(forget:boolean)=>void}){
+function NodeCard({n,root,enabled,busy,update,remove,automatic}:{automatic:boolean;n:ClusterNode;root:string;enabled:boolean;busy:boolean;update:(p:Partial<ClusterNode>)=>void;remove:(forget:boolean)=>void}){
   const label=useLabel(),{t}=useTranslation();
   const [info,set]=useState<Info>();
   const [status,report]=useState("");
   const [online,mark]=useState(false);
   const key=projectKey(root),access=n.projects[key];
+  const direct=useAppStore(s=>s.settings.fleet?.find(h=>!h.reverse&&!h.compute&&n.address==="127.0.0.1:"+h.local));
   const limits=capacity(info);
   const issue=info && modelHealth(n,info);
   useEffect(()=>{
@@ -158,8 +170,27 @@ function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string
       <label><input type="checkbox" checked={n.paused} onChange={e=>update({paused:e.target.checked})}/> {label("Пауза","Pause")}</label>
     </div>
     {access&&<>
+      <label><input type="checkbox" disabled={!direct} checked={!!direct&&access.rpcHost===direct.id}
+        onChange={e=>permission({rpcHost:e.target.checked?direct?.id:undefined})}/> {label("Разрешить эксперимент RPC для проекта · только доверенный ПК","Allow RPC experiment for this project · trusted PC only")}</label>
       <div className="cluster-controls">{(["search","analysis","patch","review"] as const).map(role=><label key={role}><input type="checkbox" checked={access.roles.includes(role)}
         onChange={e=>permission({roles:e.target.checked?[...access.roles,role]:access.roles.filter(r=>r!==role)})}/> {t("workers."+role)}</label>)}</div>
+      {automatic&&<details className="cluster-profiles">
+        <summary>{label("Модели для ролей","Role models")} · {access.profiles?.length??0}</summary>
+        <small>{label("Основная модель участвует с оценкой 3 из 5. Добавь её ID для изменения оценки или выбери другие модели из API. Дополнительная RAM сверх резерва указана в МиБ.","Primary defaults to 3/5. Add its ID to override that rating or select other API models. Extra RAM is in MiB above the reserve.")}</small>
+        {(access.profiles??[]).map((p,i)=>{
+          const patch=(changes:Partial<typeof p>)=>permission({profiles:access.profiles!.map((x,j)=>i===j?{...x,...changes}:x)});
+          return <div key={i} className="cluster-fields">
+            <label>{label("Роль","Role")}<select className="text-input" value={p.role} onChange={e=>patch({role:e.target.value as typeof p.role})}>
+              {(["search","analysis","review","patch"] as const).map(r=><option key={r} value={r}>{t("workers."+r)}</option>)}</select></label>
+            <label>Model ID<input className="text-input" list={n.id} maxLength={128} value={p.model} onChange={e=>patch({model:e.target.value})}/></label>
+            {([["quality",label("Качество","Quality"),1,5],["context",label("Контекст","Context"),1024,n.context],["extraMiB","+ RAM · MiB",0,1048576]] as const).map(([k,title,min,max])=>
+              <label key={k}>{title}<input type="number" className="text-input" min={min} max={max} value={p[k]||""}
+                onChange={e=>patch({[k]:Number(e.target.value)})} onBlur={()=>patch({[k]:Math.max(min,Math.min(max,Math.floor(p[k])))})}/></label>)}
+            <button className="btn btn-xs" onClick={()=>permission({profiles:access.profiles!.filter((_,j)=>i!==j)})}>{label("Удалить","Remove")}</button>
+          </div>
+        })}
+        <button className="btn btn-secondary btn-xs" onClick={()=>permission({profiles:[...access.profiles??[],{role:access.roles[0]??"analysis",model:n.model,context:n.context,quality:3,extraMiB:0}]})}>{label("Добавить модель","Add model")}</button>
+      </details>}
       <label>{label("Имена субагентов, по одному в строке. Имя важнее роли.","Worker names, one per line. Names override roles.")}
         <textarea className="text-input" rows={2} value={access.names.join("\n")} onChange={e=>permission({names:list(e.target.value)})}/></label>
       <label>{label("До 8 файлов или диапазонов строк. По одному пути на строку, например src/main.ts#L10-L24","Up to 8 files or ranges, one per line, e.g. src/main.ts#L10-L24")}
@@ -183,9 +214,10 @@ export function RemoteDetails({job}:{job:TaskRow}){
   const phases:Record<string,string>={approval:label("Подтверждение","Approval"),preparing:label("Подготовка","Preparing"),running:label("Генерация","Generating"),offline:label("Связь потеряна","Disconnected"),sending:label("Передача","Sending"),queued:label("В очереди","Queued")};
   return <section className="cluster-box">
     <b>{a.name} · {a.model}</b>
+    {a.reason&&<small>{a.reason}</small>}
     <small>#{a.attempt} · {pendingTask(job)?phases[a.phase]:a.tokens!=null?a.tokens+" tokens":job.state}</small>
     {pendingTask(job)&&typeof a.generated==="number"&&a.generated>0&&<small>{label("Ответ","Output")} · {a.generated} {label("токенов по оценке","estimated tokens")}</small>}
-    {pendingTask(job)&&nodes.filter(n=>n.id!==a.node).map(n=><button key={n.id} className="btn btn-secondary btn-xs" onClick={()=>move(job.turn,job.id,n.id)}>{label("Переназначить","Move")} → {n.name}</button>)}
+    {pendingTask(job)&&nodes.filter(n=>n.id!==a.node&&permits(n,root,job.role,job.name)).map(n=><button key={n.id} className="btn btn-secondary btn-xs" onClick={()=>move(job.turn,job.id,n.id)}>{label("Переназначить","Move")} → {n.name}</button>)}
     {["interrupted","failed"].includes(job.state)&&nodes.some(n=>n.id===a.node)&&
       <button className="btn btn-secondary btn-xs" onClick={()=>void rpc<Reply>({op:"status",id:a.id,node:a.node})
         .then(r=>{const raw=r?.result?.text??r?.reason??r?.state;set(typeof raw==="string"?raw:JSON.stringify(raw))}).catch(e=>set(String(e)))}>{label("Проверить попытку без повтора","Recover without retry")}</button>}

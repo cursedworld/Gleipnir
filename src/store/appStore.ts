@@ -361,6 +361,7 @@ interface AppStoreState {
   workerProgress: Record<string, WorkerProgress>;
   workerFocus?: { chat: string; key?: string };
   showWorker: (key?: string) => void;
+  runWaitingLocally:(turn:string,id:string)=>void;
   moveWorker: (turn:string,id:string,node:string)=>void;
   cancelWorker: (turn:string,id:string)=>void;
   stopAgent: (reason?: "memory") => void;
@@ -1505,7 +1506,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const result = await runAgent({
         turnId:userItem.id,
         cluster:settings.cluster?.enabled ? {
-          nodes:trusted(settings.cluster,convUpdated.workspacePath),
+          nodes:settings.cluster.automatic ? settings.cluster.nodes.filter(n=>n.projects[project]) : trusted(settings.cluster,convUpdated.workspacePath),
+          automatic:settings.cluster.automatic,fallback:settings.cluster.fallback,ru:settings.language==="ru",
           inspect:probeNode,
           health:resourceStatus,
           resolveNode:id=>trusted(get().settings.cluster,convUpdated.workspacePath).find(n=>n.id===id),
@@ -1513,7 +1515,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             const s=get();
             const cfg=s.settings.cluster;
             const current=cfg?.nodes.find(it=>it.id===n.id);
-            return !!(cfg?.enabled&&current&&(!starting||!current.paused)&&current.model===n.model&&s.activeConversation.id===convUpdated.id&&
+            return !!(cfg?.enabled&&current&&(!starting||(!current.paused&&!!cfg.automatic===!!settings.cluster?.automatic))&&current.model===n.model&&s.activeConversation.id===convUpdated.id&&
               controller===abortController&&JSON.stringify(current.projects[project])===JSON.stringify(n.projects[project]));
           },
           approve:approveTransfer,
@@ -1777,10 +1779,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   showWorker: (key) => set(s => ({
     rightPanelOpen: true, rightTab: "tasks", workerFocus: { chat: s.activeConversation.id, key },
   })),
+  runWaitingLocally:(turn,id)=>{if(currentQueue?.turn===turn)currentQueue.local(id)},
   moveWorker:(turn,id,node)=>{
     const state=get();
     const target=trusted(state.settings.cluster,state.activeConversation.workspacePath).find(n=>n.id===node);
-    if(currentQueue?.turn===turn&&target)currentQueue.move(id,assignment(target));
+    if(currentQueue?.turn===turn&&target)currentQueue.move(id,{...assignment(target),
+      reason:state.settings.language==="ru"?"Перенос вручную":"Manual reassignment"});
   },
   cancelWorker:(turn,id)=>{ if(currentQueue?.turn===turn) currentQueue.cancel(id); },
   stopAgent: (reason) => {

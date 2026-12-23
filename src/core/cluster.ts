@@ -6,17 +6,20 @@ import { estimateTokens, type LlmResponse } from "./llm";
 import { applyAtomicEdits } from "./tools/fsTools";
 import { resolveWorkspacePath, isPathInsideWorkspace } from "./tools/types";
 
+export type RoleModel={role:WorkerRole;model:string;quality:number;context:number;extraMiB:number};
 export interface ClusterNode {
   id:string; name:string; address:string; model:string; paused:boolean;
   slots:number; context:number; tokens:number; seconds:number;
-  projects:Record<string,{roles:WorkerRole[];names:string[];files:string[]}>;
+  projects:Record<string,{roles:WorkerRole[];names:string[];files:string[];rpcHost?:string;profiles?:RoleModel[]}>;
 }
-export interface ClusterSettings {enabled:boolean;nodes:ClusterNode[]}
+export interface ClusterSettings {enabled:boolean;automatic?:boolean;fallback?:"wait"|"local";nodes:ClusterNode[]}
 export interface Assignment {
   id:string; node:string; name:string; model:string; slots:number; attempt:number;
+  reason?:string; automatic?:boolean;
   timeoutMs?:number; phase:string; generated?:number; tokens?:number; elapsed?:number; digest?:string;
 }
 export interface Info {
+  latencyMs?:number; rates?:{role:string;model:string;rate:number}[];
   load?:number; temperature?:number; version:number; apiError?:string; waitStatus?:boolean; arch?:string; models:string[]; cpu:string; threads:number; free:number; total:number;
   gpu?:string; lastRate?:number; slots:number; active:number; context:number; paused:boolean; tools:boolean; reserve:number;
 }
@@ -43,6 +46,13 @@ export function trusted(settings:ClusterSettings|undefined,workspace:string){
 export function assignment(n:ClusterNode,attempt=1):Assignment{
   return {node:n.id,name:n.name,model:n.model,slots:Math.max(1,Math.min(8,n.slots)),attempt,timeoutMs:Math.min(600,n.seconds)*1000,id:crypto.randomUUID(),phase:"queued"};
 }
+export function permits(n:ClusterNode,workspace:string,role:WorkerRole,name?:string){
+  const access=n.projects[projectKey(workspace)];
+  return !!access&&!n.paused&&!!n.model&&(access.roles.includes(role)||!!name&&access.names.includes(name));
+}
+export function profileFor(n:ClusterNode,workspace:string,role:WorkerRole,model:string) {
+  return n.projects[projectKey(workspace)]?.profiles?.find(p=>p.role===role&&p.model===model);
+}
 export interface Load { pending:number; info?:Info; unavailable?:boolean }
 export function chooseNode(nodes:ClusterNode[],workspace:string,role:WorkerRole,name?:string,load?:(n:ClusterNode)=>Load){
   const key=projectKey(workspace);
@@ -62,11 +72,18 @@ export function chooseNode(nodes:ClusterNode[],workspace:string,role:WorkerRole,
   return choices[0].node;
 }
 
+// Only raised before approval or transmission, never on uncertain delivery.
+export class PlacementMiss extends Error {
+  constructor(reason:string,readonly needed?:number){super(reason)}
+}
 export interface ClusterRuntime {
+  ru?:boolean;
+  automatic?:boolean;
+  fallback?:"local"|"wait";
   nodes:ClusterNode[];
   resolveNode?:(id:string)=>ClusterNode|undefined;
   authorize:(n:ClusterNode,starting:boolean)=>boolean;
-  approve:(n:ClusterNode,text:string,signal:AbortSignal)=>Promise<boolean>;
+  approve:(n:ClusterNode,text:string,signal:AbortSignal,reason?:string)=>Promise<boolean>;
   record:(a:Assignment,r:LlmResponse)=>void;
   call?:typeof rpc;
   inspect?:(node:string)=>Promise<Info>;
@@ -90,8 +107,14 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   const a=row.remote!;
   const n=runtime.resolveNode?runtime.resolveNode(a.node):runtime.nodes.find(n=>n.id===a.node);
   if(!n)throw Error("Unknown worker");
-  if(n.paused||n.model!==a.model)throw Error("Cluster assignment changed, reassign task");
+  if(!permits(n,root,row.role,row.name))throw Error("Cluster access withdrawn for role");
+  const profile=a.automatic?profileFor(n,root,row.role,a.model):undefined;
+  if(n.model!==a.model && (!profile||!runtime.automatic))throw Error("Cluster assignment changed, reassign task");
   const policy=n.projects[projectKey(root)];
+  const originalNode=runtime.nodes.find(c=>c.id===n.id);
+  if(originalNode&&(originalNode.address!==n.address||originalNode.model!==n.model||
+    JSON.stringify(originalNode.projects[projectKey(root)])!==JSON.stringify(policy)))
+    throw Error("Cluster assignment changed, reassign task");
   let starting=true;
   const ensure=()=>{
     signal.throwIfAborted();
@@ -158,28 +181,41 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   ].join("\n");
   if(sensitive.test(prompt)||sensitive.test(text)||text.includes("\\u0000"))throw Error("Possible secret or binary data blocked");
   if(patch&&!sources.size)throw Error("Cluster patch needs an approved source file");
-  const live=await runtime.inspect?.(n.id);
+  let live:Info|undefined;
+  try{live=await runtime.inspect?.(n.id)}
+  catch(e){ensure();throw new PlacementMiss(String(e))}
+  const inspectedAt=Date.now();
   ensure();
   if(live){
-    if(live.paused)throw Error("Worker paused");
-    if(live.free<live.reserve)throw Error("Worker memory reserve");
-    const problem=modelHealth(n,live);
-    if(problem)throw Error("Cluster: "+problem);
+    if(live.paused)throw new PlacementMiss("Worker paused");
+    if(a.automatic&&(!Number.isFinite(live.free)||!Number.isFinite(live.reserve)))throw new PlacementMiss("Worker RAM unknown");
+    if(live.free<live.reserve+(profile?.extraMiB??0))throw new PlacementMiss("Worker memory reserve");
+    const problem=modelHealth({...n,model:a.model},live);
+    if(problem)throw new PlacementMiss("Cluster: "+problem);
     a.slots=Math.min(a.slots,capacity(live).slots);
   }
   const tokens=Math.min(row.limit.tokens,n.tokens);
-  if(text.length/2+tokens>Math.min(n.context,row.limit.context,capacity(live).context))throw Error("Cluster context limit");
+  const required=Math.ceil(text.length/2)+tokens;
+  if(required>Math.min(n.context,profile?.context??n.context,row.limit.context,capacity(live).context))
+    throw new PlacementMiss("Cluster context limit",required);
   a.digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))),v=>v.toString(16).padStart(2,"0")).join("");
   phase("approval");
-  if(!await runtime.approve(n,text,signal))throw Error("Transfer declined");
+  if(!await runtime.approve({...n,model:a.model},text,signal,a.reason))throw Error("Transfer declined");
   ensure();
   onApproved?.();
   const approvedAt=Date.now();
   const ms=Math.min(n.seconds*1000,row.limit.ms,600000);
   const deadline=approvedAt+ms;
   if(ms<1000)throw Error("Task expired");
+  if(runtime.inspect&&Date.now()-inspectedAt>10000){
+    const refreshed=await runtime.inspect(n.id);
+    ensure();
+    if(refreshed.paused||refreshed.free<refreshed.reserve+(profile?.extraMiB??0)||
+      modelHealth({...n,model:a.model},refreshed)||text.length/2+tokens>capacity(refreshed).context)
+      throw Error("Worker changed after approval");
+  }
   starting=false;
-  const input={model:a.model,prompt:text,tokens,ms};
+  const input={model:a.model,prompt:text,tokens,ms,role:row.role,extraMiB:profile?.extraMiB??0};
   const cancel=()=>void call({...query,op:"cancel"}).catch(()=>{});
   signal.addEventListener("abort",cancel,{once:true});
   const start=approvedAt;

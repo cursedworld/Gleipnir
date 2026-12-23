@@ -6,7 +6,7 @@ export type FleetHost = {
   local:number; worker:number; mac:string; key:string; fingerprint:string;
   reverse:boolean; compute:boolean;
 };
-export type Operation="installPlan"|"enginePlan"|"scan"|"connect"|"disconnect"|"status"|"diagnose"|"install"|"dependencies"|"engine"|
+export type Operation="rpcInstall"|"installPlan"|"enginePlan"|"scan"|"connect"|"disconnect"|"status"|"diagnose"|"install"|"dependencies"|"engine"|
   "start"|"stop"|"invite"|"upload"|"hash"|"modelStart"|"modelStop"|"rollback"|"rollbackEngine"|"rollbackModel"|"autostart"|"disableAuto"|
   "build"|"test"|"index"|"wake";
 type Response={text?:string;key?:string;fingerprint?:string;size?:number;digest?:string;active?:boolean};
@@ -32,7 +32,9 @@ export function resourceStatus(id:string){
 }
 export async function probeNode(id:string){
   try{
+    const started=performance.now();
     const info=await rpc<Info>({node:id,op:"info",probe:true});
+    info.latencyMs=Math.round(performance.now()-started);
     health.set(id,{updated:Date.now(),info});return info;
   }catch(e){health.set(id,{updated:Date.now(),unavailable:true});throw e}
 }

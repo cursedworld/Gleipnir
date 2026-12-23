@@ -118,6 +118,10 @@ export const SettingsModal: React.FC = () => {
             seconds: clampInt(edited.seconds, 1, 600, 160),
             projects: Object.fromEntries(Object.entries(edited.projects).map(([key, policy]) => [key, {
               ...policy,
+              profiles:policy.profiles?.filter((p,i,all)=>p.model.trim()!==""&&
+                all.findIndex(m=>m.role===p.role&&m.model.trim()===p.model.trim())===i).map(p=>({...p,
+                model:p.model.trim(),quality:clampInt(p.quality,1,5,3),context:clampInt(p.context,1024,16384,8192),
+                extraMiB:clampInt(p.extraMiB,0,1048576,0)})),
               names: policy.names.map(v => v.trim()).filter(Boolean),
               files: policy.files.map(v => v.trim()).filter(Boolean),
             }])),
@@ -173,32 +177,32 @@ export const SettingsModal: React.FC = () => {
         <div className="modal-tabs">
           <button
             className={`tab-btn ${section === "model" ? "active" : ""}`}
-            onClick={() => setSection("model")}
+            disabled={clusterBusy} onClick={() => setSection("model")}
           >
             {t("settings.sectionModel")}
           </button>
           <button className={`tab-btn ${section==="cluster"?"active":""}`} onClick={()=>setSection("cluster")}>Cluster</button>
           <button
             className={`tab-btn ${section === "memory" ? "active" : ""}`}
-            onClick={() => setSection("memory")}
+            disabled={clusterBusy} onClick={() => setSection("memory")}
           >
             {t("settings.sectionMemory")}
           </button>
           <button
             className={`tab-btn ${section === "skills" ? "active" : ""}`}
-            onClick={() => setSection("skills")}
+            disabled={clusterBusy} onClick={() => setSection("skills")}
           >
             {t("settings.sectionSkills")}
           </button>
           <button
             className={`tab-btn ${section === "mcp" ? "active" : ""}`}
-            onClick={() => setSection("mcp")}
+            disabled={clusterBusy} onClick={() => setSection("mcp")}
           >
             {t("settings.sectionMcp")}
           </button>
           <button
             className={`tab-btn ${section === "general" ? "active" : ""}`}
-            onClick={() => setSection("general")}
+            disabled={clusterBusy} onClick={() => setSection("general")}
           >
             {t("settings.sectionGeneral")}
           </button>

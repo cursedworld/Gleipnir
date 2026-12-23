@@ -10,7 +10,7 @@ import {projectKey} from "../routing";
 const root="/work",key=projectKey(root);
 const node=(id:string):ClusterNode=>({id,name:"Mini-"+id,model:"model-"+id,address:"127.0.0.1:9842",
   slots:1,context:8192,seconds:60,tokens:512,paused:false,
-  projects:{[key]:{roles:["analysis"],names:["Agent-"+id],files:[]}}});
+  projects:{[key]:{roles:["analysis","patch","review"],names:["Agent-"+id],files:[]}}});
 const a=node("a"),b=node("b");
 const row=(n=a):TaskRow=>({turn:"turn",id:"t1",title:"Test",role:"analysis",remote:assignment(n),
   state:"running",dependencies:[],limit:{tokens:1024,steps:5,context:8192,ms:120000}});
@@ -110,8 +110,14 @@ it("limits patches to the selected file and produces a proposal, never a write",
   await expect(execute()).rejects.toThrow(/private/);
 });
 
-it("routes the real agent queue to a separate client without transmitting chat or tool schemas",async()=>{
-  const {runtime,call}=fixture();
+it.each([false,true])("routes the real agent queue without sharing chat or tool schemas, auto %s",async automatic=>{
+  const n=node("a");
+  const {runtime,call}=fixture(n);
+  runtime.automatic=automatic;
+  n.projects[key].profiles=[{role:"analysis",model:"specialist",quality:5,extraMiB:512,context:4096}];
+  const info={models:[n.model,"specialist"],free:8192,reserve:2048,slots:1,context:4096,active:0} as import("../cluster").Info;
+  runtime.health=()=>({info});
+  runtime.inspect=async()=>info;
   const mock=vi.fn(async()=>{
     const delta=mock.mock.calls.length===1?{tool_calls:[{index:0,id:"x",type:"function",function:{
       name:"background_task",arguments:JSON.stringify({Action:"start",Role:"analysis",Prompt:"only task"})}}]}:{content:"done"};
@@ -122,7 +128,7 @@ it("routes the real agent queue to a separate client without transmitting chat o
   await runAgent({cluster:runtime,bridge,llm,turnId:"t",messages:[{role:"user",content:"do not share this"}],
     mode:"auto",model:"main",baseUrl:"http://invalid",workspacePath:root,artifactsDir:"/temp",conversationId:"id",
     intelligence:"off",maxSteps:5,onTasks:tasks=>{rows=tasks}});
-  expect(rows[0]).toMatchObject({state:"complete",remote:{name:"Mini-a",model:"model-a"}});
+  expect(rows[0]).toMatchObject({state:"complete",remote:{name:"Mini-a",model:automatic?"specialist":"model-a"}});
   expect(call).toHaveBeenCalledOnce();
   expect(JSON.stringify(call.mock.calls)).not.toMatch(/do not share this|run_command|read_file/);
 });
@@ -279,4 +285,36 @@ it("balances shared roles while preserving exclusive named destinations",()=>{
   expect(chooseNode([a,b],root,"analysis","Agent-a",()=>({pending:2,unavailable:true}))).toBe(a);
   expect(chooseNode([a,b],root,"analysis",undefined,n=>({pending:0,unavailable:n===a}))).toBe(b);
   expect(()=>chooseNode([a,b],root,"analysis",undefined,()=>({pending:0,unavailable:true}))).toThrow(/available/);
+});
+
+it("blocks moving a task to a trusted machine without its role",async()=>{
+  const n=node("x");
+  const {execute,call}=fixture(n);
+  await expect(execute({...row(n),role:"search"})).rejects.toThrow(/role/);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it("previews the selected model and rechecks it when consent is slow",async()=>{
+  vi.useFakeTimers();
+  try{
+    const n=node("model");
+    n.projects[key].profiles=[{role:"analysis",model:"fast",context:4096,quality:4,extraMiB:1024}];
+    const {execute,runtime,call}=fixture(n);
+    runtime.automatic=true;
+    const j=row(n);
+    j.remote={...j.remote!,model:"fast",automatic:true};
+    let free=4096;
+    runtime.inspect=async()=>({models:["fast"],context:4096,slots:1,free,reserve:1024} as import("../cluster").Info);
+    runtime.approve=async selected=>{
+      expect(selected.model).toBe("fast");
+      free=1200;
+      vi.setSystemTime(Date.now()+12000);
+      return true;
+    };
+    await expect(execute(j)).rejects.toThrow(/changed/);
+    expect(call).not.toHaveBeenCalled();
+    free=4096;runtime.approve=async()=>true;
+    await execute(j);
+    expect(call.mock.calls[0][0].input).toMatchObject({model:"fast",extraMiB:1024,role:"analysis"});
+  }finally{vi.useRealTimers()}
 });

@@ -109,6 +109,10 @@ function WorkerDetails({ worker, workers }: { worker: WorkerInfo; workers: Worke
         onClick={() => cancel(job.turn, job.id)}>{t("app.cancel")}</button>}
     </div>
     <h2>{worker.name || role}</h2>
+    {!job?.remote&&job?.routing&&<small>{job.routing}</small>}
+    {job?.waiting&&isActive(worker)&&<button className="btn btn-secondary btn-xs"
+      onClick={()=>useAppStore.getState().runWaitingLocally(job.turn,job.id)}>
+      {useAppStore.getState().settings.language==="ru"?"Выполнить локально":"Run locally"}</button>}
     {job?.remote && <RemoteDetails job={job}/>}
     {worker.name && <small>{role}</small>}
     <div className="agent-line">

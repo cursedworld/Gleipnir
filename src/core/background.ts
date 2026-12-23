@@ -1,3 +1,4 @@
+import { PlacementMiss } from "./cluster";
 import type {Assignment} from "./cluster";
 import { assignedName, nameParameter } from "./workerInfo";
 import type { AgentTool, ToolContext } from "./tools/types";
@@ -12,6 +13,8 @@ export interface TaskRow {
   turn:string;
   role:WorkerRole;
   remote?:Assignment;
+  routing?:string;
+  waiting?:boolean;
   name?:string;
   title:string;
   prompt?:string;
@@ -26,6 +29,7 @@ export interface TaskRow {
 export interface Proposal {path:string; original:string; content:string; before?:string; after?:string}
 type Job = {
   row:TaskRow; prompt:string; controller:AbortController; done:Promise<void>; resolve:()=>void;
+  retry?:ReturnType<typeof setTimeout>; deadline?:number; minimum?:Map<string,number>; previous?:string;
   timer?:ReturnType<typeof setTimeout>; patch?:Proposal; applied?:boolean;
 };
 type Execute = (row:TaskRow,prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:(ephemeral?:boolean)=>void,patches:Proposal[],onApproved?:()=>void)=>Promise<string>;
@@ -42,7 +46,8 @@ export class TaskQueue {
   constructor(readonly turn:string,private execute:Execute,private update:(rows:TaskRow[],ephemeral?:boolean)=>void,
     private signal?:AbortSignal,private timeout=180000,private defaultSteps=10,
     private assign?:(role:WorkerRole,name?:string)=>Assignment|undefined,
-    private localSlots:()=>number=()=>2,readonly capacity=6){
+    private localSlots:()=>number=()=>2,readonly capacity=6,
+    private place?:(job:import("./placement").Demand)=>import("./placement").Placement){
     if(signal?.aborted)this.closed=true;
     else signal?.addEventListener("abort",this.close,{once:true});
   }
@@ -57,12 +62,14 @@ export class TaskQueue {
   private notify(ephemeral=false){
     this.update(this.jobs.map(j=>({...j.row,...(j.row.remote&&{remote:{...j.row.remote}})})),ephemeral);
   }
-  start(role:WorkerRole,prompt:string,dependencies:string[]=[],title="",name?:string){
+  start(role:WorkerRole,prompt:string,dependencies:string[]=[],title="",name?:string,workspaceTools=false){
     if(this.closed || this.jobs.length>=this.capacity) throw Error("Task limit reached or turn closed");
     if(!roles.includes(role) || !prompt.trim() || prompt.length>6000) throw Error("Invalid role or prompt");
     // Only existing tasks can be parents, so every edge points backwards.
     dependencies.forEach(id=>this.get(id));
-    const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,remote:this.assign?.(role,name),
+    const route=this.place?.({role,name,prompt,workspaceTools});
+    const remote=route?route.remote:workspaceTools?undefined:this.assign?.(role,name);
+    const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,remote,routing:route?.reason,waiting:route?.wait,
       prompt,title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
       limit:{steps:this.defaultSteps,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
     if(row.remote?.timeoutMs)row.limit.ms=row.remote.timeoutMs;
@@ -75,6 +82,7 @@ export class TaskQueue {
   }
   private finish(job:Job,state:WorkerState,report:string){
     if(!pendingTask(job.row))return;
+    clearTimeout(job.retry);
     clearTimeout(job.timer);
     const limit=job.row.remote?8000:2200;
     job.row={...job.row,state,ended:Date.now(),report:String(report).slice(0,limit)};
@@ -90,6 +98,28 @@ export class TaskQueue {
       const deps=job.row.dependencies.map(id=>this.get(id).row);
       if(deps.some(d=>!pendingTask(d)&&d.state!=="complete")){
         this.finish(job,"blocked","Dependency did not complete");
+        continue;
+      }
+      if(job.row.waiting){
+        if(!job.retry){
+          job.deadline??=Date.now()+90000;
+          job.retry=setTimeout(()=>{
+            job.retry=undefined;
+            if(!job.row.waiting||job.row.state!=="queued")return;
+            if(Date.now()>=job.deadline!)return this.finish(job,"failed","No matching worker within 90s. Choose local execution or retry.");
+            try{
+              const route=this.place!({role:job.row.role,name:job.row.name,prompt:job.prompt,minimum:job.minimum});
+              if(job.previous){
+                route.reason=job.previous+" → "+route.reason;
+                if(route.remote)route.remote.reason=route.reason;
+              }
+              job.row={...job.row,remote:route.remote,waiting:route.wait,routing:route.reason,
+                limit:{...job.row.limit,ms:route.remote?.timeoutMs??this.timeout}};
+              this.notify();
+              this.pump();
+            }catch(e){this.finish(job,"failed",String(e))}
+          },3000);
+        }
         continue;
       }
       const remote=job.row.remote;
@@ -120,17 +150,41 @@ export class TaskQueue {
         if(!current())return;
         if(job.row.role==="patch"&&!job.patch)this.finish(job,"failed","No verified proposal. "+text);
         else this.finish(job,"complete",text);
-      }).catch(err=>{if(current())this.finish(job,"failed",String(err))});
+      }).catch(err=>{
+        if(!current())return;
+        if(err instanceof PlacementMiss&&remote?.automatic&&this.place){
+          job.previous=remote.name+" · "+remote.model+" · "+err.message;
+          if(err.needed){
+            job.minimum??=new Map();
+            job.minimum.set(remote.node,err.needed);
+          }
+          job.row={...job.row,remote:undefined,started:undefined,waiting:true,state:"queued",routing:job.previous};
+          this.notify();
+          this.pump();
+          return;
+        }
+        this.finish(job,"failed",String(err));
+      });
     }
+  }
+  local(id:string){
+    const job=this.get(id);
+    if(this.closed||!job.row.waiting||job.row.state!=="queued")return;
+    clearTimeout(job.retry);
+    job.row={...job.row,limit:{...job.row.limit,ms:this.timeout},waiting:false,remote:undefined,routing:"Local · "+job.row.routing};
+    this.notify();
+    this.pump();
   }
   move(id:string,next:Assignment){
     const job=this.get(id);
     if(this.closed||!job.row.remote||!pendingTask(job.row))return;
+    clearTimeout(job.retry);
     clearTimeout(job.timer);
     job.controller.abort();
     job.controller=new AbortController();
     job.patch=undefined;
-    job.row={...job.row,limit:{...job.row.limit,ms:next.timeoutMs??this.timeout},state:"queued",started:undefined,remote:{...next,attempt:job.row.remote.attempt+1}};
+    next={...next,reason:job.row.remote.name+" → "+next.name+" · "+next.reason};
+    job.row={...job.row,routing:next.reason,limit:{...job.row.limit,ms:next.timeoutMs??this.timeout},state:"queued",started:undefined,remote:{...next,attempt:job.row.remote.attempt+1}};
     this.notify();
     this.pump();
   }
@@ -184,13 +238,13 @@ export function queueTools(queue:TaskQueue):AgentTool[]{
     name:"background_task",readOnly:true,planAllowed:true,
     description:"Start independent read-only jobs and continue working. Role: search, analysis, review or patch (proposes one edit). DependsOn: earlier IDs. Use wait instead of polling. wait without Id joins all. Repeated status waits for the next completion. Results ordered by submission. Max "+queue.capacity+" per turn.",
     parameters:{type:"object",properties:{Action:{type:"string",enum:["start","status","wait","cancel"]},Role:{type:"string",enum:roles},
-      Name:nameParameter,Prompt:{type:"string"},Title:{type:"string",description:"Short task summary"},Id:{type:"string"},DependsOn:{type:"array",items:{type:"string"}}},required:["Action"]},
+      NeedsWorkspaceTools:{type:"boolean",description:"Set true when live workspace search or read tools are required. Remote workers only receive approved material."},Name:nameParameter,Prompt:{type:"string"},Title:{type:"string",description:"Short task summary"},Id:{type:"string"},DependsOn:{type:"array",items:{type:"string"}}},required:["Action"]},
     async execute(args){
       const id=String(args.Id??"")||undefined;
       switch(args.Action){
         case "start":{
           if(args.DependsOn!==undefined&&!Array.isArray(args.DependsOn))throw Error("Expected array of task IDs");
-          return "Started "+queue.start((args.Role??"search") as WorkerRole,String(args.Prompt??""),args.DependsOn as string[]|undefined,String(args.Title??""),assignedName(args));
+          return "Started "+queue.start((args.Role??"search") as WorkerRole,String(args.Prompt??""),args.DependsOn as string[]|undefined,String(args.Title??""),assignedName(args),args.NeedsWorkspaceTools===true);
         }
         case "cancel":if(!id)throw Error("Missing Id");queue.cancel(id);break;
         case "status": {

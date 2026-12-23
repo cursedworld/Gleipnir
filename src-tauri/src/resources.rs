@@ -21,7 +21,7 @@ pub struct Resources {
 }
 
 #[cfg(windows)]
-fn ram() -> Result<(u64, u64), String> {
+pub(crate) fn ram() -> Result<(u64, u64), String> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut info = MEMORYSTATUSEX::default();
     info.dwLength = std::mem::size_of_val(&info) as u32;
@@ -33,7 +33,7 @@ fn ram() -> Result<(u64, u64), String> {
 }
 
 #[cfg(not(windows))]
-fn ram() -> Result<(u64, u64), String> {
+pub(crate) fn ram() -> Result<(u64, u64), String> {
     let data = std::fs::read_to_string("/proc/meminfo").map_err(|e| e.to_string())?;
     let read = |name: &str| {
         data.lines()

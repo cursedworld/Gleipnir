@@ -56,7 +56,7 @@ test("mutual TLS, six independent nodes, deduplication and revocation",async t=>
     call.node=node;
     nodes.push(call);
   }
-  const input={prompt:"Пример",model:"mock",ms:process.arch==="riscv64"?180000:30000,tokens:80};
+  const input={prompt:"Пример",model:"mock",role:"analysis",ms:process.arch==="riscv64"?180000:30000,tokens:80};
   await Promise.all(nodes.map(n=>n("submit",{input})));
   for(let i=0;i<100&&peak<6;i++)await delay(20);
   assert.equal(peak,6);
@@ -84,6 +84,10 @@ test("mutual TLS, six independent nodes, deduplication and revocation",async t=>
   // A lost acknowledgement can lead to a retry after the original job finished.
   for(const n of nodes)assert.deepEqual(await n("submit",{input}),await n("status"));
   assert.equal(calls,6);
+  const rates=(await nodes[1]("info")).rates;
+  assert.ok(rates.some(r=>r.model==="mock"&&r.role==="analysis"&&r.rate>0));
+  await assert.rejects(call("submit",{id:randomUUID(),input:{...input,extraMiB:-1}}),/Invalid RAM/);
+  await assert.rejects(call("submit",{id:randomUUID(),input:{...input,extraMiB:1048576}}),/Low RAM/);
   const cli=()=>new Promise((resolve,reject)=>{
     const child=execFile(process.execPath,[fileURLToPath(new URL("./worker.mjs",import.meta.url)),"client",home],
       {windowsHide:true},(err,out)=>err?reject(err):resolve(out));

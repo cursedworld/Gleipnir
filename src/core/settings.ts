@@ -792,6 +792,8 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
     const rawCluster = parsed.cluster && typeof parsed.cluster === "object"
       ? {
           enabled: parsed.cluster.enabled === true,
+          automatic: parsed.cluster.automatic === true,
+          fallback: parsed.cluster.fallback==="local"?"local" as const:"wait" as const,
           nodes: Array.isArray(parsed.cluster.nodes)
             ? parsed.cluster.nodes
                 .filter((n): n is NonNullable<typeof n> => !!n && typeof n === "object" && typeof n.id === "string")
@@ -802,7 +804,11 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
                   tokens: clampInt(n.tokens, 1, 4096, 2048),
                   seconds: clampInt(n.seconds, 1, 600, 160),
                   paused: n.paused === true,
-                  projects: n.projects && typeof n.projects === "object" ? n.projects : {},
+                  projects: Object.fromEntries(Object.entries(n.projects??{}).filter(([,p])=>p&&
+                    Array.isArray(p.names)&&Array.isArray(p.roles)&&Array.isArray(p.files)).map(([k,p])=>[k,{...p,
+                    profiles:Array.isArray(p.profiles)?p.profiles.filter(m=>m&&typeof m.model==="string"&&
+                      ["analysis","patch","search","review"].includes(m.role)):[],
+                  }])),
                 }))
             : [],
         }

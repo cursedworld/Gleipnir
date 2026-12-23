@@ -1,4 +1,5 @@
 //! Explicit administrator operations. No raw shell or user-supplied SSH options.
+pub mod inference;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
@@ -365,6 +366,12 @@ pub async fn fleet_action(
         .map_err(|e| e.to_string())?
         .join("ssh-pins");
     match op.as_str() {
+        "rpcInstall" => {
+            let mut cmd = ssh(h, &dir)?;
+            cmd.args([&h.host, "python3 -I - ggml-rpc-server"]);
+            let source = include_str!("../../scripts/cluster/build_rpc.py").replace("\r\n", "\n");
+            Ok(json!({"text":run(cmd,Input::Text(source),5400).await?}))
+        }
         "installPlan" | "enginePlan" => {
             let action = if op == "enginePlan" {
                 "engine"

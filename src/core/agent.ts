@@ -1,3 +1,4 @@
+import {place} from "./placement";
 import { ShellInbox, type ShellJob } from "./shellInbox";
 import { assignment, chooseNode, remoteTask, type ClusterRuntime } from "./cluster";
 import { linux } from "./platform";
@@ -280,11 +281,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
   const readPool=opts.readPool ?? new RequestPool(()=>3);
   const cluster=opts.cluster;
+  const placement=cluster?.automatic?(job:import("./placement").Demand):import("./placement").Placement=>
+    place(cluster.nodes,opts.workspacePath,job,n=>({pending:queue?.pendingOn(n.id)??0,...cluster.health?.(n.id)}),cluster.fallback,cluster.ru):undefined;
   const target=(role:TaskRow["role"],name?:string):import("./cluster").ClusterNode|undefined=>
     cluster&&chooseNode(cluster.nodes,opts.workspacePath,role,name,n=>({
       pending:queue?.pendingOn(n.id)??0,...cluster.health?.(n.id)
     }));
-  const queue=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
+  const queue:TaskQueue|undefined=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
     async (row,prompt,signal,propose,notify,patches,onApproved)=>{
       if(row.remote&&cluster)return remoteTask(cluster,opts.bridge,opts.workspacePath,row,prompt,signal,propose,notify,patches,onApproved);
       const reads=new Map<string,string>();
@@ -321,9 +324,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const node=target(role,name);
       if(!node)return undefined;
       const live=cluster?.health?.(node.id).info;
-      return assignment({...node,slots:Math.min(node.slots,live?.slots??node.slots)});
+      return {...assignment({...node,slots:Math.min(node.slots,live?.slots??node.slots)}),reason:(name&&node.projects[projectKey(opts.workspacePath)]?.names.includes(name)?"Name · "+name:"Role · "+role)};
     },()=>Math.max(1,typeof opts.llm.slots==="function"?opts.llm.slots():2),
-    Math.max(6, Math.min(128,(cluster?.nodes.length??0)*2+2)));
+    Math.max(6, Math.min(128,(cluster?.nodes.length??0)*2+2)),placement);
   opts.bindQueue?.(queue);
   const inbox=opts.sharedInbox ?? (opts.isSubagent || (!opts.shellJobs && !opts.onShellJobs) ? undefined : new ShellInbox(opts.bridge,opts.conversationId,
     opts.turnId??crypto.randomUUID(),opts.shellJobs,opts.onShellJobs,opts.signal));
@@ -355,7 +358,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       memorySection: memSection,
       autoLearnEnabled: opts.autoLearnEnabled,
     }) + intelligence.guidance() + (queue ?
-      "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "") +
+      "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. Set NeedsWorkspaceTools=true for jobs that must search or read the live workspace. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "") +
     (cluster?.nodes.length ? "\nCluster workers are available through background_task. Send only the delegated task, no private data or history. Worker names assigned by the user: "+
       JSON.stringify(cluster.nodes.flatMap(n=>n.projects[projectKey(opts.workspacePath)]?.names??[])) : "");
 
@@ -398,7 +401,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       ? undefined
       : async ({ typeName, role, prompt, name }) => {
           const kind=/review|ревью|аудит/i.test(role)?"review":/analysis|анализ/i.test(role)?"analysis":"search";
-          if(queue&&typeName!=="self"&&target(kind,name)&&prompt.length<=6000){
+          if(queue&&typeName!=="self"&&prompt.length<=6000&&(placement?cluster?.nodes.length:target(kind,name))){
             let id:string|undefined;
             try{ id=queue.start(kind,prompt,[],role,name); }
             catch(err){ if(!/Task limit reached/.test(String(err))) throw err; }
