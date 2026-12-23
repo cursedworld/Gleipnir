@@ -70,21 +70,21 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
   return <section className="cluster-pane">
     <div className="cluster-line">
       <h3>{label("Вычислительные узлы","Compute nodes")}</h3>
-      <label><input type="checkbox" checked={value.enabled} onChange={e=>change({...value,enabled:e.target.checked})}/> {label("Включить Cluster","Enable Cluster")}</label>
+      <label><input type="checkbox" disabled={busy} checked={value.enabled} onChange={e=>change({...value,enabled:e.target.checked})}/> {label("Включить Cluster","Enable Cluster")}</label>
     </div>
     <small>{label("Доступ настраивается для текущего проекта. Перед каждой отправкой появится предпросмотр.","Permissions apply to this project. Preview every outgoing task.")}</small>
     <code>{root}</code>
     <section className="cluster-box">
-      <label><input type="checkbox" checked={!!value.automatic} onChange={e=>change({...value,automatic:e.target.checked})}/>
+      <label><input type="checkbox" disabled={busy} checked={!!value.automatic} onChange={e=>change({...value,automatic:e.target.checked})}/>
         {label("Автовыбор узла и модели","Automatic node and model selection")}</label>
       {value.automatic&&<>
         <small>{label("Имя закрепляет узел и основную модель. Для роли сравниваются разрешённые модели, RAM, контекст, загрузка, задержка, оценка качества и скорость. Инструменты проекта доступны локально.","A name pins the host and primary model. Roles compare allowed models by memory, context, load, latency, rating and throughput. Workspace tools stay local.")}</small>
-        <label><input type="checkbox" checked={value.fallback==="local"} onChange={e=>change({...value,fallback:e.target.checked?"local":"wait"})}/>
+        <label><input type="checkbox" disabled={busy} checked={value.fallback==="local"} onChange={e=>change({...value,fallback:e.target.checked?"local":"wait"})}/>
           {label("Если нет исполнителя для роли, выполнить локально. Иначе ждать до 90 секунд.","If no worker fits a role, run locally. Otherwise wait up to 90 seconds.")}</label>
       </>}
     </section>
     <InferenceLab draft={value} busy={busy} setBusy={v=>{setBusy(v);onBusyChange?.(v)}}/>
-    <FleetPanel nodes={value.nodes} select={(ip,invite)=>{addressSet(ip);codeSet(invite??"")}}/>
+    <FleetPanel nodes={value.nodes} onBusyChange={v=>{setBusy(v);onBusyChange?.(v)}} select={(ip,invite)=>{addressSet(ip);codeSet(invite??"")}}/>
     <details className="cluster-box"><summary>{label("Подключение Worker","Connect a Worker")}</summary>
       <p>{label("На другом ПК с Node.js 18+ и OpenSSL 3 укажи его адрес LAN или VPN и адрес уже настроенного API. Ссылки на загрузку в REQUIREMENTS.md рядом с worker.mjs. Файл worker.mjs находится в папке cluster приложения.","Use Node.js 18+ and OpenSSL 3 on the worker. Set its LAN or VPN address and existing API URL. See REQUIREMENTS.md for downloads. Find worker.mjs in the app’s cluster directory.")}</p>
       <pre>node worker.mjs doctor{"\n"}node worker.mjs init 192.168.1.20 9842 http://127.0.0.1:8092/v1{"\n"}node worker.mjs serve</pre>
@@ -123,8 +123,15 @@ function NodeCard({n,root,enabled,busy,update,remove,automatic}:{automatic:boole
   const limits=capacity(info);
   const issue=info && modelHealth(n,info);
   useEffect(()=>{
-    if(info && (n.slots>limits.slots || n.context>limits.context))
-      update({slots:Math.min(n.slots,limits.slots),context:Math.min(n.context,limits.context)});
+    if(!info)return;
+    const clampedCtx=Math.min(n.context,limits.context);
+    const profilesOver=Object.values(n.projects).some(p=>p.profiles?.some(m=>m.context>clampedCtx));
+    if(n.slots>limits.slots || n.context>limits.context || profilesOver){
+      const nextProjects=profilesOver
+        ? Object.fromEntries(Object.entries(n.projects).map(([k,p])=>[k,{...p,profiles:p.profiles?.map(m=>({...m,context:Math.min(m.context,clampedCtx)}))}]))
+        : n.projects;
+      update({slots:Math.min(n.slots,limits.slots),context:clampedCtx,projects:nextProjects});
+    }
   },[info,n.slots,n.context,limits.slots,limits.context]);
   useEffect(()=>{
     if(!enabled){report("");mark(false);set(undefined);return}
@@ -162,17 +169,17 @@ function NodeCard({n,root,enabled,busy,update,remove,automatic}:{automatic:boole
         <label key={field}>{title}<input className="text-input" type="number" min={min} max={max} value={Number.isFinite(n[field])&&n[field]>0?n[field]:""} onChange={e=>{const raw=e.target.value.trim();const v=raw===""?0:Number(raw);if(Number.isFinite(v))update({[field]:Math.min(max,Math.max(0,Math.floor(v)))});}} onBlur={()=>update({[field]:Math.max(Number.isFinite(n[field])?Math.floor(n[field]):min,min)})}/></label>)}
     </div>
     <div className="cluster-line">
-      <label><input type="checkbox" disabled={!root} checked={!!access} onChange={e=>{
+      <label><input type="checkbox" disabled={busy||!root} checked={!!access} onChange={e=>{
         const projects={...n.projects};
         if(e.target.checked)projects[key]={files:[],roles:[],names:[]};else delete projects[key];
         update({projects});
       }}/> {label("Доверять для этого проекта","Trust for this project")}</label>
-      <label><input type="checkbox" checked={n.paused} onChange={e=>update({paused:e.target.checked})}/> {label("Пауза","Pause")}</label>
+      <label><input type="checkbox" disabled={busy} checked={n.paused} onChange={e=>update({paused:e.target.checked})}/> {label("Пауза","Pause")}</label>
     </div>
     {access&&<>
-      <label><input type="checkbox" disabled={!direct} checked={!!direct&&access.rpcHost===direct.id}
+      <label><input type="checkbox" disabled={busy||!direct} checked={!!direct&&access.rpcHost===direct.id}
         onChange={e=>permission({rpcHost:e.target.checked?direct?.id:undefined})}/> {label("Разрешить эксперимент RPC для проекта · только доверенный ПК","Allow RPC experiment for this project · trusted PC only")}</label>
-      <div className="cluster-controls">{(["search","analysis","patch","review"] as const).map(role=><label key={role}><input type="checkbox" checked={access.roles.includes(role)}
+      <div className="cluster-controls">{(["search","analysis","patch","review"] as const).map(role=><label key={role}><input type="checkbox" disabled={busy} checked={access.roles.includes(role)}
         onChange={e=>permission({roles:e.target.checked?[...access.roles,role]:access.roles.filter(r=>r!==role)})}/> {t("workers."+role)}</label>)}</div>
       {automatic&&<details className="cluster-profiles">
         <summary>{label("Модели для ролей","Role models")} · {access.profiles?.length??0}</summary>
@@ -184,8 +191,9 @@ function NodeCard({n,root,enabled,busy,update,remove,automatic}:{automatic:boole
               {(["search","analysis","review","patch"] as const).map(r=><option key={r} value={r}>{t("workers."+r)}</option>)}</select></label>
             <label>Model ID<input className="text-input" list={n.id} maxLength={128} value={p.model} onChange={e=>patch({model:e.target.value})}/></label>
             {([["quality",label("Качество","Quality"),1,5],["context",label("Контекст","Context"),1024,n.context],["extraMiB","+ RAM · MiB",0,1048576]] as const).map(([k,title,min,max])=>
-              <label key={k}>{title}<input type="number" className="text-input" min={min} max={max} value={p[k]||""}
-                onChange={e=>patch({[k]:Number(e.target.value)})} onBlur={()=>patch({[k]:Math.max(min,Math.min(max,Math.floor(p[k])))})}/></label>)}
+              <label key={k}>{title}<input type="number" className="text-input" min={min} max={max} value={Number.isFinite(p[k])&&(min===0||p[k]>0)?p[k]:""}
+                onChange={e=>{const raw=e.target.value.trim();const v=raw===""?0:Number(raw);if(Number.isFinite(v))patch({[k]:Math.min(max,Math.max(0,Math.floor(v)))});}}
+                onBlur={()=>patch({[k]:Math.max(min,Math.min(max,Math.floor(Number.isFinite(p[k])?p[k]:min)))})}/></label>)}
             <button className="btn btn-xs" onClick={()=>permission({profiles:access.profiles!.filter((_,j)=>i!==j)})}>{label("Удалить","Remove")}</button>
           </div>
         })}

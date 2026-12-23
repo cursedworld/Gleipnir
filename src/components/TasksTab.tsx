@@ -5,9 +5,7 @@ import { continueShell, writeShell, useAppStore } from "../store/appStore";
 
 export const TasksTab: React.FC = () => {
   const { t } = useTranslation();
-  const all = useAppStore((s) => s.tasks);
   const jobs = useAppStore(s=>s.activeConversation.shellJobs)??[];
-  const tasks = all.filter(t=>jobs.some(j=>j.id===t.task_id));
   const workers = useWorkers();
   const chatId = useAppStore(s => s.activeConversation.id);
   const focus = useAppStore(s => s.workerFocus);
@@ -20,7 +18,7 @@ export const TasksTab: React.FC = () => {
         {t("workers.agents")} {active > 0 && <b>{active}</b>}
       </button>
       <button aria-pressed={!selected} onClick={() => useAppStore.setState({ workerFocus: undefined })}>
-        {t("workers.processes")} {tasks.some(task => task.running) && <b>{tasks.filter(task => task.running).length}</b>}
+        {t("workers.processes")} {jobs.some(j => j.state === "running") && <b>{jobs.filter(j => j.state === "running").length}</b>}
       </button>
     </div>}
     {selected ? <WorkersPanel workers={workers} selected={focus.key} /> : <Processes />}
@@ -28,14 +26,13 @@ export const TasksTab: React.FC = () => {
 };
 
 function Processes() {
-  const { t } = useTranslation();
-  const {i18n}=useTranslation();
+  const { t, i18n } = useTranslation();
   const ru=i18n.language.startsWith("ru");
   const all = useAppStore(s => s.tasks);
   const jobs = useAppStore(s=>s.activeConversation.shellJobs)??[];
   const [now,tick]=React.useState(Date.now);
   const [error,fail]=React.useState("");
-  const turn=useAppStore(s=>s.isRunning && s.activeConversation.uiItems.filter(i=>i.kind==="user").slice(-1)[0]?.id);
+  const turn=useAppStore(s=>s.isRunning && !s.reviewing && !s.cpuTune?.running && s.activeConversation.uiItems.filter(i=>i.kind==="user").slice(-1)[0]?.id);
   const running=jobs.some(j=>j.state==="running");
   useEffect(()=>{
     if(!running)return;
@@ -74,7 +71,7 @@ function Processes() {
           <div key={task.task_id} className="task-card">
             <div className="task-header">
               <span className={`tool-status ${task.running ? "run" : task.exit_code === 0 ? "ok" : "err"}`}>
-                {task.job.state==="unknown" ? (ru?"Исход неизвестен":"Unknown outcome") : task.running ? t("tasks.running") : `${t("tasks.exited")} (${task.exit_code})`}
+                {task.job.state==="unknown" ? (ru?"Исход неизвестен":"Unknown outcome") : task.running ? t("tasks.running") : `${t("tasks.exited")}${task.exit_code != null ? ` (${task.exit_code})` : ""}`}
               </span>
               <code className="truncate task-cmd" title={task.command}>
                 {task.command}

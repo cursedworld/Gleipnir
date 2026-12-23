@@ -72,7 +72,7 @@ export function CpuFields({
               <option value="local" disabled={!node}>
                 {text("Первый узел · ядра и память", "First node · CPU and RAM")}
               </option>
-              <option value="dual" disabled={!node || h.sockets !== 2 || h.domains?.length !== 2}>
+              <option value="dual" disabled={!node || h.sockets !== 2 || h.domains?.length !== 2 || h.logical < 2}>
                 {text("Два сокета · агент и помощник", "Two sockets · agent and worker")}
               </option>
             </>
@@ -108,7 +108,12 @@ export function CpuFields({
             className="text-input"
             type="number"
             min={0}
-            max={h ? cpuThreadLimit(h,o).max : undefined}
+            max={h ? Math.max(1, cpuThreadLimit(h,
+              (o.numa === "first" && !(h.firstMask && h.firstCores > 0)) ||
+              (o.numa === "dual" && !(h.domains?.length === 2 && h.sockets === 2 && h.logical >= 2))
+                ? { ...o, numa: "auto" }
+                : o,
+            ).max) : undefined}
             value={o.batchThreads || ""}
             placeholder={text("Как у генерации", "Match generation")}
             onChange={(e) => patch({ batchThreads: Number(e.target.value) })}

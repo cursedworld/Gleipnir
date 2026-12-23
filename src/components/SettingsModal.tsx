@@ -38,6 +38,7 @@ export const SettingsModal: React.FC = () => {
   const toggleSkill = useAppStore((s) => s.toggleSkill);
 
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const openedCpuRef = React.useRef<AppSettings["model"]["cpu"]>(settings.model.cpu);
   const [argsText, setArgsText] = useState(settings.model.scriptArgs.join(" "));
   const [rootsText, setRootsText] = useState(settings.skills.roots.join("\n"));
   const [saving, setSaving] = useState(false);
@@ -51,6 +52,7 @@ export const SettingsModal: React.FC = () => {
       setSaveError("");
       setSection(initialSection);
       setDraft(settings);
+      openedCpuRef.current = settings.model.cpu;
       setArgsText(settings.model.scriptArgs.join(" "));
       setRootsText(settings.skills.roots.join("\n"));
     }
@@ -130,6 +132,10 @@ export const SettingsModal: React.FC = () => {
       },
       model: {
         ...draft.model,
+        cpu:
+          JSON.stringify(draft.model.cpu) === JSON.stringify(openedCpuRef.current)
+            ? live.model.cpu
+            : draft.model.cpu,
         basaltModelPath: draft.model.basaltModelPath?.trim(),
         subagentMaxSteps: Math.max(
           5,

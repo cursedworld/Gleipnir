@@ -36,10 +36,10 @@ function ProjectChanges({ workspace }: { workspace: string }) {
   const editor = useRef<MonacoDiffEditor | null>(null);
   const draftKey = JSON.stringify([workspace,id,file?.path]);
   const draft = drafts.get(draftKey);
-  const stale = draft && draft.expected !== file?.expected;
   const current = items.find((s) => s.id === id);
   const available = changes.filter((c) => c.status === "ready");
   const canEdit = !!file && file.type === "modified" && file.status === "ready";
+  const stale = !!draft && (draft.expected !== file?.expected || !canEdit);
   const format = (s: Checkpoint) => [
     new Date(s.stamp).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),
     t(`changes.${s.kind}`), s.label,
@@ -54,6 +54,15 @@ function ProjectChanges({ workspace }: { workspace: string }) {
     setChanges([]);
     api.list().then((list) => {
       if (!active) return;
+      const validIds = new Set(list.map((s) => s.id));
+      for (const k of drafts.keys()) {
+        try {
+          const [ws, cid] = JSON.parse(k) as [string, string];
+          if (ws === workspace && !validIds.has(cid)) drafts.delete(k);
+        } catch {
+          drafts.delete(k);
+        }
+      }
       setItems(list);
       const match = list.find((s) => s.id === requested);
       if (requested && !match) {
@@ -231,8 +240,9 @@ function ProjectChanges({ workspace }: { workspace: string }) {
                       instance.getModifiedEditor().setPosition({lineNumber:Math.max(1,first.modifiedStartLineNumber),column:1});
                       return true;
                     };
+                    let ready: { dispose: () => void } | undefined;
                     if(!reveal()){
-                      const ready=instance.onDidUpdateDiff(()=>{if(reveal())ready.dispose();});
+                      ready=instance.onDidUpdateDiff(()=>{if(reveal()){ready?.dispose();ready=undefined;}});
                     }
                     const model = instance.getModifiedEditor().getModel();
                     const original = instance.getOriginalEditor().getModel();
@@ -246,6 +256,7 @@ function ProjectChanges({ workspace }: { workspace: string }) {
                     });
                     // Monaco must detach the widget before disposing either model.
                     instance.onDidDispose(() => {
+                      ready?.dispose();
                       watch?.dispose();
                       queueMicrotask(()=>{ model?.dispose(); original?.dispose(); });
                     });
@@ -259,10 +270,14 @@ function ProjectChanges({ workspace }: { workspace: string }) {
             </div>
             {dirty && !stale && <div className="snap-heading">
               <button className="btn btn-secondary btn-xs"
-                onClick={() => editor.current?.getModifiedEditor().setValue(preview?.after ?? "")}>
+                onClick={() => {
+                  drafts.delete(draftKey);
+                  setDirty(false);
+                  if (preview) editor.current?.getModifiedEditor().setValue(preview.after);
+                }}>
                 {t("app.cancel")}
               </button>
-              <button className="btn btn-primary btn-xs" disabled={running} onClick={() => void restore([file], true)}>
+              <button className="btn btn-primary btn-xs" disabled={running || !canEdit || !preview} onClick={() => void restore([file], true)}>
                 {t("changes.apply")}
               </button>
             </div>}

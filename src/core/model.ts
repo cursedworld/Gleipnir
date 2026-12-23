@@ -470,6 +470,20 @@ export class ModelManager {
     this.config = { ...this.config, ...config };
   }
 
+  resetForEndpointChange(): void {
+    this.probeRevision++;
+    this.checkPromise = null;
+    this.consecutiveFailures = 0;
+    this.startingSince = null;
+    this.emit({
+      state: "stopped",
+      modelId: null,
+      error: null,
+      launchedMaxContext: null,
+      launchedEcoMode: null,
+    });
+  }
+
   getSnapshot(): ModelStatusSnapshot {
     return { ...this.snapshot };
   }
@@ -662,11 +676,13 @@ export class ModelManager {
     if (this.listeningExit || !this.bridge.onModelExit) return;
     this.listeningExit = true;
     void this.bridge.onModelExit((ev) => {
-      if (this.managedPid!==null && ev.pid!==this.managedPid)return;
-      if ((this.startingSince !== null || this.snapshot.cpuWorker) && !this.transitioning) {
+      if (this.managedPid === -1) return;
+      if (this.managedPid !== null && ev.pid !== this.managedPid) return;
+      if ((this.startingSince !== null || this.snapshot.cpuWorker || (this.managedPid !== null && this.snapshot.state === "ready")) && !this.transitioning) {
         this.probeRevision++;
         this.checkPromise=null;
         this.startingSince = null;
+        this.managedPid = null;
         this.consecutiveFailures = 0;
         this.emit({
           state: "error",
@@ -814,13 +830,14 @@ export class ModelManager {
       }
 
       if (epoch !== this.epoch || this.startingSince === null || this.transitioning) return this.getSnapshot();
-      this.managedPid=null;
-      this.managedPid=binding
+      this.managedPid = -1;
+      this.managedPid = binding
         ? await this.bridge.modelStart(launchScript,launchArgs,config.writeLogs===true,binding)
         : await this.bridge.modelStart(launchScript,launchArgs,config.writeLogs===true);
       if (epoch === this.epoch && this.snapshot.state === "error") await this.bridge.modelStop();
     } catch (err) {
       this.startingSince = null;
+      this.managedPid = null;
       this.emit({
         state: "error",
         modelId: null,
@@ -847,9 +864,11 @@ export class ModelManager {
     try {
       await this.launchPromise;
       const worker=this.snapshot.cpuWorker;
+      const wasOwned = this.snapshot.launchedMaxContext !== null || this.managedPid !== null;
       const owned = await this.bridge.modelStop();
+      this.managedPid = null;
       // External servers remain available and are never stopped by port.
-      if (!owned) {
+      if (!owned && !wasOwned) {
         await this.runCheckNow({ forceImmediate: true });
         return;
       }
@@ -864,6 +883,16 @@ export class ModelManager {
         if (port > 0) {
           for (let attempt = 0; attempt < 16 && !(await this.bridge.cpuPortAvailable(port)); attempt++) {
             await new Promise((r) => setTimeout(r, 250));
+          }
+          if (!(await this.bridge.cpuPortAvailable(port))) {
+            this.emit({
+              state: "error",
+              modelId: null,
+              error: "CPU: port in use",
+              launchedMaxContext: null,
+              launchedEcoMode: null,
+            });
+            return;
           }
         }
       }

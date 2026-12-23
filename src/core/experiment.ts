@@ -20,7 +20,8 @@ export function authorizedPeers(hosts:FleetHost[],live:ClusterSettings|undefined
 }
 export function comparison(plan:Plan,mbps:number,peerCount:number){
   // An ideal shared link, one copy per independent worker versus one layer split.
-  const seconds=(mib:number)=>Math.ceil(mib*8*1048576/(Math.max(1,mbps)*1000000));
+  const rate=Number.isFinite(mbps)?Math.max(1,mbps):1;
+  const seconds=(mib:number)=>Math.ceil(mib*8*1048576/(rate*1000000));
   return {transferSeconds:seconds(plan.weightsMiB),independentCopies:peerCount+1,
     independentTransferSeconds:seconds(plan.layers*plan.weightsMiB/Math.max(1,plan.remote)*peerCount)};
 }
@@ -28,6 +29,7 @@ export function comparison(plan:Plan,mbps:number,peerCount:number){
 // Never include a project's granted files in this explicit, prompt-only comparison.
 export async function independent(bridge:HostBridge,root:string,nodes:ClusterNode[],prompt:string,
   signal:AbortSignal,runtime:Omit<ClusterRuntime,"nodes"|"record"|"resolveNode">){
+  if(!root.trim())throw Error("Cluster: analysis permission required");
   const key=projectKey(root);
   if(!prompt.trim()||!nodes.length||nodes.length>8||new Set(nodes.map(n=>n.id)).size!==nodes.length||
     nodes.some(n=>!n.projects[key]?.roles.includes("analysis")||n.paused||!n.model))

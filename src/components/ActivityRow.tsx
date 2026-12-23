@@ -42,11 +42,15 @@ export function commandSummary(item:Extract<ActionGroup["items"][number],{kind:"
   const mcp = /^mcp__(.+?)__(.+)$/.exec(item.name);
   const clean = (v:unknown)=>typeof v==="string"?v.replace(/_/g," "):"";
   if(mcp || item.name==="call_mcp_tool"){
-    const server = item.action?.servers?.[0] ?? mcp?.[1] ?? a.ServerName;
-    const tool = clean(a.ToolName ?? mcp?.[2]);
+    const rawServer = item.action?.servers?.[0] ?? mcp?.[1] ?? a.ServerName ?? a.server_name;
+    const server = typeof rawServer === "string" ? rawServer : "";
+    const tool = clean(a.ToolName ?? a.tool_name ?? mcp?.[2]);
     return {verb:"used",label:[server,tool].filter(Boolean).join(": ")||item.name};
   }
-  if(item.name==="run_command")return {verb:"ran",label:String(a.Description || a.CommandLine || item.name)};
+  if(item.name==="run_command"){
+    const desc = a.Description ?? a.description ?? a.CommandLine ?? a.command_line;
+    return {verb:"ran",label:typeof desc === "string" && desc ? desc : item.name};
+  }
   if(name && ["edit_file","edit_symbol","write_file","read_file"].includes(item.name)){
     return {verb:item.name==="read_file"?"readFile":item.name==="write_file"?"wrote":"edited",label:name,path};
   }
@@ -96,7 +100,7 @@ export const ActivityRow = memo(function ActivityRow({ group, onReview, renderCa
         {errors && <span className="activity-error">{t("chat.toolError")}</span>}
       </button>
         {lines && (lines.added > 0 || lines.removed > 0) && (
-          <button type="button" className="activity-counts" title={t("changes.review")}
+          <button type="button" className="activity-counts" title={checkpoint ? t("changes.review") : undefined}
             onClick={()=>{
               if(!checkpoint){setExpanded(true);return;}
               const full=group.activity.paths?.[0]?.replace(/\\/g,"/");

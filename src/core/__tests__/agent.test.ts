@@ -1107,3 +1107,57 @@ it("a silent ten minute build releases the model until its single exit event",as
     expect(listeners.size).toBe(0);
   }finally{vi.useRealTimers()}
 });
+
+it("preserves final-step answer when a detached job exits mid-stream and keeps research subagents local when cluster lacks search role",async()=>{
+  const {bridge}=createMemoryBridge();
+  const listeners=new Set<(e:{task_id:string;code:number})=>void>();
+  let running=true;
+  bridge.shellStart=async()=>"srv";
+  bridge.onShellExit=async cb=>{listeners.add(cb);return ()=>{listeners.delete(cb)}};
+  bridge.shellStatus=async()=>({task_id:"srv",running,exit_code:running?null:0,command:"vite",cwd:"",output:""});
+  let step=0;
+  const llm={
+    chatCompletion:async()=>{
+      step++;
+      if(step===1)return {content:"",reasoningContent:"",finishReason:"stop",metrics:{},usage:{promptTokens:1,completionTokens:1,totalTokens:2},
+        toolCalls:[{id:"c1",name:"run_command",argumentsRaw:JSON.stringify({CommandLine:"vite",WaitMsBeforeAsync:50})}]};
+      running=false;
+      for(const cb of listeners)cb({task_id:"srv",code:0});
+      await Promise.resolve();
+      return {content:"Final verified summary",reasoningContent:"",finishReason:"stop",metrics:{},usage:{promptTokens:1,completionTokens:1,totalTokens:2},toolCalls:[]};
+    },
+  };
+  const out=await runAgent({bridge,llm:llm as never,shellJobs:[],turnId:"t-final",conversationId:"chat",baseUrl:"http://test",
+    workspacePath:"E:\\ws",artifactsDir:"E:\\art",model:"fake",mode:"auto",executionPolicy:"turbo",maxSteps:2,
+    messages:[{role:"user",content:"start server and summarize"}]});
+  expect(out.finalText).toBe("Final verified summary");
+
+  const seenEvents:string[]=[];
+  let subStep=0;
+  const subLlm={
+    chatCompletion:async(req:{messages:{content:string}[]})=>{
+      const txt=JSON.stringify(req.messages);
+      if(txt.includes("Subagent Role: explorer")){
+        return {content:"local research report",reasoningContent:"",finishReason:"stop",metrics:{},usage:{promptTokens:1,completionTokens:1,totalTokens:2},toolCalls:[]};
+      }
+      subStep++;
+      if(subStep===1)return {content:"",reasoningContent:"",finishReason:"stop",metrics:{},usage:{promptTokens:1,completionTokens:1,totalTokens:2},
+        toolCalls:[{id:"s1",name:"invoke_subagent",argumentsRaw:JSON.stringify({TypeName:"research",Role:"explorer",Prompt:"inspect code"})}]};
+      return {content:"parent done",reasoningContent:"",finishReason:"stop",metrics:{},usage:{promptTokens:1,completionTokens:1,totalTokens:2},toolCalls:[]};
+    },
+  };
+  const res=await runAgent({
+    bridge,llm:subLlm as never,baseUrl:"http://test",workspacePath:"E:\\ws",artifactsDir:"E:\\art",
+    conversationId:"chat",model:"fake",mode:"auto",executionPolicy:"turbo",maxSteps:4,
+    messages:[{role:"user",content:"explore"}],
+    onEvent:ev=>{seenEvents.push(ev.type)},
+    cluster:{
+      automatic:true,fallback:"wait",ru:false,
+      nodes:[{id:"n1",name:"rev",address:"127.0.0.1:9842",model:"m",paused:false,slots:1,context:8192,tokens:512,seconds:60,
+        projects:{"e:/ws":{roles:["review"],names:[],files:[]}}}],
+      authorize:()=>true,approve:async()=>true,record:()=>{},
+    },
+  });
+  expect(res.finalText).toBe("parent done");
+  expect(seenEvents).toContain("subagent-start");
+});

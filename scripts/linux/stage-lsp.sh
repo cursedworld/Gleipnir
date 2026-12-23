@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-case "$1" in
+case "${1:-}" in
   src-tauri/target/release|src-tauri/target/riscv64gc-unknown-linux-gnu/release) ;;
   *) echo "Unexpected LSP build directory" >&2; exit 1 ;;
 esac

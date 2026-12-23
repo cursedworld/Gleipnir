@@ -1,6 +1,7 @@
 """Install a matched CPU-only RPC component. Builds only, never runs the backend."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import shutil
 import sys
@@ -27,9 +28,22 @@ def build(component):
     if component not in ("llama-server", "ggml-rpc-server"):
         raise ValueError("invalid target")
     cmake = cmake_binary()
-    root = Path.home() / ".gleipnir-rpc" / REV
+    parent = Path.home() / ".gleipnir-rpc"
+    root = parent / REV
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        try:
+            os.chmod(parent, 0o700)
+        except OSError:
+            pass
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     exe = component + (".exe" if os.name == "nt" else "")
+    def handle_stop(signum, frame):
+        raise SystemExit(130)
+    for sig_name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, handle_stop)
     with tempfile.TemporaryDirectory(dir=root) as stage:
         def run(*args):
             subprocess.run(args, cwd=stage, check=True, stdin=subprocess.DEVNULL)
@@ -52,4 +66,6 @@ def build(component):
         print(root / exe)
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("Usage: build_rpc.py <llama-server|ggml-rpc-server>")
     build(sys.argv[1])

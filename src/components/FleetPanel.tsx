@@ -11,7 +11,7 @@ function defaults(list:FleetHost[]):FleetHost {
   return {id:crypto.randomUUID(),host:"",user:"",name:"",port:22,local,worker:9842,mac:"",reverse:false,compute:false,key:"",fingerprint:""};
 }
 
-export function FleetPanel({nodes,select}:{nodes:ClusterNode[];select:(ip:string,invite?:string)=>void}){
+export function FleetPanel({nodes,select,onBusyChange}:{nodes:ClusterNode[];select:(ip:string,invite?:string)=>void;onBusyChange?:(busy:boolean)=>void}){
   const {i18n}=useTranslation();
   const l=(ru:string,en:string)=>i18n.language.startsWith("ru")?ru:en;
   const hosts=useAppStore(s=>s.settings.fleet)??[];
@@ -20,6 +20,7 @@ export function FleetPanel({nodes,select}:{nodes:ClusterNode[];select:(ip:string
   const [picked,pick]=useState<string[]>([]);
   const [error,fail]=useState("");
   const [adding,spin]=useState(false);
+  const [working,setWorking]=useState(false);
   const [project,setProject]=useState("project");
   const chosen=hosts.filter(h=>picked.includes(h.id));
   const update=async(fleet:FleetHost[])=>{
@@ -49,9 +50,10 @@ export function FleetPanel({nodes,select}:{nodes:ClusterNode[];select:(ip:string
     autostart:l("При старте пользовательского systemd будут запущены Worker и выбранная модель. Отмена через «Снять автозапуск».","User systemd will launch Worker and the selected model. Revert with Disable autostart."),
   };
   async function add(){
-    spin(true);fail("");
+    if(adding||working)return;
+    spin(true);onBusyChange?.(true);fail("");
     try{
-      const h={...draft,host:draft.host.trim(),user:draft.user.trim(),name:draft.name.trim()||draft.host.trim()};
+      const h={...draft,host:draft.host.trim(),user:draft.user.trim(),name:draft.name.trim()||draft.host.trim(),mac:draft.mac.trim()};
       validateHost(h,hosts);
       if(!h.reverse){
         const {key,fingerprint}=await callFleet(h,"scan");
@@ -66,10 +68,11 @@ export function FleetPanel({nodes,select}:{nodes:ClusterNode[];select:(ip:string
       await update([...live,h]);
       set(defaults([...live,h]));
     }catch(e){fail(String(e))}
-    finally{spin(false)}
+    finally{spin(false);onBusyChange?.(false)}
   }
   async function execute(op:Operation,list:FleetHost[]){
-    fail("");
+    if(working)return;
+    fail("");setWorking(true);onBusyChange?.(true);
     try{
       if(!list.length||list.some(h=>state[h.id]?.busy))throw Error("Busy");
       const job=["test","build","index"].includes(op);
@@ -114,24 +117,29 @@ export function FleetPanel({nodes,select}:{nodes:ClusterNode[];select:(ip:string
         }catch(e){fail(h.name+" · "+String(e).slice(-600))}
       });
     }catch(e){fail(String(e))}
+    finally{setWorking(false);onBusyChange?.(false)}
   }
   async function remove(h:FleetHost){
+    if(working)return;
     if(!await ask(l("Забыть настройки SSH? Службы и доступ Worker сохранятся. Для отзыва используй карточку Worker.","Forget SSH settings? Services and Worker trust remain. Use the Worker card to revoke access.")))return;
-    if(!h.reverse&&!h.compute)await control(h,"disconnect","SSH");
-    await update((useAppStore.getState().settings.fleet??[]).filter(x=>x.id!==h.id));
-    pick(picked.filter(id=>id!==h.id));
+    setWorking(true);onBusyChange?.(true);
+    try{
+      if(!h.reverse&&!h.compute)await control(h,"disconnect","SSH");
+      await update((useAppStore.getState().settings.fleet??[]).filter(x=>x.id!==h.id));
+      pick(prev=>prev.filter(id=>id!==h.id));
+    }finally{setWorking(false);onBusyChange?.(false)}
   }
   function buttons(list:FleetHost[],ops:Operation[]){
     return <div className="cluster-controls">{ops.map(op=><button key={op} type="button"
-      disabled={!list.length||list.some(h=>!!state[h.id]?.busy)}
+      disabled={working||!list.length||list.some(h=>!!state[h.id]?.busy)}
       className={"btn btn-xs "+(op==="modelStart"||op==="autostart"?"btn-danger":"btn-secondary")}
       onClick={()=>void execute(op,list)}>{names[op]}</button>)}</div>
   }
   const direct:Operation[]=["diagnose","connect","disconnect","start","stop","install"];
   const jobs:Operation[]=["index","test","build"];
   const group:Operation[]=chosen.some(h=>h.reverse)?["wake"]:chosen.every(h=>h.compute)?
-    ["diagnose",...jobs,"wake"]:chosen.some(h=>h.compute)?["diagnose","wake"]:
-    [...direct,"engine","upload","modelStart","modelStop","wake"];
+    ["diagnose","dependencies",...jobs,"wake"]:chosen.some(h=>h.compute)?["diagnose","dependencies","wake"]:
+    [...direct,"dependencies","engine","upload","modelStart","modelStop","wake"];
   return <section className="cluster-box fleet">
     <div className="cluster-line"><strong>Supercluster · SSH</strong><small>{hosts.length} {l("хостов","hosts")}</small></div>
     <small>{l("Действия SSH и добавление хостов применяются сразу. Права Worker сохраняются отдельно. Для прямого подключения используй ключ в SSH-агенте.","SSH actions and host changes apply immediately. Worker permissions are saved separately. Use a key in your SSH agent.")}</small>
@@ -143,8 +151,8 @@ export function FleetPanel({nodes,select}:{nodes:ClusterNode[];select:(ip:string
       <div className="fleet-grid">{(["name","host","user","port","local","worker","mac"] as const).map(k=>{
         const num=typeof draft[k]==="number";
         const titles={name:l("Имя","Name"),host:draft.reverse?l("Адрес координатора","Coordinator address"):"Linux · IP / DNS",user:"SSH user",port:"SSH port",local:"127.0.0.1 · "+l("туннель","tunnel"),worker:"Worker port",mac:"MAC · Wake-on-LAN"};
-        return <label key={k}>{titles[k]}<input className="text-input" type={num?"number":"text"} value={draft[k]}
-          onChange={e=>set({...draft,[k]:num?Number(e.target.value):e.target.value})}/></label>
+        return <label key={k}>{titles[k]}<input className="text-input" type={num?"number":"text"} value={num?(draft[k]||""):draft[k]}
+          onChange={e=>set({...draft,[k]:num?(e.target.value.trim()===""?0:Number(e.target.value)):e.target.value})}/></label>
       })}</div>
       <button className="btn btn-primary btn-xs" disabled={adding} onClick={()=>void add()}>{draft.reverse?l("Добавить","Add"):l("Сверить отпечаток","Verify fingerprint")}</button>
     </details>
@@ -162,7 +170,7 @@ export function FleetPanel({nodes,select}:{nodes:ClusterNode[];select:(ip:string
           <pre>node worker.mjs reverse {h.user}@{h.host} {h.local} {h.port}</pre>
           <button className="btn btn-secondary btn-xs" onClick={()=>select(address(h))}>{l("Подставить адрес","Use address")}</button></>:
           <><small>{h.fingerprint}</small>
-          {h.compute?buttons([h],["diagnose",...jobs]):<>
+          {h.compute?buttons([h],["diagnose","dependencies",...jobs]):<>
             {buttons([h],direct)}
             {buttons([h],["dependencies","engine","upload","rollback","rollbackEngine","rollbackModel"])}
             {buttons([h],["modelStart","modelStop","autostart","disableAuto"])}

@@ -17,6 +17,18 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, String>;
 static CURRENT: Mutex<Option<(String, oneshot::Sender<()>)>> = Mutex::new(None);
+#[cfg(unix)]
+static ACTIVE_PID: Mutex<Option<u32>> = Mutex::new(None);
+
+pub fn stop_sync() {
+    if let Some((_, tx)) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = tx.send(());
+    }
+    #[cfg(unix)]
+    if let Some(pid) = ACTIVE_PID.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        crate::shell::kill_process_tree(pid);
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Query {
@@ -84,7 +96,20 @@ pub(crate) fn program(name: &str) -> Result<PathBuf> {
             }
             paths
         })
-        .find(|p| p.is_file())
+        .find(|p| {
+            if !p.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        })
         .ok_or_else(|| {
             format!("Install {exe} on PATH to use this LSP server. Use project_search instead.")
         })
@@ -105,7 +130,7 @@ async fn exchange(
     text: String,
     language: &str,
     options: Value,
-) -> Result<Value> {
+) -> Result<(Value, bool)> {
     let root_uri = uri(root)?;
     let file_uri = uri(file)?;
     let folder = json!({"uri":root_uri,"name":"workspace"});
@@ -115,13 +140,14 @@ async fn exchange(
         "initializationOptions":options
     }})).await?;
     let mut initialized = false;
-    // Some servers publish an empty syntax pass before semantic diagnostics.
+    let mut pull_diagnostics = false;
+    // Some push-only servers publish an empty syntax pass before semantic diagnostics.
     let mut quiet_until = None;
     loop {
         let msg = if let Some(until) = quiet_until {
             match tokio::time::timeout_at(until, frame(input)).await {
                 Ok(result) => result?,
-                Err(_) => return Ok(json!([])),
+                Err(_) => return Ok((json!([]), true)),
             }
         } else {
             frame(input).await?
@@ -149,6 +175,7 @@ async fn exchange(
                 }
                 send(out, response).await?;
             } else if initialized
+                && !pull_diagnostics
                 && request.operation == "diagnostics"
                 && method == "textDocument/publishDiagnostics"
                 && msg["params"]["uri"].as_str().is_some_and(|v| {
@@ -165,11 +192,11 @@ async fn exchange(
                     .is_some_and(Vec::is_empty)
                 {
                     quiet_until.get_or_insert_with(|| {
-                        tokio::time::Instant::now() + Duration::from_millis(900)
+                        tokio::time::Instant::now() + Duration::from_millis(1200)
                     });
                     continue;
                 }
-                return Ok(msg["params"]["diagnostics"].clone());
+                return Ok((msg["params"]["diagnostics"].clone(), false));
             }
             continue;
         }
@@ -190,6 +217,8 @@ async fn exchange(
                     if !msg["result"]["capabilities"]["diagnosticProvider"].is_object() {
                         continue;
                     }
+                    pull_diagnostics = true;
+                    quiet_until = None;
                     "textDocument/diagnostic".to_string()
                 } else {
                     params["position"] = json!({"line":request.line.unwrap()-1,"character":request.character.unwrap()-1});
@@ -204,7 +233,7 @@ async fn exchange(
                 )
                 .await?;
             }
-            Some(2) => return Ok(msg["result"].clone()),
+            Some(2) => return Ok((msg["result"].clone(), false)),
             _ => (),
         }
     }
@@ -286,9 +315,18 @@ async fn query(q: Query, resources: &Path) -> Result<Value> {
     impl Drop for Group {
         fn drop(&mut self) {
             if let Some(id) = self.0 {
+                let mut active = ACTIVE_PID.lock().unwrap_or_else(|e| e.into_inner());
+                if *active == Some(id) {
+                    *active = None;
+                }
+                drop(active);
                 crate::shell::kill_process_tree(id);
             }
         }
+    }
+    #[cfg(unix)]
+    if let Some(id) = child.id() {
+        *ACTIVE_PID.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
     }
     #[cfg(unix)]
     let _group = Group(child.id());
@@ -305,18 +343,22 @@ async fn query(q: Query, resources: &Path) -> Result<Value> {
         options,
     )
     .await;
-    let _ = timeout(Duration::from_millis(500), async {
-        send(
-            &mut output,
-            json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}),
-        )
-        .await?;
-        while frame(&mut input).await?["id"] != 3 {}
-        send(&mut output, json!({"jsonrpc":"2.0","method":"exit"})).await?;
-        child.wait().await.map_err(|e| e.to_string())
-    })
-    .await;
-    result
+    if let Ok((_, false)) = &result {
+        let _ = timeout(Duration::from_millis(500), async {
+            send(
+                &mut output,
+                json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}),
+            )
+            .await?;
+            while frame(&mut input).await?["id"] != 3 {}
+            send(&mut output, json!({"jsonrpc":"2.0","method":"exit"})).await?;
+            child.wait().await.map_err(|e| e.to_string())
+        })
+        .await;
+    } else {
+        let _ = child.start_kill();
+    }
+    result.map(|(v, _)| v)
 }
 
 #[tauri::command]

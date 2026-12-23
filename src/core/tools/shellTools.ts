@@ -128,6 +128,10 @@ export function createShellTools(): AgentTool[] {
         }
 
         const status = await ctx.bridge.shellStatus(targetTaskId);
+        if (ctx.signal?.aborted) {
+          if (status.running) await ctx.bridge.shellKill(targetTaskId).catch(() => {});
+          throw Error("Command cancelled");
+        }
         if (!status.running || exitedCode !== null) {
           return `Exit code: ${status.exit_code ?? exitedCode ?? -1}\n${status.output}`;
         }
@@ -146,7 +150,7 @@ export function createShellTools(): AgentTool[] {
 
   const manageTaskTool: AgentTool = {
     name: "manage_task",
-    description: "Inspect or control background shell tasks: list, status, kill, or send_input. Use status with TaskId. Unchanged polls wait up to 30s for exit. Do independent work first.",
+    description: "Inspect or control background shell tasks: list, status, kill, or send_input. Finite commands deliver completion automatically — never poll them; use manage_task for servers, interactive input, or cancellation.",
     readOnly: false,
     planAllowed: false,
     parameters: {
@@ -188,6 +192,7 @@ export function createShellTools(): AgentTool[] {
         return { pendingPoll, text: `TaskId: ${st.task_id}\nRunning: ${st.running}\nExit code: ${st.exit_code}\nOutput:\n${output}` };
       }
       if (action === "kill") {
+        ctx.shellInbox?.markKilled(taskId);
         await ctx.bridge.shellKill(taskId);
         return `Killed task ${taskId}.`;
       }

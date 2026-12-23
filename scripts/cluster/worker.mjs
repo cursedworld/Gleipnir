@@ -111,7 +111,7 @@ async function sensors(){
 // Only keep completion text and counters. Never execute upstream tool calls.
 async function streamResult(body,job){
   const decoder=new TextDecoder();
-  let text="",buffer="",usage,done=false,truncated=false,bytes=0;
+  let text="",buffer="",usage,timings,done=false,truncated=false,bytes=0;
   const line=s=>{
     if(!s.startsWith("data:"))return;
     const json=s.slice(5).trim();
@@ -119,6 +119,7 @@ async function streamResult(body,job){
     if(!json)return;
     const event=JSON.parse(json);
     if(event.usage)usage=event.usage;
+    if(event.timings)timings=event.timings;
     const choice=event.choices?.[0];
     if(choice?.finish_reason){
       done=true;
@@ -140,14 +141,20 @@ async function streamResult(body,job){
   line(buffer+decoder.decode());
   check(done,"Incomplete stream");
   check(!truncated,"Response truncated at token limit");
-  return {choices:[{message:{content:text}}],usage};
+  return {choices:[{message:{content:text}}],usage,timings};
 }
 
 async function backend(cfg,payload,signal,job){
   const url=cfg.api+(payload?"/chat/completions":"/models");
-  const res=await fetch(url,{method:payload?"POST":"GET",redirect:"error",signal,
+  const sendReq=async bodyObj=>fetch(url,{method:bodyObj?"POST":"GET",redirect:"error",signal,
     headers:{"Content-Type":"application/json",...(process.env.GLEIPNIR_WORKER_API_KEY?{Authorization:"Bearer "+process.env.GLEIPNIR_WORKER_API_KEY}:{})},
-    body:payload?JSON.stringify(payload):undefined});
+    body:bodyObj?JSON.stringify(bodyObj):undefined});
+  let res=await sendReq(payload);
+  if((res.status===400||res.status===422)&&payload?.stream_options){
+    void res.body?.cancel().catch(()=>{});
+    const {stream_options:_ignored,...fallback}=payload;
+    res=await sendReq(fallback);
+  }
   if(!res.ok||!res.body){
     void res.body?.cancel().catch(()=>{});
     throw Error("Backend HTTP "+res.status);
@@ -225,7 +232,7 @@ export function serve(){
       const peer=req.socket.getPeerCertificate();
       const trustedOwner=owner();
       const authed=!!(req.socket.authorized&&peer.raw&&trustedOwner&&hash(peer.raw)===trustedOwner);
-      const q=await bounded(req,trustedOwner&&!authed?1024:maxBytes);
+      const q=await bounded(req,!authed?1024:maxBytes);
       check(owner()===trustedOwner,"Access denied");
       check(q.version===version,"Protocol mismatch");
       if(q.op==="pair"){
@@ -252,7 +259,7 @@ export function serve(){
         return send({name:os.hostname(),models:list,apiError,waitStatus:true,...telemetry(),...processor(),
           ...memory(),gpu,lastRate,rates:[...rates.values()],slots:cfg.slots,active:active().length,context:cfg.context,tools:false,paused:paused(),reserve:cfg.reserveMiB});
       }
-      if(q.op==="revoke"){revoke();return send({ok:true})}
+      if(q.op==="revoke"){revoke();rates.clear();lastRate=null;return send({ok:true})}
       check(/^[a-f0-9-]{36}$/.test(q.id),"Invalid task");
       const prev=jobs.get(q.id);
       if(prev)check(prev.owner===identity,"Access denied");
@@ -278,14 +285,17 @@ export function serve(){
       check(jobs.size<128&&active().length<cfg.slots,"Busy");
       const headroom=input.extraMiB??0;
       check(limit(headroom,0,1048576),"Invalid RAM requirement");
-      check(memory().free>=cfg.reserveMiB+headroom,"Low RAM");
-      check(typeof input.model==="string"&&input.model.length<=128&&typeof input.prompt==="string"&&limit(input.tokens,1,4096)&&limit(input.ms,1000,600000),"Invalid task");
+      const committed=active().reduce((sum,item)=>sum+(item.extraMiB||0),0);
+      check(memory().free>=cfg.reserveMiB+committed+headroom,"Low RAM");
+      check(typeof input.model==="string"&&input.model.length>0&&input.model.length<=128&&typeof input.prompt==="string"&&limit(input.tokens,1,4096)&&limit(input.ms,1000,600000),"Invalid task");
       check(input.prompt.length/2+input.tokens<=cfg.context,"Context limit");
       const started=Date.now();
-      const j={owner:identity,digest,state:"running",control:new AbortController(),deadline:Date.now()+input.ms};
+      const j={owner:identity,digest,extraMiB:headroom,state:"running",control:new AbortController(),deadline:Date.now()+input.ms};
       jobs.set(q.id,j);
       send({state:j.state});
-      void backend(cfg,{messages:[{role:"user",content:input.prompt}],model:input.model,max_tokens:input.tokens,stream:!!cfg.stream},j.control.signal,j)
+      const reqPayload={messages:[{role:"user",content:input.prompt}],model:input.model,max_tokens:input.tokens,stream:!!cfg.stream,
+        ...(cfg.stream?{stream_options:{include_usage:true}}:{})};
+      void backend(cfg,reqPayload,j.control.signal,j)
         .then(data=>{
           if(j.state!=="running")return;
           if(j.deadline<=Date.now())return stop(j,"Expired");
@@ -294,7 +304,14 @@ export function serve(){
           const text=data.choices?.[0]?.message?.content;
           check(typeof text==="string"&&text.trim()&&text.length<=64000,"Empty or oversized response");
           j.result={text,usage:data.usage&&{prompt_tokens:data.usage.prompt_tokens,completion_tokens:data.usage.completion_tokens}};
-          lastRate=Number.isSafeInteger(data.usage?.completion_tokens)?Math.round(10000*data.usage.completion_tokens/Math.max(1,Date.now()-started))/10:null;
+          const elapsed=Math.max(1,Date.now()-started);
+          const counted=Number.isSafeInteger(data.usage?.completion_tokens)&&data.usage.completion_tokens>0
+            ? data.usage.completion_tokens
+            : (Number.isFinite(j.generated)&&j.generated>0?j.generated:0);
+          const timedRate=typeof data.timings?.predicted_per_second==="number"&&Number.isFinite(data.timings.predicted_per_second)&&data.timings.predicted_per_second>0
+            ? Math.round(data.timings.predicted_per_second*10)/10
+            : null;
+          lastRate=counted>0?Math.round(10000*counted/elapsed)/10:timedRate;
           if(lastRate>0&&["search","analysis","review","patch"].includes(input.role)){
             const key=JSON.stringify([input.role,input.model]);
             const rate=Math.round((rates.has(key)?rates.get(key).rate*.7+lastRate*.3:lastRate)*10)/10;

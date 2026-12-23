@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -24,17 +25,49 @@ def free_mib():
                 value = limit.read_text().strip()
                 if value.isdigit():
                     used = int((directory / "memory.current").read_text())
-                    available = min(available, (int(value) - used) // 1048576)
+                    inactive = 0
+                    stat = directory / "memory.stat"
+                    if stat.is_file():
+                        for row in stat.read_text().splitlines():
+                            if row.startswith("inactive_file "):
+                                parts = row.split()
+                                if len(parts) >= 2 and parts[1].isdigit():
+                                    inactive = int(parts[1])
+                                break
+                    effective = max(0, used - inactive)
+                    available = min(available, max(0, int(value) - effective) // 1048576)
             directory = directory.parent
     return available
 
 def listening(pid, port):
-    sockets = {os.readlink(p) for p in Path("/proc/%d/fd" % pid).iterdir() if p.is_symlink()}
+    try:
+        sockets = {os.readlink(p) for p in Path("/proc/%d/fd" % pid).iterdir() if p.is_symlink()}
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return False
     for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
         row = line.split()
-        if row[1] == "0100007F:%04X" % port and row[3] == "0A" and "socket:[%s]" % row[9] in sockets:
+        if len(row) >= 10 and row[1] == "0100007F:%04X" % port and row[3] == "0A" and "socket:[%s]" % row[9] in sockets:
             return True
     return False
+
+def child_pids(parent_pid):
+    try:
+        kids = Path("/proc/%d/task/%d/children" % (parent_pid, parent_pid)).read_text().split()
+        return [int(k) for k in kids if k.isdigit()]
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        pass
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+            rest = stat.rsplit(")", 1)[1].split()
+            if len(rest) >= 2 and int(rest[1]) == parent_pid:
+                found.append(int(entry.name))
+        except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError, ValueError):
+            continue
+    return found
 
 def serve(port, required):
     binary = Path.home() / ".gleipnir-rpc" / REV / "ggml-rpc-server"
@@ -42,6 +75,12 @@ def serve(port, required):
         sys.exit("RPC component missing")
     if free_mib() < required:
         sys.exit("Insufficient peer RAM")
+    def handle_stop(signum, frame):
+        raise SystemExit(0)
+    for sig_name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, handle_stop)
     # The SSH input stays open for the lifetime of the request. A lost link also
     # has a hard deadline, even if sshd hasn't noticed the disconnect yet.
     child = subprocess.Popen(["timeout", "-k", "5", "1260", str(binary), "--host", "127.0.0.1",
@@ -52,12 +91,11 @@ def serve(port, required):
         for _ in range(120):
             if child.poll() is not None:
                 sys.exit("RPC peer failed to start")
-            try:
-                kids = Path("/proc/%d/task/%d/children" % (child.pid, child.pid)).read_text().split()
-                if kids and listening(int(kids[0]), port):
-                    break
-            except FileNotFoundError:
-                pass
+            kids = child_pids(child.pid)
+            if any(listening(kid, port) for kid in kids):
+                break
+            if select.select([sys.stdin], [], [], 0)[0]:
+                return
             time.sleep(.05)
         else:
             sys.exit("No RPC listener")
@@ -71,8 +109,15 @@ def serve(port, required):
             try:
                 child.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                os.killpg(child.pid, 9)
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, AttributeError):
+                    child.kill()
                 child.wait()
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, AttributeError):
+            pass
 
 if __name__ == "__main__":
     serve(int(sys.argv[1]), int(sys.argv[2]))

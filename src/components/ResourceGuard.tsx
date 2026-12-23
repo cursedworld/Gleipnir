@@ -38,10 +38,14 @@ export function ResourceGuard() {
   const threshold = vramThreshold(model);
   const critical = resources && criticalMemory(resources, managed && threshold > 0,cpu?cpuReserve(model):1024);
   useEffect(() => { void refresh(); }, [refresh]);
+  const cpuTuning = useAppStore((s) => !!s.cpuTune?.running);
   const change = async (patch: Partial<typeof model>) => {
     const { settings, updateSettings } = useAppStore.getState();
     await updateSettings({ ...settings, model: { ...settings.model, ...patch } });
     void refresh();
+  };
+  const safeChange = (patch: Partial<typeof model>) => {
+    void change(patch).catch(() => {});
   };
   const label = (n: number) => n % 1024 ? `${n} MiB` : `${n / 1024} GiB`;
   const presets = [...new Set([...VRAM_PRESETS, reserve])].sort((a, b) => a - b);
@@ -72,7 +76,7 @@ export function ResourceGuard() {
               {!gpu ? (
                 <label className="guard-min">
                   {t(cpu?"cpu.reserve":"guard.min")}
-                  <select value={minRam} onChange={(e) => void change(cpu
+                  <select disabled={cpuTuning} value={minRam} onChange={(e) => safeChange(cpu
                     ? {cpu:{...model.cpu??{numa:"auto",threads:0},reserveMiB:Number(e.target.value)}}
                     : {minRamMiB:Number(e.target.value)})}>
                     {[2, 4, 6, 8, 12, 16, 24, 32].map((n) =>
@@ -82,13 +86,13 @@ export function ResourceGuard() {
               ) : managed && (
                 <label className="guard-min">
                   {t("guard.min")}
-                  <select value={model.minVramMiB ?? "linked"}
+                  <select disabled={cpuTuning} value={model.minVramMiB ?? "linked"}
                     onChange={(e) => {
                       const choice = e.target.value;
-                      if (choice === "linked") void change({ minVramMiB: null });
+                      if (choice === "linked") safeChange({ minVramMiB: null });
                       else if (choice.startsWith("link:")) {
-                        void change({ minVramMiB: null, customVramReserveMib: Number(choice.slice(5)) });
-                      } else void change({ minVramMiB: Number(choice) });
+                        safeChange({ minVramMiB: null, customVramReserveMib: Number(choice.slice(5)) });
+                      } else safeChange({ minVramMiB: Number(choice) });
                     }}>
                     <option value="0">{t("guard.off")}</option>
                     <optgroup label={t("guard.sync")}>
@@ -110,8 +114,8 @@ export function ResourceGuard() {
       {managed && (
         <label className="guard-min">
           {t("guard.reserve")}
-          <select value={model.customVramReserveMib ?? "auto"}
-            onChange={(e) => void change({ customVramReserveMib: e.target.value === "auto" ? null : Number(e.target.value) })}>
+          <select disabled={cpuTuning} value={model.customVramReserveMib ?? "auto"}
+            onChange={(e) => safeChange({ customVramReserveMib: e.target.value === "auto" ? null : Number(e.target.value) })}>
             <option value="auto">{t("guard.auto")}</option>
             {presets.map((n) => <option key={n} value={n}>{label(n)}</option>)}
           </select>

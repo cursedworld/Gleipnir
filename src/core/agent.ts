@@ -281,10 +281,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
   const readPool=opts.readPool ?? new RequestPool(()=>3);
   const cluster=opts.cluster;
+  const activeClusterNodes=()=>cluster?.liveNodes?cluster.liveNodes():(cluster?.nodes??[]);
   const placement=cluster?.automatic?(job:import("./placement").Demand):import("./placement").Placement=>
-    place(cluster.nodes,opts.workspacePath,job,n=>({pending:queue?.pendingOn(n.id)??0,...cluster.health?.(n.id)}),cluster.fallback,cluster.ru):undefined;
+    place(activeClusterNodes(),opts.workspacePath,job,n=>({pending:queue?.pendingOn(n.id)??0,...cluster.health?.(n.id)}),cluster.fallback,cluster.ru):undefined;
   const target=(role:TaskRow["role"],name?:string):import("./cluster").ClusterNode|undefined=>
-    cluster&&chooseNode(cluster.nodes,opts.workspacePath,role,name,n=>({
+    cluster&&chooseNode(activeClusterNodes(),opts.workspacePath,role,name,n=>({
       pending:queue?.pendingOn(n.id)??0,...cluster.health?.(n.id)
     }));
   const queue:TaskQueue|undefined=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
@@ -401,7 +402,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       ? undefined
       : async ({ typeName, role, prompt, name }) => {
           const kind=/review|ревью|аудит/i.test(role)?"review":/analysis|анализ/i.test(role)?"analysis":"search";
-          if(queue&&typeName!=="self"&&prompt.length<=6000&&(placement?cluster?.nodes.length:target(kind,name))){
+          const wsKey=projectKey(opts.workspacePath);
+          const namedInCluster=!!name&&activeClusterNodes().some(n=>n.projects[wsKey]?.names.includes(name));
+          const routeToCluster=!!queue&&typeName!=="self"&&prompt.length<=6000&&(
+            placement
+              ? (namedInCluster || (kind!=="search" && (()=>{const p=placement({role:kind,name,prompt});return !!(p.remote||p.wait);})()))
+              : !!target(kind,name)
+          );
+          if(routeToCluster&&queue){
             let id:string|undefined;
             try{ id=queue.start(kind,prompt,[],role,name); }
             catch(err){ if(!/Task limit reached/.test(String(err))) throw err; }
@@ -431,7 +439,6 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             artifactsDir: opts.artifactsDir,
             conversationId: opts.conversationId,
             mode: childMode,
-            sharedInbox:typeName==="self"?inbox:undefined,
             messages: [{ role: "user", content: prompt + (routeRole==="review" ? await reviewerContext() : "") }],
             task:prompt, route:opts.route,routeRevision:opts.routeRevision,routeRole,
             systemPromptOverride: buildSubagentSystemPrompt(
@@ -812,7 +819,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       if (effectiveToolCalls.length === 0) {
-        if(queue?.outstanding || inbox?.outstanding){
+        if(step + 1 < maxSteps && (queue?.outstanding || inbox?.outstanding)){
           messages.pop();
           await receive(true);
           finalText="";

@@ -29,6 +29,7 @@ export class ShellInbox {
   private independent=new Set<string>();
   private wake?:()=>void;
   private off?:()=>void;
+  private listening?:Promise<void>;
   private closed=false;
   constructor(private bridge:HostBridge,private chat:string,private turn:string,
     previous:ShellJob[]=[],private changed?:(jobs:ShellJob[],checkpoint:boolean)=>void,
@@ -52,15 +53,26 @@ export class ShellInbox {
     this.publish();
   }
   async listen(){
-    if(this.off)return;
-    this.off=await this.bridge.onShellExit(ev=>void this.finish(ev.task_id,ev.code));
-    await Promise.all(this.jobs.filter(j=>j.state==="running").map(j=>this.finish(j.id)));
+    if(this.closed||this.off)return;
+    if(this.listening)return this.listening;
+    this.listening=(async()=>{
+      const off=await this.bridge.onShellExit(ev=>void this.finish(ev.task_id,ev.code));
+      if(this.closed){
+        off();
+        return;
+      }
+      this.off=off;
+      await Promise.all(this.jobs.filter(j=>j.state==="running").map(j=>this.finish(j.id)));
+    })().finally(()=>{this.listening=undefined;});
+    return this.listening;
   }
   async register(id:string,command:string,started:number,kind:unknown,independent:boolean){
+    if(this.closed)return;
     await this.listen();
+    if(this.closed)return;
     const type:Kind=kind==="input" || kind==="server" || kind==="finite" ? kind :
-      /\b(?:npm run dev|pnpm dev|yarn dev|vite(?:\s+dev)?|ng serve|python3? -m http\.server)(?:\s*$|\s+--)/i.test(command)?"server":"finite";
-    this.jobs=[...this.jobs,{id,chat:this.chat,turn:this.turn,command,started,changed:Date.now(),
+      /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview|watch)|vite(?:\s+dev|\s+preview)?|next\s+dev|nuxt\s+dev|astro\s+dev|ng\s+serve|webpack(?:-dev-server|\s+serve)|python3?\s+-m\s+http\.server(?:\s+\d+)?|uvicorn|gunicorn|flask\s+run|django-admin\s+runserver|manage\.py\s+runserver|cargo\s+watch|nodemon|tsx\s+watch)\b/i.test(command)?"server":"finite";
+    this.jobs=[...this.jobs,{id,chat:this.chat,turn:this.turn,command:command.slice(0,1024),started,changed:Date.now(),
       kind:type,state:"running",detached:type!=="finite"}];
     if(independent)this.independent.add(id);
     this.publish();
@@ -73,7 +85,11 @@ export class ShellInbox {
   }
   acknowledge(row:ShellTaskStatus){
     if(row.running)return;
-    this.jobs=this.jobs.map(j=>j.id===row.task_id?{...j,state:"finished",changed:Date.now(),exit:row.exit_code,tail:undefined,delivered:true}:j);
+    this.jobs=this.jobs.map(j=>j.id===row.task_id?{...j,state:"finished",changed:j.state==="running"?Date.now():j.changed,exit:row.exit_code,tail:undefined,delivered:true}:j);
+    this.publish(true);
+  }
+  markKilled(id:string){
+    this.jobs=this.jobs.map(j=>j.id===id?{...j,state:"finished",changed:j.state==="running"?Date.now():j.changed,tail:undefined,delivered:true}:j);
     this.publish(true);
   }
   release(id:string){

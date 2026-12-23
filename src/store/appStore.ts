@@ -110,6 +110,8 @@ const usageArchive = new UsageArchive(bridge);
 const usageCompare = new UsageCompare();
 
 let activeTiming: { chat: string; turn: string; day?: string; model?: string } | undefined;
+let settingsUpdateQueue: Promise<void> = Promise.resolve();
+let shellListenersAttached = false;
 llm.onUsage = opts => {
   // Capture ownership before queuing. A late cancellation belongs to its original chat.
   const chat = useAppStore.getState().activeConversation;
@@ -521,6 +523,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       slots.sample(resources,settings.model,supported);
       llm.kvBudget=modelStatus.launchedMaxContext ?? settings.model.maxContext;
       llm.refreshSlots();
+      currentQueue?.refresh();
       set({generationSlots:slots.slots(),slotWarning:slots.constrained});
       const gpu = settings.model.provider !== "cpu" && settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
       criticalSamples = owned && criticalMemory(resources, gpu, settings.model.provider==="cpu" ? cpuReserve(settings.model) : 1024) ? criticalSamples + 1 : 0;
@@ -586,28 +589,27 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     void i18n.changeLanguage(settings.language);
     syncModelManagerConfig(settings.model);
 
-    modelManager.subscribe((status) => {
-      llm.cpuWorker=status.state==="ready"?status.cpuWorker:undefined;
-      if(status.state!=="ready" || status.serverSlots!==2) {
-        slots.sample(null,get().settings.model,false);
-        set({generationSlots:1,slotWarning:false});
-      }
-      if (status.state !== "ready") {
-        set({ modelStatus: status, monitorMetrics: null, responseTiming: undefined, performanceSamples: [], lastTps: 0 });
-      } else {
-        const { settings, monitorMetrics, resources } = get();
-        if (settings.model.provider === "basalt" && !monitorMetrics) {
-          const monitor = startBasaltMonitor(status.modelId, status.launchedMaxContext ?? settings.model.maxContext);
-          set({ modelStatus: status, monitorMetrics: resources ? sampleHardware(monitor, resources) : monitor });
-          void get().refreshResources();
-        } else {
-          set({ modelStatus: status });
-        }
-      }
-    });
-    modelManager.startPolling(3000);
-
     if (!metricsIntervalId) {
+      modelManager.subscribe((status) => {
+        llm.cpuWorker=status.state==="ready"?status.cpuWorker:undefined;
+        if(status.state!=="ready" || status.serverSlots!==2) {
+          slots.sample(null,get().settings.model,false);
+          set({generationSlots:1,slotWarning:false});
+        }
+        if (status.state !== "ready") {
+          set({ modelStatus: status, monitorMetrics: null, responseTiming: undefined, performanceSamples: [], lastTps: 0 });
+        } else {
+          const { settings, monitorMetrics, resources } = get();
+          if (settings.model.provider === "basalt" && !monitorMetrics) {
+            const monitor = startBasaltMonitor(status.modelId, status.launchedMaxContext ?? settings.model.maxContext);
+            set({ modelStatus: status, monitorMetrics: resources ? sampleHardware(monitor, resources) : monitor });
+            void get().refreshResources();
+          } else {
+            set({ modelStatus: status });
+          }
+        }
+      });
+      modelManager.startPolling(3000);
       setInterval(() => {
         const s = get();
         if ((s.rightPanelOpen && s.rightTab === "model") || s.modelStatus.launchedMaxContext !== null ||
@@ -623,16 +625,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           void st.refreshStrataMetrics();
         }
       }, 2000);
+      mcpHub.subscribe((statuses) => {
+        set({
+          mcpStatuses: statuses,
+          mcpTools: mcpHub.listAllTools(),
+          mcpPromptSection: mcpHub.describeForPrompt(),
+        });
+      });
     }
 
     const mcpConfig = await loadMcpConfig(bridge);
-    mcpHub.subscribe((statuses) => {
-      set({
-        mcpStatuses: statuses,
-        mcpTools: mcpHub.listAllTools(),
-        mcpPromptSection: mcpHub.describeForPrompt(),
-      });
-    });
     void mcpHub.startAll(mcpConfig);
 
     const conversations = await listConversations(bridge);
@@ -686,31 +688,39 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       lastContextTokens: activeConv.lastContextTokens ?? estimateTotalTokens(activeConv.messages),
     });
 
-    await bridge.onShellOutput((ev) => {
-      set((state) => {
-        const exists = state.tasks.some((t) => t.task_id === ev.task_id);
-        if (!exists) return state;
-        return {
-          tasks: state.tasks.map((t) =>
-            t.task_id === ev.task_id
-              ? { ...t, changed:Date.now(), output: (t.output + ev.chunk).slice(-65536) }
-              : t,
-          ),
-        };
-      });
-    });
-    await bridge.onShellExit((ev) => {
-      const owner=owners.get(ev.task_id);
-      owners.delete(ev.task_id);
-      if(owner && owner!==get().activeConversation.id){
-        void bridge.shellStatus(ev.task_id).then(row=>recordShellExit(bridge,owner,row)).catch(()=>{});
-      }else if(owner && !currentShell)void get().refreshTasks();
-      set((state) => ({
-        tasks: state.tasks.map((t) =>
-          t.task_id === ev.task_id ? { ...t, running: false, exit_code: ev.code } : t,
-        ),
-      }));
-    });
+    if (!shellListenersAttached) {
+      shellListenersAttached = true;
+      try {
+        await bridge.onShellOutput((ev) => {
+          set((state) => {
+            const exists = state.tasks.some((t) => t.task_id === ev.task_id);
+            if (!exists) return state;
+            return {
+              tasks: state.tasks.map((t) =>
+                t.task_id === ev.task_id
+                  ? { ...t, changed:Date.now(), output: (t.output + ev.chunk).slice(-65536) }
+                  : t,
+              ),
+            };
+          });
+        });
+        await bridge.onShellExit((ev) => {
+          const owner=owners.get(ev.task_id);
+          owners.delete(ev.task_id);
+          if(owner && owner!==get().activeConversation.id){
+            void bridge.shellStatus(ev.task_id).then(row=>recordShellExit(bridge,owner,row)).catch(()=>{});
+          }else if(owner && !currentShell)void get().refreshTasks();
+          set((state) => ({
+            tasks: state.tasks.map((t) =>
+              t.task_id === ev.task_id ? { ...t, running: false, exit_code: ev.code } : t,
+            ),
+          }));
+        });
+      } catch (e) {
+        shellListenersAttached = false;
+        throw e;
+      }
+    }
     await get().refreshTasks();
 
     if (mergedSettings.model.autoStart && !activeConv.recovery) {
@@ -755,8 +765,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       skills: get().activeConversation.workspacePath === conversation.workspacePath ? get().skills : [],
       memoryBundle: null,
     });
-    chatContextReady = Promise.all([get().reloadSkills(), get().reloadMemory()]);
-    if(conversation.shellJobs?.length)await get().refreshTasks();
+    chatContextReady = Promise.all([
+      get().reloadSkills(),
+      get().reloadMemory(),
+      conversation.shellJobs?.length ? get().refreshTasks() : Promise.resolve(),
+    ]);
     await chatContextReady;
   },
 
@@ -839,7 +852,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   deleteChat: async (id) => {
     if (get().isRunning && get().activeConversation.id === id) return;
     const chat = get().activeConversation.id === id ? get().activeConversation : await loadConversation(bridge, id);
-    if (chat) await usageArchive.preserve(chat).catch(() => set({usageWarning:true}));
+    if (chat) {
+      for (const job of chat.shellJobs ?? []) {
+        owners.delete(job.id);
+        if (job.state === "running") {
+          void bridge.shellKill(job.id).catch(() => {});
+        }
+      }
+      await usageArchive.preserve(chat).catch(() => set({usageWarning:true}));
+    }
     await deleteConversation(bridge, id);
     const list = await listConversations(bridge);
     const defaultMode = get().settings.requirePlanApproval ? "plan" : "auto";
@@ -1506,7 +1527,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const result = await runAgent({
         turnId:userItem.id,
         cluster:settings.cluster?.enabled ? {
-          nodes:settings.cluster.automatic ? settings.cluster.nodes.filter(n=>n.projects[project]) : trusted(settings.cluster,convUpdated.workspacePath),
+          nodes:settings.cluster.nodes.filter(n=>n.projects[project]),
+          liveNodes:()=>{const cfg=get().settings.cluster;return cfg?.enabled?cfg.nodes.filter(n=>n.projects[project]):[];},
           automatic:settings.cluster.automatic,fallback:settings.cluster.fallback,ru:settings.language==="ru",
           inspect:probeNode,
           health:resourceStatus,
@@ -1533,7 +1555,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           const updated={...active,shellJobs};
           set({activeConversation:updated});
           for(const j of shellJobs)if(j.state==="running")owners.set(j.id,active.id);else owners.delete(j.id);
-          if(!checkpoint)void saveConversation(bridge,updated,false).catch(()=>set({usageWarning:true}));
+          if(!checkpoint)void saveConversation(bridge,updated,false).catch(error=>{
+            if(controller===abortController && get().activeConversation.id===convUpdated.id)
+              handleEvent({type:"error",message:String(error)});
+          });
           void get().refreshTasks();
         },
         bindQueue:q=>{currentQueue=q;},
@@ -1601,6 +1626,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         minP: settings.model.minP,
         reasoningEffort: taskEffort(settings.model.thinkingEffort, task, effectiveMode === "plan"),
         onRequest: () => {
+          if (get().streamingText) set({ streamingText: "" });
           if (timing) return;
           timing = { prepMs: performance.now() - sentAt };
           set({ responseTiming: timing });
@@ -1994,9 +2020,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   cancelCpuTune:()=>tuning?.abort(),
   optimizeCpu:async()=>{
-    const {settings,modelStatus,isRunning,setup}=get();
+    const {settings,modelStatus,isRunning,setup,checkpointBusy}=get();
     const model=settings.model;
-    if(tuning||isRunning||setup.running||modelStatus.state!=="stopped"||model.provider!=="cpu"||
+    if(tuning||isRunning||setup.running||checkpointBusy||modelStatus.state!=="stopped"||model.provider!=="cpu"||
         !model.scriptPath||model.cpu?.numa==="dual")return;
     const control=tuning=new AbortController();
     const id=settings.activeModelId;
@@ -2235,42 +2261,48 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  updateSettings: async (next) => {
-    const prev = get().settings;
-    next = {...next,model:{...next.model,baseUrl:next.model.baseUrl.trim()}};
-    const changed = next.model.baseUrl !== prev.model.baseUrl || next.model.provider !== prev.model.provider;
-    if (changed) {
-      validateEndpoint(next.model);
-      if (get().isRunning || get().setup.running) throw Error(i18n.t("cpu.endpointBusy"));
-      const status = get().modelStatus;
-      if (status.launchedMaxContext != null && (status.state === "ready" || status.state === "starting")) {
-        await modelManager.stop();
-        if (get().modelStatus.state === "error") throw Error(get().modelStatus.error || "Model stop failed");
+  updateSettings: (next) => {
+    const run = settingsUpdateQueue.then(async () => {
+      const prev = get().settings;
+      const cleaned: AppSettings = { ...next, model: { ...next.model, baseUrl: next.model.baseUrl.trim() } };
+      const changed = cleaned.model.baseUrl !== prev.model.baseUrl || cleaned.model.provider !== prev.model.provider;
+      if (changed) {
+        validateEndpoint(cleaned.model);
+        if (get().isRunning || get().setup.running) throw Error(i18n.t("cpu.endpointBusy"));
+        const status = get().modelStatus;
+        if (status.launchedMaxContext != null && (status.state === "ready" || status.state === "starting")) {
+          await modelManager.stop();
+          if (get().modelStatus.state === "error") throw Error(get().modelStatus.error || "Model stop failed");
+        }
       }
-    }
-    const test=get().cpuTune;
-    if(tuning && test && test.index < test.trials.length &&
-        JSON.stringify(prev.model)!==JSON.stringify(next.model))tuning.abort();
-    const activeExisting = next.models.find((m) => m.id === next.activeModelId);
-    const updatedModels = activeExisting
-      ? next.models.map((m) =>
-          m.id === activeExisting.id
-            ? profileFromModelSettings(activeExisting.id, activeExisting.name, next.model)
-            : m,
-        )
-      : next.models;
-    const synced: AppSettings = { ...next, models: updatedModels };
-    await saveSettings(bridge, synced);
-    void i18n.changeLanguage(synced.language);
-    if(!tuning)syncModelManagerConfig(synced.model);
-    const needRestart =
-      get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, synced.model);
-    set((s) => ({
-      settings: synced,
-      pendingRestartForContext: changed ? false : needRestart || s.pendingRestartForContext,
-      ...(changed && {modelStatus:{state:"stopped" as const,modelId:null,error:null,launchedMaxContext:null,launchedEcoMode:null}, monitorMetrics:null}),
-    }));
-    if (changed) await modelManager.checkNow({forceImmediate:true});
+      const test=get().cpuTune;
+      if(tuning && test && test.index < test.trials.length &&
+          JSON.stringify(prev.model)!==JSON.stringify(cleaned.model))tuning.abort();
+      const activeExisting = cleaned.models.find((m) => m.id === cleaned.activeModelId);
+      const updatedModels = activeExisting
+        ? cleaned.models.map((m) =>
+            m.id === activeExisting.id
+              ? profileFromModelSettings(activeExisting.id, activeExisting.name, cleaned.model)
+              : m,
+          )
+        : cleaned.models;
+      const synced: AppSettings = { ...cleaned, models: updatedModels };
+      await saveSettings(bridge, synced);
+      void i18n.changeLanguage(synced.language);
+      if(!tuning)syncModelManagerConfig(synced.model);
+      const needRestart =
+        get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, synced.model);
+      if (changed) modelManager.resetForEndpointChange();
+      set((s) => ({
+        settings: synced,
+        pendingRestartForContext: changed ? false : needRestart || s.pendingRestartForContext,
+        ...(changed && {modelStatus:{state:"stopped" as const,modelId:null,error:null,launchedMaxContext:null,launchedEcoMode:null}, monitorMetrics:null}),
+      }));
+      currentQueue?.refresh();
+      if (changed) await modelManager.checkNow({forceImmediate:true});
+    });
+    settingsUpdateQueue = run.catch(() => {});
+    return run;
   },
 
   setLanguage: async (lang) => {

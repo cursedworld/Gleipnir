@@ -137,11 +137,24 @@ export class Evidence {
   }
 
   shellFinished(job:import("./shellInbox").ShellJob){
-    if(!this.background.has(job.id))return;
+    const bg=this.background.get(job.id);
+    if(!bg)return;
     const callId="shell:"+job.id;
+    if(job.state==="unknown" || job.exit===undefined){
+      this.background.delete(job.id);
+      if(bg.original)this.outcomes.delete(bg.original);
+      this.outcomes.set(callId,{
+        command:bg.command,
+        kind:category(bg.command),
+        revision:bg.revision,
+        code:undefined,
+        state:"unknown",
+      });
+      return;
+    }
     this.observe({type:"tool-start",callId,name:"manage_task",argumentsRaw:JSON.stringify({Action:"status",TaskId:job.id})});
     this.observe({type:"tool-result",callId,name:"manage_task",isError:job.exit!==0,
-      output:"TaskId: "+job.id+"\nRunning: false\nExit code: "+(job.exit??-1)+"\nOutput:\n"+(job.tail??"")});
+      output:"TaskId: "+job.id+"\nRunning: false\nExit code: "+job.exit+"\nOutput:\n"+(job.tail??"")});
   }
 
   report() {

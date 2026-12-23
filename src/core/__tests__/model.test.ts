@@ -677,3 +677,18 @@ it("shares stop requests and cancels a launch waiting for memory stats",async()=
   await Promise.all([first,start]);
   expect([starts,stops]).toEqual([0,1]);
 });
+
+it("notifies subscribers after endpoint reset even when the new unmanaged server reports the same modelId",async()=>{
+  const manager=new ModelManager({
+    fetch:async()=>Response.json({data:[{id:"same-model"}]}),
+  } as unknown as HostBridge,{provider:"openai-compatible",baseUrl:"http://127.0.0.1:8080/v1",scriptPath:"",scriptArgs:[]});
+  await manager.checkNow({forceImmediate:true});
+  expect(manager.getSnapshot().state).toBe("ready");
+  const seen:string[]=[];
+  const off=manager.subscribe(s=>seen.push(s.state));
+  manager.updateConfig({baseUrl:"http://localhost:8080/v1"});
+  manager.resetForEndpointChange();
+  await manager.checkNow({forceImmediate:true});
+  off();
+  expect(seen).toEqual(["ready","stopped","ready"]);
+});

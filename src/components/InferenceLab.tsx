@@ -27,7 +27,10 @@ export function InferenceLab({draft,busy,setBusy}:Props){
   const [active,toggle]=useState(false);
   const controller=useRef<AbortController|null>(null);
   const rpcActive=useRef(false);
-  useEffect(()=>()=>{controller.current?.abort();if(rpcActive.current)void invoke("distributed",{op:"stop"}).catch(()=>{})},[]);
+  const peersCancelled=useRef(false);
+  const draftRef=useRef(draft);
+  draftRef.current=draft;
+  useEffect(()=>()=>{controller.current?.abort();peersCancelled.current=true;if(rpcActive.current)void invoke("distributed",{op:"stop"}).catch(()=>{})},[]);
   const [plan,preview]=useState<Plan>();
   const [history,remember]=useState<(Omit<Result,"readyMs">&{name:string;readyMs?:number})[]>([]);
   const allowed=authorizedPeers(settings.fleet??[],settings.cluster,draft,workspace);
@@ -37,6 +40,9 @@ export function InferenceLab({draft,busy,setBusy}:Props){
     draft.nodes.find(n=>n.id===node.id)?.projects[key]?.roles.includes("analysis"));
   const names=group.map(p=>p.host.name).join(", ");
   const valid=group.length===selected.length&&group.length<=8;
+  const promptBytes=new TextEncoder().encode(prompt).length;
+  const promptTooLarge=promptBytes+512+128>4096;
+  const sensitivePrompt=/(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|secret|authorization|access[_-]?token)[ \t]{0,16}["']?[ \t]{0,16}[:=]|(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}|bearer[ \t]+\S+|:\/\/[^/\s:]{1,64}:[^/\s@]{1,128}@)/i;
   const estimate=plan&&comparison(plan,mbps,group.length);
   const request={file,prompt,percent,context:4096,tokens:512,peers:group.map(p=>p.host)};
   const confirm=(text:string)=>ask(text,{kind:"warning"});
@@ -52,7 +58,7 @@ export function InferenceLab({draft,busy,setBusy}:Props){
         authorize:n=>{
           const live=useAppStore.getState();
           return live.activeConversation.workspacePath===workspace&&!live.isRunning&&
-            authorizedPeers(live.settings.fleet??[],live.settings.cluster,draft,workspace)
+            authorizedPeers(live.settings.fleet??[],live.settings.cluster,draftRef.current,workspace)
               .some(p=>p.node.id===n.id&&p.node.model===n.model&&p.node.projects[key]?.roles.includes("analysis"));
         },
         approve:approveTransfer,inspect:probeNode
@@ -63,10 +69,11 @@ export function InferenceLab({draft,busy,setBusy}:Props){
   }
   async function execute(op:"install"|"peers"|"plan"|"generate"){
     if(busy)return;
-    fail("");report("");setBusy(true);
+    fail("");report("");setBusy(true);peersCancelled.current=false;
     try{
       if(op==="install"){
         if(!await confirm(install))return;
+        rpcActive.current=true;toggle(true);
         report(tr("Сборка координатора…","Building coordinator…"));
         const result=await invoke<{installed:boolean}>("distributed",{op});
         if(!result.installed)throw Error("Check ~/.gleipnir-rpc");
@@ -75,17 +82,22 @@ export function InferenceLab({draft,busy,setBusy}:Props){
       if(!valid)throw Error(tr("Обновите выбор узлов","Refresh node selection"));
       if(op==="peers"){
         if(!group.length||!await confirm(install+"\n"+names))return;
+        toggle(true);
         report(tr("Сборка на узлах…","Building on peers…"));
         const errors:string[]=[];
         await parallel(group,2,async({host})=>{
+          if(peersCancelled.current)return;
           try{await control(host,"rpcInstall","RPC")}catch(e){errors.push(host.name+" · "+e)}
         });
+        if(peersCancelled.current)throw Error(tr("Отменено","Cancelled"));
         if(errors.length)throw Error(errors.join("\n"));
         report("RPC · OK");return;
       }
       const fresh=await invoke<Plan>("distributed",{op:"plan",request:{...request,prompt:""}});
       preview(fresh);
       if(op==="plan")return;
+      if(promptTooLarge)throw Error(tr("Промпт превышает лимит UTF-8 байт (3456)","Prompt exceeds UTF-8 byte budget (3456)"));
+      if(sensitivePrompt.test(prompt))throw Error("Possible secret blocked");
       if(!fresh.installed||fresh.freeMiB<fresh.localMiB||running)throw Error("RPC · RAM / CPU");
       const name=group.length?"RPC · "+names+" · "+fresh.remote+"/"+fresh.layers:"CPU";
       if(!await confirm([tr("Начать одну генерацию? Модель загрузится в память. Узлы получают веса и промежуточные тензоры. Только доверенные машины.","Load the model for one generation? Peers receive weights and intermediate tensors. Trusted machines only."),
@@ -96,7 +108,7 @@ export function InferenceLab({draft,busy,setBusy}:Props){
         if(info.paused||info.active!==0||!Number.isFinite(info.free)||!Number.isFinite(info.reserve)||info.free<fresh.peerMiB+info.reserve)
           throw Error(host.name+" · Worker / RAM");
       }
-      const live=useAppStore.getState(),current=authorizedPeers(live.settings.fleet??[],live.settings.cluster,draft,workspace);
+      const live=useAppStore.getState(),current=authorizedPeers(live.settings.fleet??[],live.settings.cluster,draftRef.current,workspace);
       if(live.isRunning||live.setup.running||live.modelStatus.launchedMaxContext!=null||live.activeConversation.workspacePath!==workspace||
         group.some(p=>!current.some(c=>c.node.id===p.node.id&&c.host.id===p.host.id&&c.host.key===p.host.key)))
         throw Error(tr("Доступ изменился","Access changed"));
@@ -104,7 +116,7 @@ export function InferenceLab({draft,busy,setBusy}:Props){
       const result=await invoke<Result>("distributed",{op,request});
       remember(h=>[{...result,name},...h].slice(0,12));report("");
     }catch(e){fail(String(e).slice(-750));report("")}
-    finally{rpcActive.current=false;toggle(false);setBusy(false)}
+    finally{rpcActive.current=false;peersCancelled.current=false;toggle(false);setBusy(false)}
   }
   return <details className="cluster-box rpc-lab">
     <summary>{tr("Одна GGUF на нескольких CPU · эксперимент RPC","One GGUF across CPUs · RPC experiment")}</summary>
@@ -122,7 +134,7 @@ export function InferenceLab({draft,busy,setBusy}:Props){
       <div className="cluster-fields">
         <label>{tr("Слои на узлах","Remote layers")} · {percent}%<input className="text-input" type="range" min="5" max="95" step="5" disabled={!group.length} value={percent}
           onChange={e=>{split(+e.target.value);preview(undefined)}}/></label>
-        <label>{tr("Сеть, Мбит/с","Link, Mbps")}<input className="text-input" type="number" min="1" max="100000" value={mbps} onChange={e=>bandwidth(Math.min(100000,+e.target.value))}/></label>
+        <label>{tr("Сеть, Мбит/с","Link, Mbps")}<input className="text-input" type="number" min="1" max="100000" value={mbps||""} onChange={e=>{const raw=e.target.value.trim();bandwidth(raw===""?0:Math.min(100000,Math.max(0,Math.floor(Number(raw)||0))))}}/></label>
       </div>
       <button className="btn btn-secondary btn-xs" disabled={!file||!valid||mbps<1} onClick={()=>void execute("plan")}>{tr("Оценить без запуска","Estimate without loading")}</button>
       {valid&&plan&&estimate&&<div className="rpc-readout">
@@ -134,13 +146,14 @@ export function InferenceLab({draft,busy,setBusy}:Props){
         {!plan.installed&&<small>{tr("Сначала собери локальный RPC.","Build RPC locally first.")}</small>}
       </div>}
       <textarea className="text-input" rows={3} maxLength={3000} value={prompt} onChange={e=>{write(e.target.value);remember([])}} placeholder={tr("Тестовый запрос без секретов","Test prompt without secrets")}/>
-      <button className="btn btn-danger btn-xs" disabled={!valid||!prompt.trim()||!plan?.installed||running||plan.localMiB>plan.freeMiB}
+      {promptTooLarge&&<small role="alert">{tr(`Слишком длинный промпт: ${promptBytes} / 3456 байт UTF-8`,`Prompt too long: ${promptBytes} / 3456 UTF-8 bytes`)}</small>}
+      <button className="btn btn-danger btn-xs" disabled={!valid||!prompt.trim()||promptTooLarge||!plan?.installed||running||plan.localMiB>plan.freeMiB}
         onClick={()=>void execute("generate")}>{tr("Загрузить и выполнить один запрос","Load and run one request")}</button>
       <button className="btn btn-secondary btn-xs" disabled={!valid||!canCompare||running||!prompt.trim()}
         onClick={()=>void compareWorkers()}>{tr("Сравнить с независимыми Worker","Compare with independent Workers")}</button>
       <small>{tr("Для сравнения нужна роль «Анализ» и запущенный API на каждом выбранном узле. Каждый получит запрос без файлов после подтверждения. Время Worker с момента согласия, без загрузки модели. Результаты останутся здесь до закрытия вкладки.","Grant analysis and run an API on each selected worker. Each gets the prompt without files after approval. Worker timing begins on approval, without model load. Results last until you leave the tab.")}</small>
     </fieldset>
-    {active&&<button className="btn btn-danger btn-xs" onClick={()=>controller.current?controller.current.abort():void invoke("distributed",{op:"stop"}).catch(e=>fail(String(e)))}>{tr("Прервать","Cancel")}</button>}
+    {active&&<button className="btn btn-danger btn-xs" onClick={()=>{peersCancelled.current=true;if(controller.current)controller.current.abort();else if(rpcActive.current)void invoke("distributed",{op:"stop"}).catch(e=>fail(String(e)));}}>{tr("Прервать","Cancel")}</button>}
     {status&&<small>{status}</small>}{error&&<small role="alert">{error}</small>}
     {history.map((r,i)=><div className="rpc-readout" key={i}><b>{r.name} · {(r.totalMs/1000).toFixed(1)} s · {r.decodeRate?.toFixed(1)??"—"} t/s</b>
       <small>{r.readyMs!=null&&tr("Загрузка","Load")+" · "+r.readyMs+" ms · "}{r.completionTokens??"—"} tokens · {r.finish}</small><pre>{r.answer}</pre></div>)}

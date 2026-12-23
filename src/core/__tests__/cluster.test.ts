@@ -318,3 +318,13 @@ it("previews the selected model and rechecks it when consent is slow",async()=>{
     expect(call.mock.calls[0][0].input).toMatchObject({model:"fast",extraMiB:1024,role:"analysis"});
   }finally{vi.useRealTimers()}
 });
+
+it("does not silently reroute paused named pins and rejects NaN RAM metrics",async()=>{
+  const pausedA={...a,paused:true};
+  expect(()=>chooseNode([pausedA,b],root,"analysis","Agent-a")).toThrow(/paused or unavailable/);
+
+  const {execute,runtime,call}=fixture(a);
+  runtime.inspect=async()=>({models:[a.model],context:8192,slots:1,free:Number.NaN,reserve:1024} as import("../cluster").Info);
+  await expect(execute()).rejects.toThrow(/RAM unknown/);
+  expect(call).not.toHaveBeenCalled();
+});

@@ -47,6 +47,7 @@ export function assignment(n:ClusterNode,attempt=1):Assignment{
   return {node:n.id,name:n.name,model:n.model,slots:Math.max(1,Math.min(8,n.slots)),attempt,timeoutMs:Math.min(600,n.seconds)*1000,id:crypto.randomUUID(),phase:"queued"};
 }
 export function permits(n:ClusterNode,workspace:string,role:WorkerRole,name?:string){
+  if(!workspace.trim())return false;
   const access=n.projects[projectKey(workspace)];
   return !!access&&!n.paused&&!!n.model&&(access.roles.includes(role)||!!name&&access.names.includes(name));
 }
@@ -55,16 +56,24 @@ export function profileFor(n:ClusterNode,workspace:string,role:WorkerRole,model:
 }
 export interface Load { pending:number; info?:Info; unavailable?:boolean }
 export function chooseNode(nodes:ClusterNode[],workspace:string,role:WorkerRole,name?:string,load?:(n:ClusterNode)=>Load){
+  if(!workspace.trim())return undefined;
   const key=projectKey(workspace);
-  const matches=nodes.filter(n=>name&&n.projects[key]?.names.includes(name));
-  const candidates=matches.length?matches:nodes.filter(n=>!n.paused && n.projects[key]?.roles.includes(role));
-  if(matches.length>1 || (!load && candidates.length>1))throw Error("Cluster: ambiguous assignment, choose a unique name");
-  if(matches.length || !load || !candidates.length)return candidates[0];
+  const allNamed=nodes.filter(n=>name&&n.projects[key]?.names.includes(name));
+  if(allNamed.length>1)throw Error("Cluster: ambiguous assignment, choose a unique name");
+  if(allNamed.length){
+    const chosen=allNamed[0];
+    if(chosen.paused||!chosen.model)throw Error("Cluster: assigned worker paused or unavailable");
+    return chosen;
+  }
+  const candidates=nodes.filter(n=>!n.paused && !!n.model && n.projects[key]?.roles.includes(role));
+  if(!load && candidates.length>1)throw Error("Cluster: ambiguous assignment, choose a unique name");
+  if(!load || !candidates.length)return candidates[0];
   const choices=candidates.map((node,index)=>{
     const {info,pending,unavailable}=load(node);
     const slots=Math.max(1,Math.min(node.slots,capacity(info).slots));
-    const pressure=Math.max(info?.active??0,pending)/slots;
-    const unavailableNow=unavailable||info&&(info.paused||info.free<info.reserve||!!modelHealth(node,info));
+    const safePending=Number.isFinite(pending)&&pending>0?pending:0;
+    const pressure=Math.max(info?.active??0,safePending)/slots;
+    const unavailableNow=unavailable||info&&(info.paused||((info.free!==undefined||info.reserve!==undefined)&&(!Number.isFinite(info.free)||!Number.isFinite(info.reserve)||info.free<info.reserve))||!!modelHealth(node,info));
     return {node,index,pressure,unavailableNow};
   }).filter(v=>!v.unavailableNow);
   if(!choices.length)throw Error("Cluster: no available worker for this role");
@@ -81,6 +90,7 @@ export interface ClusterRuntime {
   automatic?:boolean;
   fallback?:"local"|"wait";
   nodes:ClusterNode[];
+  liveNodes?:()=>ClusterNode[];
   resolveNode?:(id:string)=>ClusterNode|undefined;
   authorize:(n:ClusterNode,starting:boolean)=>boolean;
   approve:(n:ClusterNode,text:string,signal:AbortSignal,reason?:string)=>Promise<boolean>;
@@ -91,7 +101,7 @@ export interface ClusterRuntime {
 }
 const sensitive=/(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|secret|authorization|access[_-]?token)[ \t]{0,16}["']?[ \t]{0,16}[:=]|(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}|bearer[ \t]+\S+|:\/\/[^/\s:]{1,64}:[^/\s@]{1,128}@)/i;
 const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<=10_000_000;
-const deterministicSubmitError=/Cluster requires Node|Cluster helper missing|ENOENT|Busy|paused|Low RAM|Invalid|Conflicting|Protocol mismatch|denied/i;
+const deterministicSubmitError=/Cluster requires Node|Cluster helper missing|ENOENT|Busy|paused|Low RAM|Invalid|Conflicting|Protocol mismatch|denied|Context limit|Payload too large|Cluster request too large|Worker I\/O error|Unknown operation/i;
 function pause(signal:AbortSignal,ms=900){
   return new Promise<void>((resolve,reject)=>{
     const abort=()=>{clearTimeout(timer);reject(Error("Cancelled"))};
@@ -105,13 +115,14 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:(ephemeral?:boolean)=>void,
   patches:Proposal[]=[],onApproved?:()=>void){
   const a=row.remote!;
-  const n=runtime.resolveNode?runtime.resolveNode(a.node):runtime.nodes.find(n=>n.id===a.node);
-  if(!n)throw Error("Unknown worker");
-  if(!permits(n,root,row.role,row.name))throw Error("Cluster access withdrawn for role");
+  const currentNodes=runtime.liveNodes?runtime.liveNodes():runtime.nodes;
+  const n=runtime.resolveNode?runtime.resolveNode(a.node):currentNodes.find(n=>n.id===a.node);
+  if(!n)throw a.automatic?new PlacementMiss("Worker unavailable or paused"):Error("Unknown worker");
+  if(!permits(n,root,row.role,row.name))throw a.automatic?new PlacementMiss("Cluster access withdrawn for role"):Error("Cluster access withdrawn for role");
   const profile=a.automatic?profileFor(n,root,row.role,a.model):undefined;
   if(n.model!==a.model && (!profile||!runtime.automatic))throw Error("Cluster assignment changed, reassign task");
   const policy=n.projects[projectKey(root)];
-  const originalNode=runtime.nodes.find(c=>c.id===n.id);
+  const originalNode=!runtime.liveNodes&&a.attempt===1?runtime.nodes.find(c=>c.id===n.id):undefined;
   if(originalNode&&(originalNode.address!==n.address||originalNode.model!==n.model||
     JSON.stringify(originalNode.projects[projectKey(root)])!==JSON.stringify(policy)))
     throw Error("Cluster assignment changed, reassign task");
@@ -126,11 +137,14 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   phase("preparing");
   const sources=new Map<string,string>();
   const originals=new Map<string,string>();
+  const seenPaths=new Set<string>();
   const ranges=new Map<string,{normOriginal:string;start:number;end:number}>();
   if(policy.files.length>8)throw Error("Select up to eight files");
   for(const selection of policy.files){
     const [,relative,first,last]=selection.match(/^(.+?)(?:#L([1-9]\d*)-L([1-9]\d*))?$/)??[];
-    if(!relative||originals.has(relative))throw Error("Choose a single range per file");
+    const canonRel=relative?relative.replace(/\\/g,"/").toLowerCase():"";
+    if(!relative||originals.has(relative)||seenPaths.has(canonRel))throw Error("Choose a single range per file");
+    seenPaths.add(canonRel);
     ensure();
     const path=resolveWorkspacePath(root,relative);
     if(!relative||/(^|[\\/])\.|^[/\\]|:|secret|password|credentials?|private|cluster-keys|\.pem$|\.key$|\.log$|id_rsa/i.test(relative)
@@ -188,10 +202,11 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   ensure();
   if(live){
     if(live.paused)throw new PlacementMiss("Worker paused");
-    if(a.automatic&&(!Number.isFinite(live.free)||!Number.isFinite(live.reserve)))throw new PlacementMiss("Worker RAM unknown");
-    if(live.free<live.reserve+(profile?.extraMiB??0))throw new PlacementMiss("Worker memory reserve");
     const problem=modelHealth({...n,model:a.model},live);
     if(problem)throw new PlacementMiss("Cluster: "+problem);
+    const hasRam=live.free!==undefined||live.reserve!==undefined;
+    if((a.automatic||hasRam)&&(!Number.isFinite(live.free)||!Number.isFinite(live.reserve)))throw new PlacementMiss("Worker RAM unknown");
+    if(hasRam&&live.free<live.reserve+(profile?.extraMiB??0))throw new PlacementMiss("Worker memory reserve");
     a.slots=Math.min(a.slots,capacity(live).slots);
   }
   const tokens=Math.min(row.limit.tokens,n.tokens);
@@ -206,16 +221,20 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   const approvedAt=Date.now();
   const ms=Math.min(n.seconds*1000,row.limit.ms,600000);
   const deadline=approvedAt+ms;
-  if(ms<1000)throw Error("Task expired");
+  if(!(ms>=1000))throw Error("Task expired");
   if(runtime.inspect&&Date.now()-inspectedAt>10000){
     const refreshed=await runtime.inspect(n.id);
     ensure();
-    if(refreshed.paused||refreshed.free<refreshed.reserve+(profile?.extraMiB??0)||
+    const hasRefreshedRam=refreshed.free!==undefined||refreshed.reserve!==undefined;
+    if(refreshed.paused||((a.automatic||hasRefreshedRam)&&(!Number.isFinite(refreshed.free)||!Number.isFinite(refreshed.reserve)||
+      refreshed.free<refreshed.reserve+(profile?.extraMiB??0)))||
       modelHealth({...n,model:a.model},refreshed)||text.length/2+tokens>capacity(refreshed).context)
       throw Error("Worker changed after approval");
   }
+  const remainingMs=deadline-Date.now();
+  if(!(remainingMs>=1000))throw Error("Task expired");
   starting=false;
-  const input={model:a.model,prompt:text,tokens,ms,role:row.role,extraMiB:profile?.extraMiB??0};
+  const input={model:a.model,prompt:text,tokens,ms:remainingMs,role:row.role,extraMiB:profile?.extraMiB??0};
   const cancel=()=>void call({...query,op:"cancel"}).catch(()=>{});
   signal.addEventListener("abort",cancel,{once:true});
   const start=approvedAt;
@@ -245,7 +264,7 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
       ensure();
       const msg=error instanceof Error?error.message:String(error);
       if(deterministicSubmitError.test(msg)){
-        if(/Cluster requires Node|Cluster helper missing|ENOENT/i.test(msg))finished=true;
+        finished=true;
         throw error;
       }
       // Never replay a generation if its acknowledgement was lost.
@@ -276,10 +295,10 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
       catch{if(!failures++)phase("offline")}
     }
     ensure();
-    if(reply.state==="unknown"&&submitError)throw submitError;
+    if(reply.state==="unknown"&&submitError){finished=true;throw submitError}
     if(Date.now()>deadline+10000)throw Error("Cluster timeout");
     const reason=typeof reply.reason==="string"?reply.reason:"";
-    if(reply.state!=="complete"||!reply.result)throw Error(reason||"Worker lost task");
+    if(reply.state!=="complete"||!reply.result){finished=true;throw Error(reason||"Worker lost task")}
     finished=true;
     const {text:answer,usage}=reply.result;
     if(typeof answer!=="string")throw Error("Invalid worker response");

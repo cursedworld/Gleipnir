@@ -64,8 +64,12 @@ export const ModelTab: React.FC = () => {
   const [cpu, setCpu] = useState<CpuOptions>({threads:0,numa:"auto"});
   const [hardware,setHardware] = useState<CpuInfo>();
   useEffect(()=>{
-    if(mProvider==="cpu" || modelSettings.provider==="cpu")
-      void useAppStore.getState().bridge.cpuInfo?.().then(setHardware).catch(()=>setHardware(undefined));
+    if(mProvider!=="cpu" && modelSettings.provider!=="cpu")return;
+    let cancelled=false;
+    void useAppStore.getState().bridge.cpuInfo?.()
+      .then(info=>{if(!cancelled)setHardware(info);})
+      .catch(()=>{if(!cancelled)setHardware(undefined);});
+    return ()=>{cancelled=true;};
   },[mProvider,modelSettings.provider,modelStatus.state,formOpen]);
   const setup = useAppStore(s => s.setup);
   const switchEngine = useAppStore(s => s.switchEngine);
@@ -179,8 +183,9 @@ export const ModelTab: React.FC = () => {
         : (MODEL_TEMPLATES.find((x) => x.provider === mProvider) ?? MODEL_TEMPLATES[0]).defaults;
 
     const canFirst = !!(hardware?.firstMask && hardware.firstCores > 0);
+    const canDual = !!(hardware?.domains && hardware.domains.length === 2 && hardware.sockets === 2 && hardware.logical >= 2);
     const savedCpu = mProvider === "cpu"
-      ? (cpu.numa === "first" && !canFirst ? { ...cpu, numa: "auto" as const } : cpu)
+      ? ((cpu.numa === "first" && !canFirst) || (cpu.numa === "dual" && !canDual) ? { ...cpu, numa: "auto" as const } : cpu)
       : undefined;
     const payload: Omit<LocalModelProfile, "id"> = {
       ...baseTemplate,
@@ -209,8 +214,11 @@ export const ModelTab: React.FC = () => {
   };
 
   const canFirstSocket = !!(hardware?.firstMask && hardware.firstCores > 0);
+  const canDualSocket = !!(hardware?.domains && hardware.domains.length === 2 && hardware.sockets === 2 && hardware.logical >= 2);
   const effectiveCpu: CpuOptions =
-    cpu.numa === "first" && !canFirstSocket ? { ...cpu, numa: "auto" } : cpu;
+    (cpu.numa === "first" && !canFirstSocket) || (cpu.numa === "dual" && !canDualSocket)
+      ? { ...cpu, numa: "auto" }
+      : cpu;
   const statusLabel = t(`model.${modelStatus.state}`);
   const isStrata = modelSettings.provider === "strata";
   const vramPlan = computeVramPlan(modelSettings.maxContext, {
@@ -231,7 +239,7 @@ export const ModelTab: React.FC = () => {
           <select
             className="text-input model-switcher-select"
             value={activeModelId}
-            disabled={setup.running || busyAction !== null || isRunning}
+            disabled={formOpen || setup.running || busyAction !== null || isRunning}
             onChange={(e) => {
               const targetId = e.target.value;
               void runAction("switch", () => switchActiveModel(targetId));
@@ -472,7 +480,7 @@ export const ModelTab: React.FC = () => {
               modelStatus.state === "error") && (
               <button
                 className="btn btn-secondary btn-xs"
-                disabled={setup.running || busyAction !== null}
+                disabled={isRunning || setup.running || busyAction !== null}
                 onClick={() => void runAction("restart", restartModel)}
               >
                 ↻ {t("model.restart")}
@@ -488,7 +496,7 @@ export const ModelTab: React.FC = () => {
               <button
                 key={preset}
                 className={`preset-pill ${modelSettings.maxContext === preset ? "active" : ""}`}
-                onClick={() => void setContextPreset(preset)}
+                onClick={() => void setContextPreset(preset).catch(() => {})}
               >
                 {formatContextPreset(preset)}
               </button>

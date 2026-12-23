@@ -45,6 +45,15 @@ class RpcTests(unittest.TestCase):
                 patch.object(Path, "is_file", lambda p: p.as_posix() in files):
             self.assertEqual(rpc_peer.free_mib(), 2048)
 
+    def test_cgroup_subtracts_inactive_file(self):
+        files = {"/proc/meminfo": "MemAvailable: 16777216 kB", "/proc/self/cgroup": "0::/limit/task",
+                 "/sys/fs/cgroup/limit/memory.max": str(8192*1048576),
+                 "/sys/fs/cgroup/limit/memory.current": str(7168*1048576),
+                 "/sys/fs/cgroup/limit/memory.stat": "anon 1048576\ninactive_file %d\n" % (4096*1048576)}
+        with patch.object(Path, "read_text", lambda p: files[p.as_posix()]), \
+                patch.object(Path, "is_file", lambda p: p.as_posix() in files):
+            self.assertEqual(rpc_peer.free_mib(), 5120)
+
     def test_ssh_eof_stops_peer(self):
         proc = MagicMock(pid=42)
         proc.poll.return_value = None

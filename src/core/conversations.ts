@@ -198,6 +198,19 @@ function parseConversation(content: string, id: string): ConversationData | null
   if (!validId(id) || !chat || chat.id !== id || typeof chat.workspacePath !== "string" ||
       typeof chat.title !== "string" || !Array.isArray(chat.messages) || !Array.isArray(chat.uiItems) ||
       !Array.isArray(chat.steps) || !Array.isArray(chat.artifacts)) return null;
+  if (chat.shellJobs !== undefined) {
+    if (!Array.isArray(chat.shellJobs)) {
+      chat.shellJobs = undefined;
+    } else {
+      chat.shellJobs = chat.shellJobs.filter((j) =>
+        !!j && typeof j === "object" && typeof j.id === "string" && typeof j.chat === "string" &&
+        typeof j.turn === "string" && typeof j.command === "string" &&
+        typeof j.started === "number" && typeof j.changed === "number" &&
+        ["finite", "server", "input"].includes(j.kind) &&
+        ["running", "finished", "unknown"].includes(j.state),
+      );
+    }
+  }
   return chat;
 }
 
@@ -256,7 +269,7 @@ async function saveUnlocked(
   }
 }
 
-export async function loadConversation(
+async function loadUnlocked(
   bridge: HostBridge,
   id: string,
 ): Promise<ConversationData | null> {
@@ -269,6 +282,13 @@ export async function loadConversation(
   } catch {
     return null;
   }
+}
+
+export function loadConversation(
+  bridge: HostBridge,
+  id: string,
+): Promise<ConversationData | null> {
+  return serialized(() => loadUnlocked(bridge, id));
 }
 
 async function listUnlocked(bridge: HostBridge): Promise<ConversationSummary[]> {
@@ -333,7 +353,7 @@ async function deleteUnlocked(bridge: HostBridge, id: string): Promise<void> {
 
 export function recordShellExit(bridge:HostBridge,chat:string,row:import("./bridge").ShellTaskStatus) {
   return serialized(async()=>{
-    const conv=await loadConversation(bridge,chat);
+    const conv=await loadUnlocked(bridge,chat);
     if(!conv?.shellJobs?.some(j=>j.id===row.task_id && j.state==="running"))return;
     const shellJobs=conv.shellJobs.map(j=>j.id===row.task_id ? reconcileJobs([j],[row])[0] : j);
     await saveUnlocked(bridge,{...conv,shellJobs},false);

@@ -87,6 +87,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 app_handle.state::<fleet::inference::Session>().stop();
                 app_handle.state::<fleet::Tunnels>().close();
+                lsp::stop_sync();
                 app_handle.state::<shell::ShellManager>().stop_all_sync();
                 app_handle.state::<mcp::McpManager>().stop_all_sync();
                 app_handle.state::<model::ModelManager>().stop_sync();

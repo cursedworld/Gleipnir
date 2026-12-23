@@ -7,23 +7,48 @@ use tokio::sync::oneshot;
 const REV: &str = "12e4ac331a5de4b905a9f07a0af6de7aa7d61666";
 const MIB: u64 = 1 << 20;
 #[derive(Default)]
-pub struct Session(Mutex<Option<oneshot::Sender<()>>>);
+struct SessionInner {
+    running: bool,
+    cancel: Option<oneshot::Sender<()>>,
+    trees: Vec<TrackedTree>,
+}
+#[derive(Default)]
+pub struct Session(Mutex<SessionInner>);
+struct SessionGuard<'a>(&'a Session);
+impl Drop for SessionGuard<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        inner.running = false;
+        inner.cancel = None;
+        inner.trees.clear();
+    }
+}
 impl Session {
     pub fn stop(&self) {
-        if let Ok(mut active) = self.0.lock() {
-            if let Some(cancel) = active.take() {
-                let _ = cancel.send(());
-            }
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cancel) = inner.cancel.take() {
+            let _ = cancel.send(());
         }
+        inner.trees.clear();
     }
-    fn begin(&self) -> Result<oneshot::Receiver<()>, String> {
-        let mut active = self.0.lock().map_err(|_| "RPC lock")?;
-        if active.as_ref().is_some_and(|c| !c.is_closed()) {
+    fn begin(&self) -> Result<(SessionGuard<'_>, oneshot::Receiver<()>), String> {
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.running {
             return Err("RPC busy".into());
         }
         let (tx, rx) = oneshot::channel();
-        *active = Some(tx);
-        Ok(rx)
+        inner.running = true;
+        inner.cancel = Some(tx);
+        inner.trees.clear();
+        Ok((SessionGuard(self), rx))
+    }
+    fn track(&self, child: &Child) {
+        if let Ok(tree) = track_tree(child) {
+            let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.running {
+                inner.trees.push(tree);
+            }
+        }
     }
 }
 
@@ -81,15 +106,7 @@ fn layout(size: u64, layers: u64, kv: u64, r: &Request) -> Result<Plan, String> 
     })
 }
 fn inspect_plan(r: &Request) -> Result<Plan, String> {
-    if !r.file.is_absolute()
-        || !r.file.is_file()
-        || !r
-            .file
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
-    {
-        return Err("Select a local GGUF".into());
-    }
+    validate_local_gguf(&r.file)?;
     let size = r
         .file
         .metadata()
@@ -114,9 +131,10 @@ fn ephemeral() -> Result<u16, String> {
         .map(|a| a.port())
         .map_err(|e| e.to_string())
 }
-async fn peer(h: &Host, dir: &Path, required: u64) -> Result<(Child, u16), String> {
+async fn peer(state: &Session, h: &Host, dir: &Path, required: u64) -> Result<(Child, u16), String> {
     let local = ephemeral()?;
-    let port = 20000 + (uuid::Uuid::new_v4().as_u128() % 30000) as u16;
+    // Stay below Linux default ip_local_port_range (32768..60999) to reduce collisions.
+    let port = 20000 + (uuid::Uuid::new_v4().as_u128() % 12000) as u16;
     let code =
         STANDARD.encode(include_str!("../../../scripts/cluster/rpc_peer.py").replace("\r\n", "\n"));
     let remote = format!(
@@ -130,23 +148,27 @@ async fn peer(h: &Host, dir: &Path, required: u64) -> Result<(Child, u16), Strin
             &remote,
         ])
         .stdin(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let out = child.stdout.take().ok_or("SSH stdout")?;
+    state.track(&child);
+    let mut out = child.stdout.take().ok_or("SSH stdout")?;
     let mut ready = String::new();
-    timeout(
-        Duration::from_secs(20),
-        BufReader::new(out.take(128)).read_line(&mut ready),
-    )
-    .await
-    .map_err(|_| "SSH RPC timeout")?
-    .map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(&mut out);
+    timeout(Duration::from_secs(20), (&mut reader).take(128).read_line(&mut ready))
+        .await
+        .map_err(|_| "SSH RPC timeout")?
+        .map_err(|e| e.to_string())?;
     if ready.trim() != "READY" {
         return Err(format!(
             "{}: RPC not ready. Check installation, SSH and {required} MiB free RAM.",
             h.host
         ));
     }
+    // Keep draining stdout so subsequent peer output cannot trigger EPIPE on ssh.
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut out, &mut tokio::io::sink()).await;
+    });
     Ok((child, local))
 }
 fn arguments(r: &Request, plan: &Plan, port: u16, ports: &[u16]) -> Vec<String> {
@@ -198,10 +220,9 @@ async fn request(
             .timeout(Duration::from_secs(2))
             .send()
             .await
+            && res.status().is_success()
         {
-            if res.status().is_success() {
-                break;
-            }
+            break;
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
@@ -235,7 +256,13 @@ async fn request(
         "completionTokens":reply["usage"]["completion_tokens"],"decodeRate":reply["timings"]["predicted_per_second"]}),
     )
 }
-async fn generate(r: &Request, plan: &Plan, dir: &Path, binary: &Path) -> Result<Value, String> {
+async fn generate(
+    state: &Session,
+    r: &Request,
+    plan: &Plan,
+    dir: &Path,
+    binary: &Path,
+) -> Result<Value, String> {
     if r.prompt.trim().is_empty() || r.prompt.len() as u64 + r.tokens + 128 > r.context {
         return Err("Prompt exceeds safe budget".into());
     }
@@ -249,15 +276,14 @@ async fn generate(r: &Request, plan: &Plan, dir: &Path, binary: &Path) -> Result
     let mut children = Vec::new();
     let mut ports = Vec::new();
     for h in &r.peers {
-        let (child, port) = peer(h, dir, plan.peer_mib).await?;
+        let (child, port) = peer(state, h, dir, plan.peer_mib).await?;
         children.push(child);
         ports.push(port);
     }
     let port = ephemeral()?;
     let key = uuid::Uuid::new_v4().to_string();
     let mut cmd = Command::new(binary);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
+    configure_tree(&mut cmd);
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("LLAMA_") || k.to_string_lossy().starts_with("GGML_") {
             cmd.env_remove(k);
@@ -276,7 +302,18 @@ async fn generate(r: &Request, plan: &Plan, dir: &Path, binary: &Path) -> Result
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
+    state.track(&server);
     children.push(server);
+    // Let bind-conflict failures exit before sending LLAMA_API_KEY to localhost:port.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    for child in &mut children {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            return Err(
+                "RPC process or SSH tunnel stopped. Check RAM and matching versions. No retry."
+                    .into(),
+            );
+        }
+    }
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -288,6 +325,12 @@ async fn generate(r: &Request, plan: &Plan, dir: &Path, binary: &Path) -> Result
     loop {
         tokio::select! {
             result=&mut response=>{
+                // Confirm our server is still alive so a port squatter cannot spoof a reply.
+                for child in &mut children {
+                    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                        return Err("RPC process or SSH tunnel stopped. Check RAM and matching versions. No retry.".into());
+                    }
+                }
                 let mut out=result?;
                 out["totalMs"]=json!(started.elapsed().as_millis());
                 return Ok(out)
@@ -299,6 +342,59 @@ async fn generate(r: &Request, plan: &Plan, dir: &Path, binary: &Path) -> Result
                 }
             }
         }
+    }
+}
+
+async fn run_tracked(
+    state: &Session,
+    mut cmd: Command,
+    text: String,
+    secs: u64,
+    cancel: oneshot::Receiver<()>,
+) -> Result<String, String> {
+    cmd.stdin(Stdio::piped());
+    let task = async move {
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        state.track(&child);
+        let mut out = child.stdout.take().unwrap();
+        let mut err = child.stderr.take().unwrap();
+        async fn capture(
+            stream: &mut (impl tokio::io::AsyncRead + Unpin),
+        ) -> Result<String, String> {
+            let mut tail = Vec::new();
+            let mut chunk = [0; 8192];
+            loop {
+                let len = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
+                if len == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&chunk[..len]);
+                if tail.len() > 32768 {
+                    tail.drain(..tail.len() - 32768);
+                }
+            }
+            Ok(String::from_utf8_lossy(&tail).trim().to_string())
+        }
+        let mut stdin = child.stdin.take();
+        let write = async move {
+            if let Some(mut pipe) = stdin.take() {
+                pipe.write_all(text.as_bytes()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let (written, stdout, stderr, status) =
+            tokio::join!(write, capture(&mut out), capture(&mut err), child.wait());
+        let code = status.map_err(|e| e.to_string())?;
+        let text = stdout?;
+        if !code.success() {
+            return Err(format!("RPC build {code} · {}\n{text}", stderr?));
+        }
+        written.map_err(|e| e.to_string())?;
+        Ok(text)
+    };
+    tokio::select! {
+        _ = cancel => Err("RPC build cancelled".into()),
+        res = timeout(Duration::from_secs(secs), task) => res.map_err(|_| "RPC build timeout".to_string())?
     }
 }
 
@@ -321,15 +417,15 @@ pub async fn distributed(
         .join(REV);
     let binary = base.join(format!("llama-server{}", std::env::consts::EXE_SUFFIX));
     if op == "install" {
-        let _lock = state.begin()?;
+        let (_guard, cancel) = state.begin()?;
         let mut cmd = exe(if cfg!(windows) { "python" } else { "python3" })?;
         cmd.args(["-I", "-", "llama-server"]);
-        run(
+        run_tracked(
+            &state,
             cmd,
-            Input::Text(
-                include_str!("../../../scripts/cluster/build_rpc.py").replace("\r\n", "\n"),
-            ),
+            include_str!("../../../scripts/cluster/build_rpc.py").replace("\r\n", "\n"),
             5400,
+            cancel,
         )
         .await?;
         return Ok(json!({"installed":binary.is_file()}));
@@ -337,7 +433,7 @@ pub async fn distributed(
     if !matches!(op.as_str(), "plan" | "generate") {
         return Err("Unknown RPC action".into());
     }
-    let cancel = if op == "generate" {
+    let session = if op == "generate" {
         Some(state.begin()?)
     } else {
         None
@@ -357,10 +453,10 @@ pub async fn distributed(
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("ssh-pins");
-    let cancel = cancel.ok_or("Missing session")?;
+    let (_guard, cancel) = session.ok_or("Missing session")?;
     tokio::select! {
         _=cancel=>Err("RPC cancelled".into()),
-        result=timeout(Duration::from_secs(1200),generate(&r,&plan,&dir,&binary))=>result.map_err(|_|"RPC timeout")?
+        result=timeout(Duration::from_secs(1200),generate(&state,&r,&plan,&dir,&binary))=>result.map_err(|_|"RPC timeout")?
     }
 }
 
@@ -406,10 +502,14 @@ mod tests {
     #[tokio::test]
     async fn exclusive_cancel() {
         let state = Session::default();
-        let cancel = state.begin().unwrap();
+        let (guard, cancel) = state.begin().unwrap();
         assert!(state.begin().is_err());
         state.stop();
         assert!(cancel.await.is_ok());
+        // Session stays busy until the guard drops after process cleanup.
+        assert!(state.begin().is_err());
+        drop(guard);
+        assert!(state.begin().is_ok());
     }
     #[tokio::test]
     async fn synthetic_api_once() {

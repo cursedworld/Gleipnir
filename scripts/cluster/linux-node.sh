@@ -32,12 +32,17 @@ if [[ "$op" == diagnose ]]; then
     done
   fi
   for u in "$wu" "$au"; do printf '%s ' "$u"; systemctl --user is-active "$u" || true; done
+  if command -v loginctl >/dev/null; then loginctl show-user "$USER" -p Linger 2>/dev/null || true; fi
   exit 0
 fi
 if [[ "$op" == dependencies ]]; then
   if command -v apt-get >/dev/null; then
-    sudo -n apt-get install -y nodejs openssl python3 curl ca-certificates numactl libgomp1 git cmake build-essential iproute2 </dev/null
+    DEBIAN_FRONTEND=noninteractive sudo -n apt-get update </dev/null
+    DEBIAN_FRONTEND=noninteractive sudo -n apt-get install -y nodejs openssl python3 curl ca-certificates numactl libgomp1 git cmake build-essential iproute2 </dev/null
   elif command -v pacman >/dev/null; then
+    if [[ ! -d /var/lib/pacman/sync ]] || [[ -z "$(ls -A /var/lib/pacman/sync 2>/dev/null)" ]]; then
+      sudo -n pacman -Sy --noconfirm </dev/null
+    fi
     sudo -n pacman -S --needed --noconfirm nodejs openssl python curl ca-certificates numactl gcc-libs git cmake base-devel iproute2 </dev/null
   else echo "Install dependencies manually" >&2; exit 1; fi
   exit 0
@@ -85,9 +90,19 @@ JS
   exit 0
 fi
 unpack(){ printf '%s' "$1" | base64 -d > "$3"; echo "$2  $3" | sha256sum -c -; }
+ensure_api_key(){
+  mkdir -p "$base/identity"
+  if [[ ! -s "$base/identity/api.env" ]]; then
+    local k
+    k=$(openssl rand -hex 32)
+    printf 'LLAMA_API_KEY=%s\nGLEIPNIR_WORKER_API_KEY=%s\n' "$k" "$k" > "$base/identity/api.env"
+    chmod 600 "$base/identity/api.env"
+  fi
+}
 if [[ "$op" == install ]]; then
   mkdir -p "$base" "$units"
   cd "$base"
+  ensure_api_key
   stage=$(mktemp -d "$base/install.XXXXXXXX")
   trap 'rm -f "$stage/worker.mjs"; rmdir "$stage" || true' EXIT
   unpack "$worker" "$worker_hash" "$stage/worker.mjs"
@@ -103,6 +118,7 @@ if [[ "$op" == install ]]; then
 Description=Gleipnir Supercluster Worker
 [Service]
 Environment="GLEIPNIR_WORKER_HOME=%h/.local/share/gleipnir-fleet/identity"
+EnvironmentFile=-%h/.local/share/gleipnir-fleet/identity/api.env
 ExecStart=/usr/bin/env node "%h/.local/share/gleipnir-fleet/worker.mjs" serve
 Restart=on-failure
 RestartSec=5
@@ -116,6 +132,7 @@ UNIT
   echo "Worker installed on 127.0.0.1:$port"
   exit 0
 fi
+mkdir -p "$base" "$units"
 cd "$base"
 case "$op" in
   start) systemctl --user start "$wu" ;;
@@ -133,7 +150,9 @@ case "$op" in
     mv -Tf previous.gguf selected.gguf ;;
   invite) node worker.mjs invite ;;
   engine)
+    ensure_api_key
     stage=$(mktemp -d "$base/cpu.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
     cd "$stage"
     mkdir -p scripts/linux
     unpack "$packer" "$packer_hash" scripts/pack_cpu.py
@@ -142,9 +161,16 @@ case "$op" in
     python3 scripts/pack_cpu.py
     set -- src-tauri/target/cpu-package*
     [[ $# == 1 && -x "$1/llama-server" ]]
-    ln -s "$stage/$1" "$stage/new"
+    rel=$(mktemp -d "$base/cpu-release.XXXXXXXX")
+    cp -a "$1/." "$rel/"
+    ln -s "$rel" "$stage/new"
     if [[ -L "$base/cpu" ]]; then cp -P --remove-destination "$base/cpu" "$base/previous-cpu"; fi
     mv -Tf "$stage/new" "$base/cpu"
+    keep_cur=$(readlink -f "$base/cpu" 2>/dev/null || true)
+    keep_prev=$(readlink -f "$base/previous-cpu" 2>/dev/null || true)
+    for old in "$base"/cpu-release.*; do
+      [[ -d "$old" && "$old" != "$keep_cur" && "$old" != "$keep_prev" ]] && rm -rf "$old"
+    done
     cat > "$stage/check-ram.sh" <<'RAM'
 set -eu
 cd "$HOME/.local/share/gleipnir-fleet"
@@ -155,13 +181,17 @@ cd "$HOME/.local/share/gleipnir-fleet"
       while [[ "$cgdir" == /sys/fs/cgroup/* || "$cgdir" == /sys/fs/cgroup ]]; do
         limit=$(cat "$cgdir/memory.max" 2>/dev/null || true)
         used=$(cat "$cgdir/memory.current" 2>/dev/null || true)
-        if [[ $limit =~ ^[0-9]+$ && $used =~ ^[0-9]+$ && $(( (limit-used)/1024 )) -lt $available ]]; then
-          available=$(( (limit-used)/1024 ))
+        if [[ $limit =~ ^[0-9]+$ && $used =~ ^[0-9]+$ ]]; then
+          inactive=$(awk '$1=="inactive_file"{print $2}' "$cgdir/memory.stat" 2>/dev/null || echo 0)
+          [[ $inactive =~ ^[0-9]+$ ]] || inactive=0
+          eff=$(( used > inactive ? used - inactive : 0 ))
+          cap_kib=$(( limit > eff ? (limit - eff)/1024 : 0 ))
+          if (( cap_kib < available )); then available=$cap_kib; fi
         fi
         cgdir=$(dirname "$cgdir")
       done
     fi
-    required=$(( $(stat -Lc %s selected.gguf)/1024 + 7*1024*1024 ))
+    required=$(( $(stat -Lc %s selected.gguf)/1024 + 3*1024*1024 ))
     if (( available < required )); then echo "Insufficient RAM: $available / $required KiB" >&2; exit 1; fi
 RAM
     mv -f "$stage/check-ram.sh" "$base/check-ram.sh"
@@ -171,7 +201,8 @@ Description=Gleipnir loopback CPU API
 [Service]
 WorkingDirectory=%h/.local/share/gleipnir-fleet/cpu
 Environment="LD_LIBRARY_PATH=%h/.local/share/gleipnir-fleet/cpu"
-ExecStartPre=/usr/bin/bash "%h/.local/share/gleipnir-fleet/check-ram.sh"
+EnvironmentFile=-%h/.local/share/gleipnir-fleet/identity/api.env
+ExecStartPre=/bin/bash "%h/.local/share/gleipnir-fleet/check-ram.sh"
 ExecStart="%h/.local/share/gleipnir-fleet/cpu/llama-server" --model "%h/.local/share/gleipnir-fleet/selected.gguf" --host 127.0.0.1 --port 8092 --alias gleipnir-cpu --n-gpu-layers 0 --ctx-size 8192 --parallel 1 --no-webui --no-warmup --jinja
 NoNewPrivileges=yes
 StandardOutput=null
@@ -185,9 +216,9 @@ UNIT
   modelStart|autostart)
     test -x cpu/llama-server
     test -f selected.gguf
-    bash "$base/check-ram.sh"
     if [[ "$op" == modelStart ]]; then
       if systemctl --user is-active --quiet "$au"; then echo "Stop the active API before changing models" >&2; exit 1; fi
+      bash "$base/check-ram.sh"
       systemctl --user start "$au"
     else systemctl --user enable "$au" "$wu"; fi ;;
   modelStop) systemctl --user stop "$au" ;;

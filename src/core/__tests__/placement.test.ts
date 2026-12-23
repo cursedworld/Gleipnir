@@ -155,3 +155,37 @@ it("compares independent answers only after individual approvals and excludes ev
   expect(result[0].answer).toBe("mock");
   expect(result[1].answer).toMatch(/declined/);
 });
+
+it("sanitizes invalid node numeric fields and defers 90s wait timeout until dependencies complete",async()=>{
+  const broken={...node("bad"),slots:0,tokens:Number.NaN,context:Number.NaN};
+  const healthy=node("ok");
+  const picked=place([broken,healthy],root,demand,n=>live({},n===broken?Number.NaN:0));
+  expect(picked.remote).toBeDefined();
+  expect(Number.isFinite(picked.remote!.slots)).toBe(true);
+  expect(picked.remote!.slots).toBeGreaterThanOrEqual(1);
+
+  vi.useFakeTimers();
+  try{
+    let releaseParent!:()=>void;
+    let peerReady=false;
+    const ran:string[]=[];
+    const a=node("a");
+    const q=new TaskQueue("dep-wait",async row=>{
+      ran.push(row.id);
+      if(row.id==="t1")await new Promise<void>(r=>{releaseParent=r});
+      return "ok";
+    },()=>{},undefined,150000,2,undefined,()=>1,6,
+      job=>job.name==="pin-a"?place([a],root,job,()=>peerReady?live():{pending:0,unavailable:true}):{reason:"Local"});
+    const t1=q.start("search","parent",[],"parent",undefined,true);
+    const t2=q.start("analysis","child",[t1],"child","pin-a");
+    await vi.advanceTimersByTimeAsync(100000);
+    // Parent ran 100s; dependent t2 must NOT have timed out at 90s before parent finished.
+    peerReady=true;
+    releaseParent();
+    await vi.advanceTimersByTimeAsync(5000);
+    const rows=await q.results();
+    expect(rows.find(r=>r.id===t2)?.state).toBe("complete");
+    expect(ran).toEqual([t1,t2]);
+    q.close();
+  }finally{vi.useRealTimers()}
+});

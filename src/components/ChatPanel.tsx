@@ -712,7 +712,16 @@ export const ChatPanel: React.FC = () => {
   const { input, attachments } = drafts[draftKey] ?? EMPTY_DRAFT;
   // Async readers retain the key of the chat where the attachment was selected.
   const updateDraft = useCallback((update: (draft: ChatDraft) => ChatDraft) => {
-    setDrafts((all) => ({ ...all, [draftKey]: update(all[draftKey] ?? EMPTY_DRAFT) }));
+    setDrafts((all) => {
+      const next = update(all[draftKey] ?? EMPTY_DRAFT);
+      if (!next.input && next.attachments.length === 0) {
+        if (!(draftKey in all)) return all;
+        const copy = { ...all };
+        delete copy[draftKey];
+        return copy;
+      }
+      return { ...all, [draftKey]: next };
+    });
   }, [draftKey]);
   const setAttachments = useCallback((change: (items: ChatAttachment[]) => ChatAttachment[]) => {
     updateDraft((draft) => ({ ...draft, attachments: change(draft.attachments) }));

@@ -16,9 +16,10 @@ export function usableProfile(p:RoleModel){
 // Units are seconds. Quality is a user rating, not a claim about model capability.
 export function place(nodes:ClusterNode[],workspace:string,job:Demand,load:(node:ClusterNode)=>Load,
   fallback:"local"|"wait"="wait",ru=true):Placement{
-  const key=projectKey(workspace);
   const tr=(a:string,b:string)=>ru?a:b;
   const local=(reason:string)=>({reason:tr("Локально · ","Local · ")+reason});
+  if(!workspace.trim())return local(tr("нет проекта","no workspace"));
+  const key=projectKey(workspace);
   if(job.workspaceTools)return local(tr("нужны инструменты проекта","workspace tools required"));
   const named=nodes.filter(n=>job.name&&n.projects[key]?.names.includes(job.name));
   if(named.length>1)throw Error("Cluster: ambiguous assignment, choose a unique name");
@@ -40,29 +41,34 @@ export function place(nodes:ClusterNode[],workspace:string,job:Demand,load:(node
       !valid(info.slots,1,8)||!valid(info.context,1024,1048576)||!valid(info.active,0,128)){
       reasons.add(tr("нет метрик","missing metrics"));continue;
     }
+    const safeNodeSlots=Number.isFinite(n.slots)&&n.slots>0?Math.max(1,Math.min(8,Math.floor(n.slots))):1;
+    const safeNodeContext=Number.isFinite(n.context)&&n.context>=1024?Math.min(16384,Math.floor(n.context)):8192;
+    const safeNodeTokens=Number.isFinite(n.tokens)&&n.tokens>0?Math.min(4096,Math.floor(n.tokens)):512;
+    const safePending=Number.isFinite(pending)&&pending>0?Math.floor(pending):0;
     const configured=access.profiles?.filter(p=>p.role===job.role)??[];
     const profiles=configured.filter(p=>!named.length||p.model===n.model);
-    if(!profiles.some(p=>p.model===n.model))profiles.push({role:job.role,model:n.model,context:n.context,quality:3,extraMiB:0});
+    if(!profiles.some(p=>p.model===n.model&&usableProfile(p)))profiles.push({role:job.role,model:n.model,context:safeNodeContext,quality:3,extraMiB:0});
     for(const p of profiles){
       if(!usableProfile(p)||!info.models.includes(p.model)){reasons.add(tr("модель недоступна","model unavailable"));continue}
       if(info.free<info.reserve+p.extraMiB){reasons.add("RAM");continue}
-      const needed=Math.max(job.minimum?.get(n.id)??0,Math.ceil(JSON.stringify(job.prompt).length/2)+160+n.tokens);
-      if(needed>Math.min(capacity(info).context,n.context,p.context,job.role==="search"?8192:16384)){
+      const needed=Math.max(job.minimum?.get(n.id)??0,Math.ceil(JSON.stringify(job.prompt).length/2)+160+safeNodeTokens);
+      if(!Number.isFinite(needed)||needed>Math.min(capacity(info).context,safeNodeContext,p.context,job.role==="search"?8192:16384)){
         reasons.add(tr("контекст","context"));continue;
       }
-      const slots=Math.min(n.slots,info.slots),waiting=Math.max(pending,info.active);
+      const slots=Math.max(1,Math.min(safeNodeSlots,info.slots)),waiting=Math.max(safePending,info.active);
       const observed=Array.isArray(info.rates)?info.rates.find(r=>r?.role===job.role&&r.model===p.model)?.rate:undefined;
       const speed=observed??(info.models.length===1?info.lastRate:undefined);
       const measured=typeof speed==="number"&&Number.isFinite(speed)&&speed>0;
       const rate=measured?Math.min(500,speed):10;
-      const latency=Math.max(0,Math.min(30000,info.latencyMs||0));
-      const projected=(latency/1000+(1+waiting/slots)*Math.min(512,n.tokens)/rate);
+      const latency=Math.max(0,Math.min(30000,Number.isFinite(info.latencyMs)?info.latencyMs!:0));
+      const projected=(latency/1000+(1+waiting/slots)*Math.min(512,safeNodeTokens)/rate);
       const score=projected*(1+(3-p.quality)*0.16);
+      if(!Number.isFinite(score))continue;
       const reason=[named.length?tr("По имени","By name"):tr("Авто","Auto"),job.role,
         tr("очередь ","queue ")+waiting+"/"+slots,latency+" ms",p.quality+"/5",
         measured?rate+" t/s":tr("скорость неизвестна","speed unknown"),info.free+" MiB"].join(" · ");
       const remote={...assignment({...n,slots,model:p.model}),automatic:true,reason};
-      ranked.push({score,pending,remote,reason});
+      ranked.push({score,pending:safePending,remote,reason});
     }
   }
   ranked.sort((a,b)=>a.score-b.score||a.pending-b.pending);

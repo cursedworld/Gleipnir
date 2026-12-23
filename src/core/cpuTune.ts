@@ -85,7 +85,7 @@ async function measure(bridge: HostBridge, base: string, model: string, signal: 
 
 // Only called from the explicit, confirmed desktop action. All candidates run sequentially.
 export async function tuneCpu(
-  manager: Pick<ModelManager, "getSnapshot" | "updateConfig" | "start" | "stop" | "checkNow">,
+  manager: Pick<ModelManager, "getSnapshot" | "updateConfig" | "start" | "stop" | "checkNow"> & { setBusy?: (busy: boolean) => void },
   bridge: HostBridge,
   config: ModelConfig,
   signal: AbortSignal,
@@ -111,7 +111,12 @@ export async function tuneCpu(
         }
         if (state.state !== "ready" || !state.modelId || !state.launchedMaxContext)
           throw Error(state.error || "CPU not ready");
-        Object.assign(trial, await measure(bridge, config.baseUrl, state.modelId, signal));
+        manager.setBusy?.(true);
+        try {
+          Object.assign(trial, await measure(bridge, config.baseUrl, state.modelId, signal));
+        } finally {
+          manager.setBusy?.(false);
+        }
       } catch (error) {
         signal.throwIfAborted();
         trial.error = String(error).slice(0, 160);

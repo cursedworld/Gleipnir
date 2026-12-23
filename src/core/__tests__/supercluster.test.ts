@@ -81,3 +81,28 @@ it("reconnects a requested tunnel after a drop but respects a manual disconnect"
     expect(invoke.mock.calls.map(c=>(c[1] as {op:string}).op)).toEqual(["connect","status","connect","disconnect"]);
   }finally{invoke.mockRestore()}
 });
+
+it("unsubscribes shell-exit when closed mid-listen, detects common dev servers, and clears killed tasks",async()=>{
+  let resolveOff!:(off:()=>void)=>void;
+  const unsub=vi.fn();
+  const bridge={
+    onShellExit:()=>new Promise<()=>void>(r=>{resolveOff=r;}),
+    shellStatus:async(id:string)=>({task_id:id,running:true,exit_code:null,output:""}),
+  } as unknown as HostBridge;
+  const inbox=new ShellInbox(bridge,"chat","turn",[]);
+  const listening=inbox.listen();
+  inbox.close();
+  resolveOff(unsub);
+  await listening;
+  expect(unsub).toHaveBeenCalledOnce();
+
+  const f=fixture();
+  await f.inbox.register("http","python -m http.server 8000",1,undefined,false);
+  await f.inbox.register("dev","pnpm run dev",2,undefined,false);
+  expect(f.saved().every(j=>j.kind==="server"&&j.detached)).toBe(true);
+  await f.inbox.register("build","npm run build",3,"finite",true);
+  expect(f.inbox.outstanding).toBe(true);
+  f.inbox.markKilled("build");
+  expect(f.inbox.outstanding).toBe(false);
+  f.inbox.close();
+});

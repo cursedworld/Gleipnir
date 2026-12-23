@@ -86,6 +86,29 @@ fn topology(info: &mut CpuInfo) {
 }
 
 #[cfg(any(not(windows), test))]
+fn node_available_mib(text: &str) -> Option<u64> {
+    let parse_kb = |needle: &str| {
+        text.lines().find_map(|line| {
+            line.split_once(needle)?
+                .1
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    let free = parse_kb("MemFree:")?;
+    let reclaim = parse_kb("Inactive(file):")
+        .map(|inactive| inactive.saturating_add(parse_kb("SReclaimable:").unwrap_or(0)))
+        .or_else(|| parse_kb("FilePages:"))
+        .unwrap_or(0);
+    let total = parse_kb("MemTotal:");
+    let avail = free.saturating_add(reclaim);
+    let clamped = total.map_or(avail, |t| avail.min(t));
+    Some(clamped / 1024)
+}
+
+#[cfg(any(not(windows), test))]
 fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&str>) {
     use std::collections::{BTreeMap, BTreeSet};
     let mut packages = BTreeMap::<u32, (BTreeSet<String>, u128)>::new();
@@ -94,15 +117,19 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
-    for entry in entries.flatten() {
-        let Some(cpu) = entry
-            .file_name()
-            .to_str()
-            .and_then(|s| s.strip_prefix("cpu"))
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
-            continue;
-        };
+    let mut cpu_entries: Vec<(u32, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let cpu = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.strip_prefix("cpu"))
+                .and_then(|s| s.parse::<u32>().ok())?;
+            Some((cpu, entry.path()))
+        })
+        .collect();
+    cpu_entries.sort_unstable_by_key(|(cpu, _)| *cpu);
+    for (cpu, path) in cpu_entries {
         // sysfs includes CPUs outside the affinity mask of a service/container.
         if let Some(list) = allowed {
             let included = list.split(',').any(|range| {
@@ -113,7 +140,6 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
                 continue;
             }
         }
-        let path = entry.path();
         let number = |file: &str| {
             std::fs::read_to_string(path.join(file))
                 .ok()?
@@ -171,17 +197,7 @@ fn linux_topology(info: &mut CpuInfo, root: &std::path::Path, allowed: Option<&s
                 .and_then(|base| {
                     std::fs::read_to_string(base.join(format!("node/node{id}/meminfo"))).ok()
                 })
-                .and_then(|text| {
-                    text.lines().find_map(|line| {
-                        line.split_once("MemFree:")?
-                            .1
-                            .split_whitespace()
-                            .next()?
-                            .parse::<u64>()
-                            .ok()
-                    })
-                })
-                .map(|kb| kb / 1024);
+                .and_then(|text| node_available_mib(&text));
             CpuNode {
                 socket,
                 id,
@@ -397,6 +413,19 @@ fn linux_affinity_and_quota() {
 #[tauri::command]
 pub fn cpu_port_available(port: u16) -> bool {
     port >= 1024 && std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+#[test]
+fn numa_meminfo_counts_reclaimable_page_cache() {
+    let warm = "\
+Node 0 MemTotal:       33554432 kB
+Node 0 MemFree:         1048576 kB
+Node 0 Inactive(file): 20971520 kB
+Node 0 SReclaimable:    2097152 kB
+";
+    assert_eq!(node_available_mib(warm), Some(23552));
+    let fallback = "Node 1 MemTotal: 16777216 kB\nNode 1 MemFree: 524288 kB\nNode 1 FilePages: 8388608 kB\n";
+    assert_eq!(node_available_mib(fallback), Some(8704));
 }
 
 #[test]

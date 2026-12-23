@@ -31,6 +31,7 @@ type Job = {
   row:TaskRow; prompt:string; controller:AbortController; done:Promise<void>; resolve:()=>void;
   retry?:ReturnType<typeof setTimeout>; deadline?:number; minimum?:Map<string,number>; previous?:string;
   timer?:ReturnType<typeof setTimeout>; patch?:Proposal; applied?:boolean;
+  workspaceTools?:boolean; needsPlacement?:boolean;
 };
 type Execute = (row:TaskRow,prompt:string,signal:AbortSignal,propose:(p:Proposal)=>void,notify:(ephemeral?:boolean)=>void,patches:Proposal[],onApproved?:()=>void)=>Promise<string>;
 const roles:WorkerRole[]=["search","analysis","review","patch"];
@@ -57,7 +58,8 @@ export class TaskQueue {
     return job;
   }
   pendingOn(node:string){
-    return this.jobs.filter(j=>j.row.remote?.node===node && pendingTask(j.row)).length;
+    return this.jobs.filter(j=>j.row.remote?.node===node && pendingTask(j.row) &&
+      !j.row.dependencies.some(dep=>pendingTask(this.get(dep).row))).length;
   }
   private notify(ephemeral=false){
     this.update(this.jobs.map(j=>({...j.row,...(j.row.remote&&{remote:{...j.row.remote}})})),ephemeral);
@@ -66,19 +68,42 @@ export class TaskQueue {
     if(this.closed || this.jobs.length>=this.capacity) throw Error("Task limit reached or turn closed");
     if(!roles.includes(role) || !prompt.trim() || prompt.length>6000) throw Error("Invalid role or prompt");
     // Only existing tasks can be parents, so every edge points backwards.
-    dependencies.forEach(id=>this.get(id));
-    const route=this.place?.({role,name,prompt,workspaceTools});
-    const remote=route?route.remote:workspaceTools?undefined:this.assign?.(role,name);
+    const uniqDeps=[...new Set(dependencies)];
+    uniqDeps.forEach(id=>this.get(id));
+    const hasPendingDeps=uniqDeps.some(id=>pendingTask(this.get(id).row));
+    const deferPlace=!!this.place && hasPendingDeps;
+    const route=deferPlace ? undefined : this.place?.({role,name,prompt,workspaceTools});
+    const remote=deferPlace ? undefined : route?route.remote:workspaceTools?undefined:this.assign?.(role,name);
     const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,remote,routing:route?.reason,waiting:route?.wait,
-      prompt,title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
+      prompt,title:(title||prompt).slice(0,96),dependencies:uniqDeps,state:"queued",
       limit:{steps:this.defaultSteps,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
     if(row.remote?.timeoutMs)row.limit.ms=row.remote.timeoutMs;
     let resolve!:()=>void;
     const done=new Promise<void>(r=>{resolve=r;});
-    this.jobs.push({row,prompt,done,resolve,controller:new AbortController()});
+    this.jobs.push({row,prompt,done,resolve,controller:new AbortController(),workspaceTools,needsPlacement:deferPlace});
     this.notify();
     this.pump();
     return row.id;
+  }
+  refresh(){
+    if(this.closed)return;
+    for(const job of this.jobs){
+      if(job.row.state==="queued"&&job.row.waiting&&job.retry&&this.place){
+        clearTimeout(job.retry);
+        job.retry=undefined;
+        try{
+          const route=this.place({role:job.row.role,name:job.row.name,prompt:job.prompt,workspaceTools:job.workspaceTools,minimum:job.minimum});
+          if(job.previous){
+            route.reason=job.previous+" → "+route.reason;
+            if(route.remote)route.remote.reason=route.reason;
+          }
+          job.row={...job.row,remote:route.remote,waiting:route.wait,routing:route.reason,
+            limit:{...job.row.limit,ms:route.remote?.timeoutMs??this.timeout}};
+        }catch(e){this.finish(job,"failed",String(e))}
+      }
+    }
+    this.notify();
+    this.pump();
   }
   private finish(job:Job,state:WorkerState,report:string){
     if(!pendingTask(job.row))return;
@@ -100,6 +125,19 @@ export class TaskQueue {
         this.finish(job,"blocked","Dependency did not complete");
         continue;
       }
+      if(deps.some(pendingTask))continue;
+      if(job.needsPlacement && this.place){
+        job.needsPlacement=false;
+        try{
+          const route=this.place({role:job.row.role,name:job.row.name,prompt:job.prompt,workspaceTools:job.workspaceTools,minimum:job.minimum});
+          job.row={...job.row,remote:route.remote,waiting:route.wait,routing:route.reason,
+            limit:{...job.row.limit,ms:route.remote?.timeoutMs??this.timeout}};
+          this.notify();
+        }catch(e){
+          this.finish(job,"failed",String(e));
+          continue;
+        }
+      }
       if(job.row.waiting){
         if(!job.retry){
           job.deadline??=Date.now()+90000;
@@ -108,7 +146,7 @@ export class TaskQueue {
             if(!job.row.waiting||job.row.state!=="queued")return;
             if(Date.now()>=job.deadline!)return this.finish(job,"failed","No matching worker within 90s. Choose local execution or retry.");
             try{
-              const route=this.place!({role:job.row.role,name:job.row.name,prompt:job.prompt,minimum:job.minimum});
+              const route=this.place!({role:job.row.role,name:job.row.name,prompt:job.prompt,workspaceTools:job.workspaceTools,minimum:job.minimum});
               if(job.previous){
                 route.reason=job.previous+" → "+route.reason;
                 if(route.remote)route.remote.reason=route.reason;
@@ -125,7 +163,7 @@ export class TaskQueue {
       const remote=job.row.remote;
       const running=this.jobs.filter(j=>j.row.state==="running"&&j.row.remote?.node===remote?.node);
       const cap=remote?Math.max(1,Number.isFinite(remote.slots)&&remote.slots>0?Math.floor(remote.slots):1):Math.max(1,this.localSlots());
-      if(deps.some(pendingTask)||running.length>=cap)continue;
+      if(running.length>=cap)continue;
       job.row={...job.row,state:"running",started:Date.now()};
       if(!remote) job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms);
       this.notify();
@@ -183,7 +221,8 @@ export class TaskQueue {
     job.controller.abort();
     job.controller=new AbortController();
     job.patch=undefined;
-    next={...next,reason:job.row.remote.name+" → "+next.name+" · "+next.reason};
+    const suffix=next.reason?" · "+next.reason:"";
+    next={...next,reason:job.row.remote.name+" → "+next.name+suffix};
     job.row={...job.row,routing:next.reason,limit:{...job.row.limit,ms:next.timeoutMs??this.timeout},state:"queued",started:undefined,remote:{...next,attempt:job.row.remote.attempt+1}};
     this.notify();
     this.pump();

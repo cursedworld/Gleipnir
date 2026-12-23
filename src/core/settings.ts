@@ -754,15 +754,52 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
 
     const validSlotMode = (v: unknown): "single" | "auto" | "two" =>
       v === "auto" || v === "two" ? v : "single";
+    const clampInt = (v: unknown, min: number, max: number, fallback: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fallback;
+    const sanitizeCpu = (raw: unknown): AppSettings["model"]["cpu"] => {
+      if (!raw || typeof raw !== "object") return undefined;
+      const c = raw as Record<string, unknown>;
+      const numa =
+        c.numa === "auto" || c.numa === "first" || c.numa === "off" ||
+        c.numa === "interleave" || c.numa === "local" || c.numa === "dual"
+          ? c.numa
+          : "auto";
+      const out: NonNullable<AppSettings["model"]["cpu"]> = {
+        threads: typeof c.threads === "number" && Number.isFinite(c.threads) ? clampInt(c.threads, 0, 1024, 0) : 0,
+        numa,
+      };
+      if (typeof c.reserveMiB === "number" && Number.isFinite(c.reserveMiB)) out.reserveMiB = clampInt(c.reserveMiB, 2048, 131072, 2048);
+      if (typeof c.batchThreads === "number" && Number.isFinite(c.batchThreads)) out.batchThreads = clampInt(c.batchThreads, 0, 1024, 0);
+      if (c.batch === 128 || c.batch === 256 || c.batch === 512 || c.batch === 1024) out.batch = c.batch;
+      if (c.kv === "f16" || c.kv === "q8_0") out.kv = c.kv;
+      if (c.flash === "auto" || c.flash === "on" || c.flash === "off") out.flash = c.flash;
+      if (c.speculate === "off" || c.speculate === "ngram-mod" || c.speculate === "ngram-simple") out.speculate = c.speculate;
+      if (c.prompt === "prefix" || c.prompt === "reuse" || c.prompt === "off") out.prompt = c.prompt;
+      if (typeof c.pin === "boolean") out.pin = c.pin;
+      if (c.power === "speed" || c.power === "economy") out.power = c.power;
+      return out;
+    };
+    mergedModel.cpu = sanitizeCpu(parsed.model?.cpu);
+    const validModels = Array.isArray(parsed.models)
+      ? parsed.models.filter((p): p is NonNullable<typeof p> => !!p && typeof p === "object")
+      : [];
     const rawModels =
-      Array.isArray(parsed.models) && parsed.models.length > 0
-        ? parsed.models.map((p) => ({
-            ...profileFromModelSettings(p.id || "model_default", p.name || "Local Model", defaults.model),
+      validModels.length > 0
+        ? validModels.map((p) => ({
+            ...profileFromModelSettings(
+              typeof p.id === "string" && p.id ? p.id : "model_default",
+              typeof p.name === "string" && p.name ? p.name : "Local Model",
+              defaults.model,
+            ),
             ...p,
+            id: typeof p.id === "string" && p.id ? p.id : "model_default",
+            name: typeof p.name === "string" && p.name ? p.name : "Local Model",
+            scriptArgs: Array.isArray(p.scriptArgs) ? p.scriptArgs.filter((a): a is string => typeof a === "string") : [],
             provider: p.provider ?? "strata",
             slotMode: validSlotMode(p.slotMode),
             fastRouting: p.fastRouting === true,
             thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, defaults.model.thinkingEffort),
+            cpu: sanitizeCpu(p.cpu),
           }))
         : [profileFromModelSettings("model_default", "Qwen4-35B-A3B (Strata)", mergedModel)];
 
@@ -787,8 +824,6 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       ? mergeSkillRoots(configuredRoots, importedSkillRoots(userHome))
       : configuredRoots;
 
-    const clampInt = (v: unknown, min: number, max: number, fallback: number) =>
-      typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fallback;
     const rawCluster = parsed.cluster && typeof parsed.cluster === "object"
       ? {
           enabled: parsed.cluster.enabled === true,
@@ -797,22 +832,80 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
           nodes: Array.isArray(parsed.cluster.nodes)
             ? parsed.cluster.nodes
                 .filter((n): n is NonNullable<typeof n> => !!n && typeof n === "object" && typeof n.id === "string")
-                .map((n) => ({
-                  ...n,
-                  slots: clampInt(n.slots, 1, 8, 1),
-                  context: clampInt(n.context, 1024, 16384, 8192),
-                  tokens: clampInt(n.tokens, 1, 4096, 2048),
-                  seconds: clampInt(n.seconds, 1, 600, 160),
-                  paused: n.paused === true,
-                  projects: Object.fromEntries(Object.entries(n.projects??{}).filter(([,p])=>p&&
-                    Array.isArray(p.names)&&Array.isArray(p.roles)&&Array.isArray(p.files)).map(([k,p])=>[k,{...p,
-                    profiles:Array.isArray(p.profiles)?p.profiles.filter(m=>m&&typeof m.model==="string"&&
-                      ["analysis","patch","search","review"].includes(m.role)):[],
-                  }])),
-                }))
+                .map((n) => {
+                  const ctxMax = clampInt(n.context, 1024, 16384, 8192);
+                  return {
+                    ...n,
+                    name: typeof n.name === "string" ? n.name : n.id,
+                    address: typeof n.address === "string" ? n.address : "",
+                    model: typeof n.model === "string" ? n.model : "",
+                    slots: clampInt(n.slots, 1, 8, 1),
+                    context: ctxMax,
+                    tokens: clampInt(n.tokens, 1, 4096, 2048),
+                    seconds: clampInt(n.seconds, 1, 600, 160),
+                    paused: n.paused === true,
+                    projects: Object.fromEntries(Object.entries(n.projects??{}).filter(([,p])=>p&&typeof p==="object"&&
+                      Array.isArray(p.names)&&Array.isArray(p.roles)&&Array.isArray(p.files)).map(([k,p])=>{
+                        const seen=new Set<string>();
+                        const profiles=Array.isArray(p.profiles)
+                          ? p.profiles.flatMap(m=>{
+                              if(!m||typeof m!=="object"||typeof m.model!=="string")return [];
+                              const model=m.model.trim();
+                              if(!model||model.length>128||!["analysis","patch","search","review"].includes(m.role))return [];
+                              const pk=m.role+"\0"+model;
+                              if(seen.has(pk))return [];
+                              seen.add(pk);
+                              return [{
+                                role:m.role,
+                                model,
+                                quality:clampInt(m.quality,1,5,3),
+                                context:clampInt(m.context,1024,ctxMax,Math.min(8192,ctxMax)),
+                                extraMiB:clampInt(m.extraMiB,0,1048576,0),
+                              }];
+                            })
+                          : [];
+                        return [k,{
+                          ...p,
+                          names:p.names.filter((x): x is string => typeof x==="string"),
+                          roles:p.roles.filter((x): x is "search"|"analysis"|"review"|"patch" => ["search","analysis","review","patch"].includes(x)),
+                          files:p.files.filter((x): x is string => typeof x==="string"),
+                          rpcHost:typeof p.rpcHost==="string"?p.rpcHost:undefined,
+                          profiles,
+                        }];
+                      })),
+                  };
+                })
             : [],
         }
       : undefined;
+
+    const seenFleetPorts = new Set<number>();
+    const rawFleet = Array.isArray(parsed.fleet)
+      ? parsed.fleet.flatMap((h) => {
+          if (!h || typeof h !== "object" || typeof h.id !== "string" || !h.id ||
+              typeof h.host !== "string" || typeof h.user !== "string" || typeof h.name !== "string" ||
+              !Number.isInteger(h.port) || h.port < 1 || h.port > 65535 ||
+              !Number.isInteger(h.worker) || h.worker < 1024 || h.worker > 65535 || h.worker === 8092 ||
+              !Number.isInteger(h.local) || h.local < 1024 || h.local > 65535 ||
+              seenFleetPorts.has(h.local) ||
+              (h.reverse !== true && typeof h.key !== "string")) return [];
+          seenFleetPorts.add(h.local);
+          return [{
+            id: h.id,
+            name: h.name,
+            host: h.host,
+            user: h.user,
+            port: h.port,
+            local: h.local,
+            worker: h.worker,
+            mac: typeof h.mac === "string" ? h.mac : "",
+            key: typeof h.key === "string" ? h.key : "",
+            fingerprint: typeof h.fingerprint === "string" ? h.fingerprint : "",
+            reverse: h.reverse === true,
+            compute: h.compute === true,
+          }];
+        })
+      : [];
 
     const migrated = syncActiveModelSettings({
       ...defaults,
@@ -831,7 +924,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       models: rawModels,
       activeModelId,
       cluster: rawCluster,
-      fleet:Array.isArray(parsed.fleet)?parsed.fleet.filter(h=>h && typeof h.id==="string" && typeof h.host==="string" && typeof h.user==="string" && typeof h.name==="string" && Number.isInteger(h.port) && Number.isInteger(h.worker) && Number.isInteger(h.local) && (h.reverse===true || typeof h.key==="string")):[],
+      fleet: rawFleet,
       ui: {
         ...defaults.ui,
         ...(parsed.ui ?? {}),
