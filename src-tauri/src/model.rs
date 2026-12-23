@@ -395,6 +395,7 @@ mod tests {
 #[cfg(all(test, unix))]
 #[tokio::test]
 async fn linux_launcher_keeps_argv_and_library_directory() {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("gleipnir тест {}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir).unwrap();
@@ -413,9 +414,16 @@ async fn linux_launcher_keeps_argv_and_library_directory() {
         .unwrap();
     fs::remove_dir_all(&dir).unwrap();
     assert!(result.status.success());
-    let dir = dir.display();
+    // Cargo supplies its own search paths. The bundled libraries take precedence
+    // while the nonempty inherited entries retain their original order.
+    let mut output = result.stdout.splitn(2, |&byte| byte == b'\n');
+    let libraries = output.next().unwrap();
+    let mut actual = std::env::split_paths(std::ffi::OsStr::from_bytes(libraries));
+    assert_eq!(actual.next().as_ref(), Some(&dir));
+    let inherited = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+    assert!(actual.eq(std::env::split_paths(&inherited).filter(|p| !p.as_os_str().is_empty())));
     assert_eq!(
-        String::from_utf8(result.stdout).unwrap(),
-        format!("{dir}\n{dir}\n2\n--model\n{path}\n")
+        output.next().unwrap(),
+        format!("{}\n2\n--model\n{path}\n", dir.display()).as_bytes()
     );
 }
