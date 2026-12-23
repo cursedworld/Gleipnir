@@ -11,7 +11,7 @@ import {once} from "node:events";
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 
-test("mutual TLS, five independent nodes, deduplication and revocation",async t=>{
+test("mutual TLS, six independent nodes, deduplication and revocation",async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gleipnir test "));
   const home=path.join(root,"clients");
   const servers=[];
@@ -37,7 +37,7 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
     fs.rmSync(root,{recursive:true,force:true});
   });
   const nodes=[];
-  for(let i=0;i<5;i++){
+  for(let i=0;i<6;i++){
     const d=path.join(root,String(i));process.env.GLEIPNIR_WORKER_HOME=d;
     const w=await import("./worker.mjs?node="+i);
     const temp=http.createServer().listen(0,"127.0.0.1");
@@ -58,8 +58,8 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   }
   const input={prompt:"Пример",model:"mock",ms:process.arch==="riscv64"?180000:30000,tokens:80};
   await Promise.all(nodes.map(n=>n("submit",{input})));
-  for(let i=0;i<100&&peak<5;i++)await delay(20);
-  assert.equal(peak,5);
+  for(let i=0;i<100&&peak<6;i++)await delay(20);
+  assert.equal(peak,6);
   const call=nodes[0];
   assert.equal((await call("submit",{input})).state,"running");
   await assert.rejects(call("submit",{input:{...input,prompt:"other"}}),/Conflicting/);
@@ -83,7 +83,7 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   for(const n of nodes.slice(1))assert.equal((await n("status")).result.text,"Успех");
   // A lost acknowledgement can lead to a retry after the original job finished.
   for(const n of nodes)assert.deepEqual(await n("submit",{input}),await n("status"));
-  assert.equal(calls,5);
+  assert.equal(calls,6);
   const cli=()=>new Promise((resolve,reject)=>{
     const child=execFile(process.execPath,[fileURLToPath(new URL("./worker.mjs",import.meta.url)),"client",home],
       {windowsHide:true},(err,out)=>err?reject(err):resolve(out));
@@ -147,4 +147,14 @@ test("worker refuses a new job below its memory reserve",async t=>{
   await once(s,"listening");
   const {node}=await w.client({op:"pair",address:"127.0.0.1:"+port,code:w.invite()},root);
   await assert.rejects(w.client({op:"submit",node,id:randomUUID(),input:{}},root),/Low RAM/);
+});
+
+test("reverse tunnel pins the coordinator and binds only loopback",async()=>{
+  const {reverseArgs}=await import("./worker.mjs");
+  const argv=reverseArgs("owner@control.test",19842,9842,2222);
+  assert.ok(argv.includes("127.0.0.1:19842:127.0.0.1:9842"));
+  assert.match(argv.join(" "),/StrictHostKeyChecking=yes/);
+  assert.match(argv.join(" "),/ForwardAgent=no/);
+  assert.throws(()=>reverseArgs("-oProxyCommand@control",19842,9842));
+  assert.throws(()=>reverseArgs("owner@control",80,9842));
 });

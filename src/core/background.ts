@@ -42,7 +42,7 @@ export class TaskQueue {
   constructor(readonly turn:string,private execute:Execute,private update:(rows:TaskRow[],ephemeral?:boolean)=>void,
     private signal?:AbortSignal,private timeout=180000,private defaultSteps=10,
     private assign?:(role:WorkerRole,name?:string)=>Assignment|undefined,
-    private localSlots:()=>number=()=>2){
+    private localSlots:()=>number=()=>2,readonly capacity=6){
     if(signal?.aborted)this.closed=true;
     else signal?.addEventListener("abort",this.close,{once:true});
   }
@@ -51,11 +51,14 @@ export class TaskQueue {
     if(!job) throw Error("Unknown task "+id);
     return job;
   }
+  pendingOn(node:string){
+    return this.jobs.filter(j=>j.row.remote?.node===node && pendingTask(j.row)).length;
+  }
   private notify(ephemeral=false){
     this.update(this.jobs.map(j=>({...j.row,...(j.row.remote&&{remote:{...j.row.remote}})})),ephemeral);
   }
   start(role:WorkerRole,prompt:string,dependencies:string[]=[],title="",name?:string){
-    if(this.closed || this.jobs.length>=6) throw Error("Task limit reached or turn closed");
+    if(this.closed || this.jobs.length>=this.capacity) throw Error("Task limit reached or turn closed");
     if(!roles.includes(role) || !prompt.trim() || prompt.length>6000) throw Error("Invalid role or prompt");
     // Only existing tasks can be parents, so every edge points backwards.
     dependencies.forEach(id=>this.get(id));
@@ -179,7 +182,7 @@ export function queueTools(queue:TaskQueue):AgentTool[]{
   const pendingByTarget = new Map<string, string>();
   return [{
     name:"background_task",readOnly:true,planAllowed:true,
-    description:"Start independent read-only jobs and continue working. Role: search, analysis, review or patch (proposes one edit). DependsOn: earlier IDs. Use wait instead of polling. wait without Id joins all. Repeated status waits for the next completion. Results ordered by submission. Max 6 per turn.",
+    description:"Start independent read-only jobs and continue working. Role: search, analysis, review or patch (proposes one edit). DependsOn: earlier IDs. Use wait instead of polling. wait without Id joins all. Repeated status waits for the next completion. Results ordered by submission. Max "+queue.capacity+" per turn.",
     parameters:{type:"object",properties:{Action:{type:"string",enum:["start","status","wait","cancel"]},Role:{type:"string",enum:roles},
       Name:nameParameter,Prompt:{type:"string"},Title:{type:"string",description:"Short task summary"},Id:{type:"string"},DependsOn:{type:"array",items:{type:"string"}}},required:["Action"]},
     async execute(args){

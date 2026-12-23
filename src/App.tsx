@@ -11,6 +11,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TasksTab } from "./components/TasksTab";
 import { TitleBar } from "./components/TitleBar";
 import { useAppStore, type RightTab } from "./store/appStore";
+import {refreshFleet} from "./core/fleet";
 import "./App.css";
 
 const DEFAULT_LEFT_WIDTH = 252;
@@ -41,7 +42,7 @@ export function App() {
   const setRightTab = useAppStore((s) => s.setRightTab);
   const setRightPanelOpen = useAppStore((s) => s.setRightPanelOpen);
   const artifactsCount = useAppStore((s) => s.activeConversation.artifacts.length);
-  const runningTasksCount = useAppStore((s) => s.tasks.filter((tk) => tk.running).length);
+  const runningTasksCount = useAppStore((s) => s.activeConversation.shellJobs?.filter(j=>j.state==="running").length??0);
 
   const [leftWidth, setLeftWidth] = useState<number>(() =>
     readSavedWidth("gleipnir.leftWidth", DEFAULT_LEFT_WIDTH, MIN_LEFT_WIDTH, MAX_LEFT_WIDTH),
@@ -55,12 +56,16 @@ export function App() {
 
   useEffect(() => {
     void init();
+    const timer=setInterval(()=>{
+      const {settings,initialized}=useAppStore.getState();
+      if(initialized)void refreshFleet(settings.fleet??[],settings.cluster?.enabled?settings.cluster.nodes:[]);
+    },5000);
     const refresh = () => {
       const state = useAppStore.getState();
       if (state.initialized) void state.reloadSkills(true);
     };
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    return () => {clearInterval(timer);window.removeEventListener("focus", refresh)};
   }, [init]);
 
   const startResize = useCallback((side: "left" | "right", e: React.MouseEvent) => {

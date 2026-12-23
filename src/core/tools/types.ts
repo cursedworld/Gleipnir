@@ -33,6 +33,7 @@ export interface ArtifactInfo {
 }
 
 export interface ToolContext {
+  shellInbox?: import("../shellInbox").ShellInbox;
   observeRead?: (path: string, text: string, bom?:boolean) => void;
   bridge: HostBridge;
   workspacePath: string;

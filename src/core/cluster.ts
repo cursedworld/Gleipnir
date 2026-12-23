@@ -17,7 +17,7 @@ export interface Assignment {
   timeoutMs?:number; phase:string; generated?:number; tokens?:number; elapsed?:number; digest?:string;
 }
 export interface Info {
-  version:number; apiError?:string; waitStatus?:boolean; arch?:string; models:string[]; cpu:string; threads:number; free:number; total:number;
+  load?:number; temperature?:number; version:number; apiError?:string; waitStatus?:boolean; arch?:string; models:string[]; cpu:string; threads:number; free:number; total:number;
   gpu?:string; lastRate?:number; slots:number; active:number; context:number; paused:boolean; tools:boolean; reserve:number;
 }
 export interface Reply {
@@ -43,12 +43,23 @@ export function trusted(settings:ClusterSettings|undefined,workspace:string){
 export function assignment(n:ClusterNode,attempt=1):Assignment{
   return {node:n.id,name:n.name,model:n.model,slots:Math.max(1,Math.min(8,n.slots)),attempt,timeoutMs:Math.min(600,n.seconds)*1000,id:crypto.randomUUID(),phase:"queued"};
 }
-export function chooseNode(nodes:ClusterNode[],workspace:string,role:WorkerRole,name?:string){
+export interface Load { pending:number; info?:Info; unavailable?:boolean }
+export function chooseNode(nodes:ClusterNode[],workspace:string,role:WorkerRole,name?:string,load?:(n:ClusterNode)=>Load){
   const key=projectKey(workspace);
   const matches=nodes.filter(n=>name&&n.projects[key]?.names.includes(name));
-  const candidates=matches.length?matches:nodes.filter(n=>n.projects[key]?.roles.includes(role));
-  if(candidates.length>1)throw Error("Cluster: ambiguous assignment, choose a unique name");
-  return candidates[0];
+  const candidates=matches.length?matches:nodes.filter(n=>!n.paused && n.projects[key]?.roles.includes(role));
+  if(matches.length>1 || (!load && candidates.length>1))throw Error("Cluster: ambiguous assignment, choose a unique name");
+  if(matches.length || !load || !candidates.length)return candidates[0];
+  const choices=candidates.map((node,index)=>{
+    const {info,pending,unavailable}=load(node);
+    const slots=Math.max(1,Math.min(node.slots,capacity(info).slots));
+    const pressure=Math.max(info?.active??0,pending)/slots;
+    const unavailableNow=unavailable||info&&(info.paused||info.free<info.reserve||!!modelHealth(node,info));
+    return {node,index,pressure,unavailableNow};
+  }).filter(v=>!v.unavailableNow);
+  if(!choices.length)throw Error("Cluster: no available worker for this role");
+  choices.sort((a,b)=>a.pressure-b.pressure||a.index-b.index);
+  return choices[0].node;
 }
 
 export interface ClusterRuntime {
@@ -59,6 +70,7 @@ export interface ClusterRuntime {
   record:(a:Assignment,r:LlmResponse)=>void;
   call?:typeof rpc;
   inspect?:(node:string)=>Promise<Info>;
+  health?:(node:string)=>Omit<Load,"pending">;
 }
 const sensitive=/(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|secret|authorization|access[_-]?token)[ \t]{0,16}["']?[ \t]{0,16}[:=]|(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}|bearer[ \t]+\S+|:\/\/[^/\s:]{1,64}:[^/\s@]{1,128}@)/i;
 const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<=10_000_000;
@@ -150,6 +162,7 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   ensure();
   if(live){
     if(live.paused)throw Error("Worker paused");
+    if(live.free<live.reserve)throw Error("Worker memory reserve");
     const problem=modelHealth(n,live);
     if(problem)throw Error("Cluster: "+problem);
     a.slots=Math.min(a.slots,capacity(live).slots);

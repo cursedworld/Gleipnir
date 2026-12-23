@@ -1,6 +1,6 @@
 [package]
 name = "gleipnir"
-version = "0.18.5"
+version = "0.19.0"
 description = "Local coding agent with CPU and GPU inference"
 authors = ["Gleipnir <cursedworld@users.noreply.github.com>"]
 edition = "2024"

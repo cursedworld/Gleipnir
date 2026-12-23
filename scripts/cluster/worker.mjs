@@ -7,7 +7,7 @@ import https from "node:https";
 import tls from "node:tls";
 import net from "node:net";
 import dgram from "node:dgram";
-import {execFileSync} from "node:child_process";
+import {execFileSync,spawn} from "node:child_process";
 import {randomBytes,createHash,timingSafeEqual,X509Certificate} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
@@ -89,6 +89,19 @@ function memory(){
     }catch{}
   }
   return {free:Math.floor(free/1048576),total:Math.floor(total/1048576)};
+}
+function telemetry(){
+  let temperature;
+  if(process.platform==="linux"){
+    try{
+      const root="/sys/class/thermal/";
+      const values=fs.readdirSync(root).filter(x=>/^thermal_zone\d+$/.test(x)).slice(0,16).flatMap(x=>{
+        try{return [Number(fs.readFileSync(root+x+"/temp","utf8"))/1000]}catch{return []}
+      }).filter(t=>t>0&&t<150);
+      if(values.length)temperature=Math.round(Math.max(...values));
+    }catch{}
+  }
+  return {temperature,load:Math.round(os.loadavg()[0]*100)/100};
 }
 async function sensors(){
   const {execFile}=await import("node:child_process");
@@ -235,7 +248,7 @@ export function serve(){
         }),q.probe?null:sensors()]);
         check(owner()===identity,"Access denied");
         const list=Array.isArray(models?.data)?models.data.slice(0,32).map(m=>String(m.id).slice(0,128)):[];
-        return send({name:os.hostname(),models:list,apiError,waitStatus:true,...processor(),
+        return send({name:os.hostname(),models:list,apiError,waitStatus:true,...telemetry(),...processor(),
           ...memory(),gpu,lastRate,slots:cfg.slots,active:active().length,context:cfg.context,tools:false,paused:paused(),reserve:cfg.reserveMiB});
       }
       if(q.op==="revoke"){revoke();return send({ok:true})}
@@ -357,6 +370,31 @@ export async function client(q,home){
   return request(auth,{op:q.op,id:q.id,input:q.input,probe:q.probe,waitMs:q.waitMs});
 }
 
+// Administrator must verify and pin the coordinator in known_hosts first.
+export function reverseArgs(target,remote,worker,port=22){
+  check(typeof target==="string"&&/^[a-zA-Z_][\w.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(target),"Expected user@host");
+  check(limit(+remote,1024,65535)&&limit(+worker,1024,65535)&&limit(+port,1,65535),"Invalid ports");
+  return ["-F","none","-NT","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oForwardAgent=no",
+    "-oExitOnForwardFailure=yes","-oServerAliveInterval=10","-oServerAliveCountMax=3",
+    "-p",String(+port),"-R","127.0.0.1:"+(+remote)+":127.0.0.1:"+(+worker),target];
+}
+async function reverse([target,remote,port]){
+  const cfg=config();
+  check(cfg.host==="127.0.0.1","Reverse tunnel requires a loopback Worker");
+  const params=reverseArgs(target,remote,cfg.port,port);
+  let stopped=false,child;
+  const ctrl=new AbortController();
+  for(const sig of ["SIGTERM","SIGINT"])process.once(sig,()=>{stopped=true;ctrl.abort();child?.kill()});
+  while(!stopped){
+    child=spawn("ssh",params,{stdio:["ignore","ignore","inherit"],windowsHide:true});
+    await new Promise((resolve,reject)=>{
+      child.once("error",reject);
+      child.once("exit",resolve);
+    });
+    if(!stopped)await delay(15000,undefined,{signal:ctrl.signal}).catch(()=>{});
+  }
+}
+
 async function main([op,...args]){
   if(op==="client"){
     try{console.log(JSON.stringify({ok:await client(await bounded(process.stdin),args[0])}))}
@@ -364,6 +402,7 @@ async function main([op,...args]){
     return;
   }
   switch(op){
+    case "reverse":await reverse(args);break;
     case "doctor":{
       let openssl="";
       try{openssl=execFileSync("openssl",["version"],{encoding:"utf8",windowsHide:true}).trim()}catch{}
@@ -409,7 +448,7 @@ async function main([op,...args]){
       }
       break;
     }
-    default:console.log("doctor | init [IPv4] [port] [local /v1 URL] | serve | invite | revoke | pause | resume | status | service [remove]");
+    default:console.log("doctor | reverse user@host coordinatorPort [sshPort] | init [IPv4] [port] [local /v1 URL] | serve | invite | revoke | pause | resume | status | service [remove]");
   }
 }
 if(process.argv[1]&&fs.existsSync(process.argv[1])&&fs.realpathSync.native(process.argv[1])===fs.realpathSync.native(fileURLToPath(import.meta.url))){

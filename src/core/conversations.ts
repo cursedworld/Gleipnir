@@ -1,3 +1,4 @@
+import { reconcileJobs } from "./shellInbox";
 import type { TurnActivity } from "./activity";
 import type { ReviewReport } from "./selfReview";
 import type { HostBridge } from "./bridge";
@@ -73,6 +74,7 @@ export type UiTimelineItem =
   | { id: string; kind: "notice"; text: string; isError?: boolean; action?: "continue"; checkpointId?: string };
 
 export interface ConversationData {
+  shellJobs?:import("./shellInbox").ShellJob[];
   usageDays?: import("./tokenStats").Bucket[];
   id: string;
   title: string;
@@ -327,4 +329,13 @@ async function deleteUnlocked(bridge: HostBridge, id: string): Promise<void> {
       existing.filter((s) => s.id !== id),
     );
   }
+}
+
+export function recordShellExit(bridge:HostBridge,chat:string,row:import("./bridge").ShellTaskStatus) {
+  return serialized(async()=>{
+    const conv=await loadConversation(bridge,chat);
+    if(!conv?.shellJobs?.some(j=>j.id===row.task_id && j.state==="running"))return;
+    const shellJobs=conv.shellJobs.map(j=>j.id===row.task_id ? reconcileJobs([j],[row])[0] : j);
+    await saveUnlocked(bridge,{...conv,shellJobs},false);
+  });
 }

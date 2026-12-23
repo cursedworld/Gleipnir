@@ -136,6 +136,14 @@ export class Evidence {
     });
   }
 
+  shellFinished(job:import("./shellInbox").ShellJob){
+    if(!this.background.has(job.id))return;
+    const callId="shell:"+job.id;
+    this.observe({type:"tool-start",callId,name:"manage_task",argumentsRaw:JSON.stringify({Action:"status",TaskId:job.id})});
+    this.observe({type:"tool-result",callId,name:"manage_task",isError:job.exit!==0,
+      output:"TaskId: "+job.id+"\nRunning: false\nExit code: "+(job.exit??-1)+"\nOutput:\n"+(job.tail??"")});
+  }
+
   report() {
     return {
       recent: this.history.slice(-18),

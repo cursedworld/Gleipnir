@@ -1,11 +1,13 @@
 import { useWorkers, WorkersPanel, isActive } from "./WorkersPanel";
 import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "../store/appStore";
+import { continueShell, writeShell, useAppStore } from "../store/appStore";
 
 export const TasksTab: React.FC = () => {
   const { t } = useTranslation();
-  const tasks = useAppStore((s) => s.tasks);
+  const all = useAppStore((s) => s.tasks);
+  const jobs = useAppStore(s=>s.activeConversation.shellJobs)??[];
+  const tasks = all.filter(t=>jobs.some(j=>j.id===t.task_id));
   const workers = useWorkers();
   const chatId = useAppStore(s => s.activeConversation.id);
   const focus = useAppStore(s => s.workerFocus);
@@ -27,7 +29,24 @@ export const TasksTab: React.FC = () => {
 
 function Processes() {
   const { t } = useTranslation();
-  const tasks = useAppStore(s => s.tasks);
+  const {i18n}=useTranslation();
+  const ru=i18n.language.startsWith("ru");
+  const all = useAppStore(s => s.tasks);
+  const jobs = useAppStore(s=>s.activeConversation.shellJobs)??[];
+  const [now,tick]=React.useState(Date.now);
+  const [error,fail]=React.useState("");
+  const turn=useAppStore(s=>s.isRunning && s.activeConversation.uiItems.filter(i=>i.kind==="user").slice(-1)[0]?.id);
+  const running=jobs.some(j=>j.state==="running");
+  useEffect(()=>{
+    if(!running)return;
+    const timer=setInterval(()=>tick(Date.now()),1000);
+    return ()=>clearInterval(timer);
+  },[running]);
+  const tasks=jobs.map(job=>{
+    const row=all.find(t=>t.task_id===job.id);
+    return {job,task_id:job.id,command:job.command,exit_code:job.exit,running:job.state==="running",
+      changed:job.state==="running"?(row?.changed??job.changed):job.changed,output:row?.output??job.tail};
+  });
   const refreshTasks = useAppStore((s) => s.refreshTasks);
   const killTask = useAppStore((s) => s.killTask);
 
@@ -50,11 +69,12 @@ function Processes() {
         </button>
       </div>
       <div className="tasks-list">
+        {error && <small role="alert">{error}</small>}
         {tasks.map((task) => (
           <div key={task.task_id} className="task-card">
             <div className="task-header">
               <span className={`tool-status ${task.running ? "run" : task.exit_code === 0 ? "ok" : "err"}`}>
-                {task.running ? t("tasks.running") : `${t("tasks.exited")} (${task.exit_code})`}
+                {task.job.state==="unknown" ? (ru?"Исход неизвестен":"Unknown outcome") : task.running ? t("tasks.running") : `${t("tasks.exited")} (${task.exit_code})`}
               </span>
               <code className="truncate task-cmd" title={task.command}>
                 {task.command}
@@ -62,12 +82,28 @@ function Processes() {
               {task.running && (
                 <button
                   className="btn btn-danger btn-xs"
-                  onClick={() => void killTask(task.task_id)}
+                  onClick={() => void killTask(task.task_id).catch(e=>fail(String(e)))}
                 >
                   {t("tasks.kill")}
                 </button>
               )}
             </div>
+            <small title={task.job.turn}>
+              {ru?({server:"Сервер",input:"Ожидает ввода",finite:"Команда"})[task.job.kind]:task.job.kind}
+              {" · "+Math.max(0,Math.floor(((task.running?now:task.job.changed)-task.job.started)/1000))+" s · "}
+              {new Date(task.changed).toLocaleTimeString()}
+              {task.running && (ru?" · без вывода ":" · quiet ")+Math.max(0,Math.floor((now-task.changed)/1000))+" s"}
+            </small>
+            {task.running && <form style={{display:"flex",gap:4,flexWrap:"wrap"}} onSubmit={e=>{
+              e.preventDefault();
+              const input=e.currentTarget.elements.namedItem("stdin") as HTMLInputElement;
+              void writeShell(task.task_id,input.value).then(()=>{input.value="";fail("")},e=>fail(String(e)));
+            }}>
+              <input name="stdin" aria-label="stdin" autoComplete="off" style={{minWidth:0,flex:1}}/>
+              <button className="btn btn-xs">{ru?"Ввод":"Send"}</button>
+              {turn===task.job.turn && !task.job.detached && <button className="btn btn-xs" type="button"
+                onClick={()=>continueShell(task.task_id)}>{ru?"Продолжить без ожидания":"Continue without waiting"}</button>}
+            </form>}
             <pre className="code-pre task-output">{task.output || "(no output)"}</pre>
           </div>
         ))}

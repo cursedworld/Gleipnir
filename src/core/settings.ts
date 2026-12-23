@@ -245,6 +245,7 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
 
 export interface AppSettings {
   cluster?: import("./cluster").ClusterSettings;
+  fleet?: import("./fleet").FleetHost[];
   model: {
     provider: LocalModelProvider;
     modelIdOverride?: string;
@@ -824,6 +825,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       models: rawModels,
       activeModelId,
       cluster: rawCluster,
+      fleet:Array.isArray(parsed.fleet)?parsed.fleet.filter(h=>h && typeof h.id==="string" && typeof h.host==="string" && typeof h.user==="string" && typeof h.name==="string" && Number.isInteger(h.port) && Number.isInteger(h.worker) && Number.isInteger(h.local) && (h.reverse===true || typeof h.key==="string")):[],
       ui: {
         ...defaults.ui,
         ...(parsed.ui ?? {}),

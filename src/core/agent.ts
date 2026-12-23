@@ -1,3 +1,4 @@
+import { ShellInbox, type ShellJob } from "./shellInbox";
 import { assignment, chooseNode, remoteTask, type ClusterRuntime } from "./cluster";
 import { linux } from "./platform";
 import type { RouteFactory } from "./routePlan";
@@ -201,6 +202,10 @@ export interface RunAgentOptions {
   turnId?: string;
   onTasks?: (rows:TaskRow[], ephemeral?:boolean)=>void;
   cluster?: ClusterRuntime;
+  sharedInbox?:ShellInbox;
+  shellJobs?:ShellJob[];
+  bindShell?:(inbox?:ShellInbox)=>void;
+  onShellJobs?:(jobs:ShellJob[],checkpoint:boolean)=>void;
   bindQueue?: (queue?:TaskQueue)=>void;
   readPool?: RequestPool;
   usageWorker?: import("./llm").UsageScope["worker"];
@@ -275,7 +280,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
   const readPool=opts.readPool ?? new RequestPool(()=>3);
   const cluster=opts.cluster;
-  const target=(role:TaskRow["role"],name?:string)=>cluster&&chooseNode(cluster.nodes,opts.workspacePath,role,name);
+  const target=(role:TaskRow["role"],name?:string):import("./cluster").ClusterNode|undefined=>
+    cluster&&chooseNode(cluster.nodes,opts.workspacePath,role,name,n=>({
+      pending:queue?.pendingOn(n.id)??0,...cluster.health?.(n.id)
+    }));
   const queue=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
     async (row,prompt,signal,propose,notify,patches,onApproved)=>{
       if(row.remote&&cluster)return remoteTask(cluster,opts.bridge,opts.workspacePath,row,prompt,signal,propose,notify,patches,onApproved);
@@ -311,9 +319,15 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       return child.finalText;
     },opts.onTasks??(()=>{}),opts.signal,undefined,opts.subagentMaxSteps?subagentMaxSteps:10,(role,name)=>{
       const node=target(role,name);
-      return node ? assignment(node) : undefined;
-    },()=>Math.max(1,typeof opts.llm.slots==="function"?opts.llm.slots():2));
+      if(!node)return undefined;
+      const live=cluster?.health?.(node.id).info;
+      return assignment({...node,slots:Math.min(node.slots,live?.slots??node.slots)});
+    },()=>Math.max(1,typeof opts.llm.slots==="function"?opts.llm.slots():2),
+    Math.max(6, Math.min(128,(cluster?.nodes.length??0)*2+2)));
   opts.bindQueue?.(queue);
+  const inbox=opts.sharedInbox ?? (opts.isSubagent || (!opts.shellJobs && !opts.onShellJobs) ? undefined : new ShellInbox(opts.bridge,opts.conversationId,
+    opts.turnId??crypto.randomUUID(),opts.shellJobs,opts.onShellJobs,opts.signal));
+  opts.bindShell?.(inbox);
   const tools = buildToolList({
     mode: opts.mode,
     extraTools: [...(opts.extraTools??[]),...(queue?queueTools(queue):[])],
@@ -366,6 +380,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let stepsUsed = 0;
 
   const toolCtx: ToolContext = {
+    shellInbox:inbox,
     observeRead: (path,text,bom)=>{
       route?.onRead(path,text);
       if(opts.worker) {
@@ -413,6 +428,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             artifactsDir: opts.artifactsDir,
             conversationId: opts.conversationId,
             mode: childMode,
+            sharedInbox:typeName==="self"?inbox:undefined,
             messages: [{ role: "user", content: prompt + (routeRole==="review" ? await reviewerContext() : "") }],
             task:prompt, route:opts.route,routeRevision:opts.routeRevision,routeRole,
             systemPromptOverride: buildSubagentSystemPrompt(
@@ -573,6 +589,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     };
 
     let remaining=opts.worker?.tokens ?? Infinity;
+    if(opts.shellJobs?.some(j=>j.state==="running"))await inbox?.listen();
+    const receive=async(final=false)=>{
+      const content=await inbox?.settle(final,job=>intelligence.evidence.shellFinished(job));
+      if(!content)return;
+      messages.push({role:"user",name:"gleipnir_feedback",content});
+      await opts.onCheckpoint?.([...messages]);
+    };
     const gather=async()=>{
       if(!queue?.outstanding)return false;
       const reports=await queue.results(undefined,true,true);
@@ -583,6 +606,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       return true;
     };
     for (let step = 0; step < maxSteps; step++) {
+      await receive(step===maxSteps-1);
       if(step===maxSteps-1)await gather();
       if (opts.signal?.aborted) {
         break;
@@ -699,8 +723,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         maxTokens: Math.min(turnMaxTokens,remaining),
         onAdmitted: opts.onAdmitted,
         signal: opts.signal,
-        onTextDelta: (delta) => {if(!queue?.outstanding)emit({ type: "text-delta", delta });},
-        onReasoningDelta: (delta) => {if(!queue?.outstanding)emit({ type: "reasoning-delta", delta });},
+        onTextDelta: (delta) => {if(!queue?.outstanding && !inbox?.outstanding)emit({ type: "text-delta", delta });},
+        onReasoningDelta: (delta) => {if(!queue?.outstanding && !inbox?.outstanding)emit({ type: "reasoning-delta", delta });},
         onStreamStats: (stats) => {
           const retained = typeof stats.retainedTokens === "number" ? stats.retainedTokens : 0;
           const liveCtx = Math.max(monotonicFloorTokens, baseContextTokens + retained);
@@ -785,8 +809,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
 
       if (effectiveToolCalls.length === 0) {
-        if(queue?.outstanding){
+        if(queue?.outstanding || inbox?.outstanding){
           messages.pop();
+          await receive(true);
           finalText="";
           await gather();
           continue;
@@ -1114,6 +1139,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     emit({ type: "error", message: msg });
     throw err;
   } finally {
+    if(!opts.sharedInbox)inbox?.close();
+    opts.bindShell?.(undefined);
     queue?.close();
     opts.bindQueue?.(undefined);
   }

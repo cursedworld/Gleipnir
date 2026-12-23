@@ -36,14 +36,14 @@ it("defaults to local and enforces per-project trust and unique manual routing",
   expect(chooseNode([a],root,"search")).toBeUndefined();
 });
 
-it("admits five distinct workers and a local job concurrently",async()=>{
+it("admits eight distinct workers and a local job concurrently",async()=>{
   const live=new Set<string>();
   const q=new TaskQueue("turn",async r=>{live.add(r.id);return "ok"},()=>{},undefined,1000,2,
-    (_,name)=>name?assignment(node(name)):undefined);
-  for(let i=0;i<5;i++)q.start("search","find",[],"",String(i));
+    (_,name)=>name?assignment(node(name)):undefined,()=>1,18);
+  for(let i=0;i<8;i++)q.start("search","find",[],"",String(i));
   q.start("search","local");
   await Promise.resolve();
-  expect(live.size).toBe(6);
+  expect(live.size).toBe(9);
   expect((await q.results()).every(x=>x.state==="complete")).toBe(true);
 });
 
@@ -272,4 +272,11 @@ it("waits after explicit busy rejection with the same id and a reduced budget",a
     expect(call.mock.calls[0][0].id).toBe(call.mock.calls[1][0].id);
     expect((call.mock.calls[1][0].input as {ms:number}).ms).toBeLessThan(60000);
   }finally{vi.useRealTimers()}
+});
+
+it("balances shared roles while preserving exclusive named destinations",()=>{
+  expect(chooseNode([a,b],root,"analysis",undefined,n=>({pending:n===a?2:0}))).toBe(b);
+  expect(chooseNode([a,b],root,"analysis","Agent-a",()=>({pending:2,unavailable:true}))).toBe(a);
+  expect(chooseNode([a,b],root,"analysis",undefined,n=>({pending:0,unavailable:n===a}))).toBe(b);
+  expect(()=>chooseNode([a,b],root,"analysis",undefined,()=>({pending:0,unavailable:true}))).toThrow(/available/);
 });

@@ -115,8 +115,17 @@ async fn exchange(
         "initializationOptions":options
     }})).await?;
     let mut initialized = false;
+    // Some servers publish an empty syntax pass before semantic diagnostics.
+    let mut quiet_until = None;
     loop {
-        let msg = frame(input).await?;
+        let msg = if let Some(until) = quiet_until {
+            match tokio::time::timeout_at(until, frame(input)).await {
+                Ok(result) => result?,
+                Err(_) => return Ok(json!([])),
+            }
+        } else {
+            frame(input).await?
+        };
         if let Some(method) = msg["method"].as_str() {
             if !msg["id"].is_null() {
                 let mut response = json!({"jsonrpc":"2.0","id":msg["id"]});
@@ -151,6 +160,15 @@ async fn exchange(
                         == Some(file)
                 })
             {
+                if msg["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                {
+                    quiet_until.get_or_insert_with(|| {
+                        tokio::time::Instant::now() + Duration::from_millis(900)
+                    });
+                    continue;
+                }
                 return Ok(msg["params"]["diagnostics"].clone());
             }
             continue;

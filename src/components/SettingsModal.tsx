@@ -97,6 +97,7 @@ export const SettingsModal: React.FC = () => {
     const nextSettings: AppSettings = {
       ...draft,
       models: live.models,
+      fleet:live.fleet,
       activeModelId: live.activeModelId,
       projects: live.projects,
       lastWorkspace: live.lastWorkspace,

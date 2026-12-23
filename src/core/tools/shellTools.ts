@@ -9,7 +9,7 @@ function shellPoller() {
   return async (ctx: ToolContext, id?: string) => {
     const target = id ? "task:" + id : "list";
     const last = previous.get(target);
-    const read = async () => id ? [await ctx.bridge.shellStatus(id)] : await ctx.bridge.shellList();
+    const read = async () => id ? [await ctx.bridge.shellStatus(id)] : (await ctx.bridge.shellList()).filter(t=>!ctx.shellInbox || ctx.shellInbox.owns(t.task_id));
     let wake!: () => void;
     const changed = new Promise<void>(resolve => { wake = resolve; });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -63,6 +63,8 @@ export function createShellTools(): AgentTool[] {
       properties: {
         CommandLine: { type: "string", description: shellName+" command to run" },
         Cwd: { type: "string", description: "Working directory (defaults to workspace)" },
+        TaskKind: { type:"string", enum:["finite","server","input"], description:"Default finite. Use server for watchers and input for interactive commands." },
+        ContinueWhileRunning: {type:"boolean",description:"True only for independent work. Finite tasks deliver completion automatically. Never poll."},
         WaitMsBeforeAsync: {
           type: "integer",
           description: "Wait time in ms before backgrounding (500-10000, default 5000)",
@@ -102,6 +104,7 @@ export function createShellTools(): AgentTool[] {
       });
 
       try {
+        const started=Date.now();
         targetTaskId = await ctx.bridge.shellStart(commandLine, cwd);
         ctx.emitEvent?.({ type: "command-started" });
         // Check if it already exited before listener registered targetTaskId
@@ -129,9 +132,10 @@ export function createShellTools(): AgentTool[] {
           return `Exit code: ${status.exit_code ?? exitedCode ?? -1}\n${status.output}`;
         }
 
+        await ctx.shellInbox?.register(targetTaskId,commandLine,started,args.TaskKind,args.ContinueWhileRunning===true);
         return [
           `TaskId: ${targetTaskId}`,
-          "Status: running in background; use manage_task to inspect status, send input, or kill.",
+          ctx.shellInbox ? "Status: running in background. Finite results arrive automatically. Do not poll." : "Status: running in background; use manage_task to inspect status, send input, or kill.",
           status.output ? `Partial output:\n${status.output}` : "(no output yet)",
         ].join("\n");
       } finally {
@@ -161,6 +165,7 @@ export function createShellTools(): AgentTool[] {
     async execute(args, ctx) {
       const action = String(args.Action ?? "");
       if (action === "list") {
+        ctx.shellInbox?.waitNext();
         const { rows: list, pendingPoll } = await poll(ctx);
         if (list.length === 0) return "No shell tasks.";
         const text = list
@@ -174,8 +179,11 @@ export function createShellTools(): AgentTool[] {
       const taskId = String(args.TaskId ?? "");
       if (!taskId) return `Error: TaskId is required for action '${action}'.`;
 
+      if(ctx.shellInbox && !ctx.shellInbox.owns(taskId))return "Error: Unknown task in this chat.";
       if (action === "status") {
         const { rows: [st], unchanged, pendingPoll } = await poll(ctx, taskId);
+        ctx.shellInbox?.waitNext(taskId);
+        ctx.shellInbox?.acknowledge(st);
         const output = unchanged ? "(unchanged; still running)" : st.output;
         return { pendingPoll, text: `TaskId: ${st.task_id}\nRunning: ${st.running}\nExit code: ${st.exit_code}\nOutput:\n${output}` };
       }

@@ -1,3 +1,4 @@
+import {FleetPanel} from "./FleetPanel";
 import {cpuLabel} from "../core/cpu";
 import {ask} from "@tauri-apps/plugin-dialog";
 import {useEffect,useState} from "react";
@@ -72,6 +73,7 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
     </div>
     <small>{label("Доступ настраивается для текущего проекта. Перед каждой отправкой появится предпросмотр.","Permissions apply to this project. Preview every outgoing task.")}</small>
     <code>{root}</code>
+    <FleetPanel nodes={value.nodes} select={(ip,invite)=>{addressSet(ip);codeSet(invite??"")}}/>
     <details className="cluster-box"><summary>{label("Подключение Worker","Connect a Worker")}</summary>
       <p>{label("На другом ПК с Node.js 18+ и OpenSSL 3 укажи его адрес LAN или VPN и адрес уже настроенного API. Ссылки на загрузку в REQUIREMENTS.md рядом с worker.mjs. Файл worker.mjs находится в папке cluster приложения.","Use Node.js 18+ and OpenSSL 3 on the worker. Set its LAN or VPN address and existing API URL. See REQUIREMENTS.md for downloads. Find worker.mjs in the app’s cluster directory.")}</p>
       <pre>node worker.mjs doctor{"\n"}node worker.mjs init 192.168.1.20 9842 http://127.0.0.1:8092/v1{"\n"}node worker.mjs serve</pre>
@@ -86,7 +88,7 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
         const result=await rpc<string[]>({op:"discover"});show(result);
         if(result.length)addressSet(result[0]);else fail(label("Нет объявлений в LAN. Введи адрес вручную.","No LAN announcements. Enter an address manually."));
       })}>{label("Поиск в LAN","Scan LAN")}</button>
-      <button className="btn btn-primary" disabled={busy||!address||!code||value.nodes.length>=5} onClick={()=>void run(pair)}>{label("Связать","Pair")}</button>
+      <button className="btn btn-primary" disabled={busy||!address||!code} onClick={()=>void run(pair)}>{label("Связать","Pair")}</button>
     </div>
     {error&&<small role="alert">{error}</small>}
     {value.nodes.map(n=><NodeCard key={n.id} n={n} root={root} enabled={value.enabled} busy={busy}
@@ -96,7 +98,7 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
         await rpc({op:forget?"forget":"revoke",node:n.id});
         await membership(nodes=>nodes.filter(item=>item.id!==n.id));
       })}/>)}
-    <small>{value.nodes.length}/5 · {label("Без назначений задачи выполняются локально. Сначала назначь роли, затем сохрани настройки.","Unassigned tasks stay local. Assign roles and save settings.")}</small>
+    <small>{value.nodes.length} · {label("Без назначений задачи выполняются локально. Сначала назначь роли, затем сохрани настройки.","Unassigned tasks stay local. Assign roles and save settings.")}</small>
   </section>;
 }
 
@@ -132,9 +134,10 @@ function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string
   const list=(s:string)=>s.split("\n");
   return <details open className="cluster-box">
     <summary>{n.name} · {n.address} <span data-online={online&&!issue}>{n.paused||info?.paused?label("Пауза","Paused"):!enabled?"—":online?issue?label("Узел доступен · ","Connected · ")+issue:"Online":status?"Offline":"…"}</span></summary>
-    <small>{status}</small>
+    <small>Worker · {online?"Online":enabled?status?"Offline":"…":"—"} · API · {info?.apiError??(info?info.models.length?"Online":label("Нет моделей","No models"):"—")} · {status}</small>
     {info&&<div className="cluster-info">{info.arch&&cpuLabel({arch:info.arch,avx2:false})} · {info.cpu} · {info.threads} CPU<br/>
       RAM {info.free} / {info.total} MiB · {label("резерв","reserve")} {info.reserve} MiB · {info.active}/{info.slots} {label("слотов","slots")} · {info.context} ctx · tools {info.tools?"✓":"—"}
+      {typeof info.load==="number" && <div>Load {info.load} {info.temperature!=null&&" · "+info.temperature+" °C"}</div>}
       {info.lastRate!=null&&<div>{info.lastRate} t/s · {label("последний запрос целиком","last request including prefill")}</div>}
       {info.gpu&&<div>GPU · {info.gpu} (MiB, °C)</div>}
       {!info.models.length&&<div>{label("API не сообщил о доступных моделях","No models advertised by the API")}</div>}

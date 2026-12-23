@@ -1,7 +1,10 @@
+import { ShellInbox, consumeJobs, reconcileJobs } from "../core/shellInbox";
+import {recordShellExit} from "../core/conversations";
+import { resourceStatus, probeNode } from "../core/fleet";
 import { cpuPort, cpuReserve } from "../core/cpu";
 import { tuneCpu, type CpuTrial } from "../core/cpuTune";
 import { approveTransfer } from "./clusterApproval";
-import { assignment, trusted, rpc } from "../core/cluster";
+import { assignment, trusted } from "../core/cluster";
 import { localDay } from "../core/tokenStats";
 import { taskKey, traceOf, type WorkerProgress } from "../core/workerInfo";
 import { UsageArchive } from "../core/usageArchive";
@@ -141,6 +144,10 @@ export function compareUsage(restart = false) {
   return usageCompare.sample(bridge, settings.model.baseUrl, restart);
 }
 
+let currentShell:ShellInbox|undefined;
+const owners=new Map<string,string>();
+export function continueShell(id:string){currentShell?.release(id)}
+export async function writeShell(id:string,input:string){await bridge.shellWriteStdin(id,input+"\n")}
 let currentQueue:TaskQueue|undefined;
 const slots = new SlotGuard();
 llm.slots=()=>slots.slots();
@@ -327,7 +334,7 @@ interface AppStoreState {
   pendingApproval: PendingApproval | null;
   pendingQuestion: PendingQuestion | null;
 
-  tasks: ShellTaskStatus[];
+  tasks: (ShellTaskStatus & {changed?:number})[];
 
   init: () => Promise<void>;
   toggleLeftSidebar: () => void;
@@ -685,13 +692,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return {
           tasks: state.tasks.map((t) =>
             t.task_id === ev.task_id
-              ? { ...t, output: (t.output + ev.chunk).slice(-65536) }
+              ? { ...t, changed:Date.now(), output: (t.output + ev.chunk).slice(-65536) }
               : t,
           ),
         };
       });
     });
     await bridge.onShellExit((ev) => {
+      const owner=owners.get(ev.task_id);
+      owners.delete(ev.task_id);
+      if(owner && owner!==get().activeConversation.id){
+        void bridge.shellStatus(ev.task_id).then(row=>recordShellExit(bridge,owner,row)).catch(()=>{});
+      }else if(owner && !currentShell)void get().refreshTasks();
       set((state) => ({
         tasks: state.tasks.map((t) =>
           t.task_id === ev.task_id ? { ...t, running: false, exit_code: ev.code } : t,
@@ -743,6 +755,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       memoryBundle: null,
     });
     chatContextReady = Promise.all([get().reloadSkills(), get().reloadMemory()]);
+    if(conversation.shellJobs?.length)await get().refreshTasks();
     await chatContextReady;
   },
 
@@ -987,6 +1000,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     const nextMessages: ChatMessage[] = [...conv0.messages];
+    const prior=consumeJobs(conv0.shellJobs??[],conv0.id);
+    if(prior.content)nextMessages.push({role:"user",name:"gleipnir_feedback",content:prior.content});
     if(resume){
       const workerTurn=[...conv0.uiItems].reverse().find(i=>i.kind==="user");
       if(workerTurn?.kind==="user" && workerTurn.tasks?.length)
@@ -1011,6 +1026,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       title: nextTitle,
       updatedAt: Date.now(),
       messages: nextMessages,
+      shellJobs:prior.jobs,
       uiItems: [...previousItems, userItem],
     };
 
@@ -1490,7 +1506,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         turnId:userItem.id,
         cluster:settings.cluster?.enabled ? {
           nodes:trusted(settings.cluster,convUpdated.workspacePath),
-          inspect:node=>rpc({op:"info",node,probe:true}),
+          inspect:probeNode,
+          health:resourceStatus,
           resolveNode:id=>trusted(get().settings.cluster,convUpdated.workspacePath).find(n=>n.id===id),
           authorize:(n,starting)=>{
             const s=get();
@@ -1506,6 +1523,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               .catch(()=>set({usageWarning:true}));
           },
         }:undefined,
+        shellJobs:convUpdated.shellJobs,
+        bindShell:inbox=>{currentShell=inbox;},
+        onShellJobs:(shellJobs,checkpoint)=>{
+          const active=get().activeConversation;
+          if(active.id!==convUpdated.id || controller!==abortController)return;
+          const updated={...active,shellJobs};
+          set({activeConversation:updated});
+          for(const j of shellJobs)if(j.state==="running")owners.set(j.id,active.id);else owners.delete(j.id);
+          if(!checkpoint)void saveConversation(bridge,updated,false).catch(()=>set({usageWarning:true}));
+          void get().refreshTasks();
+        },
         bindQueue:q=>{currentQueue=q;},
         onWorkerProgress: (key, progress) => {
           if (controller !== abortController || controller.signal.aborted || get().activeConversation.id !== convUpdated.id) return;
@@ -1662,6 +1690,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     await saveConversation(bridge, finalConv);
     set({ activeConversation: finalConv });
+    if(finalConv.shellJobs?.length)void get().refreshTasks();
     if (completed && experience && get().settings.memory.autoLearnEnabled) {
       await experience.save().catch(() => handleEvent({ type: "error", message: i18n.t("experience.error") }));
     }
@@ -2335,8 +2364,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   refreshTasks: async () => {
     try {
+      const id=get().activeConversation.id;
       const list = await bridge.shellList();
-      set({ tasks: list });
+      const active=get().activeConversation;
+      if(active.id!==id)return;
+      const tasks=list.map(t=>({...t,changed:get().tasks.find(x=>x.task_id===t.task_id)?.changed}));
+      set({tasks});
+      if(currentShell || !active.shellJobs?.length)return;
+      const shellJobs=reconcileJobs(active.shellJobs,list);
+      for(const j of shellJobs)if(j.state==="running")owners.set(j.id,id);
+      if(shellJobs.some((j,i)=>j!==active.shellJobs![i])){
+        const updated={...active,shellJobs};
+        set({activeConversation:updated});
+        await saveConversation(bridge,updated,false);
+      }
     } catch {
       // ignore
     }

@@ -1081,3 +1081,29 @@ describe("adaptive tooling and stale context", () => {
     expect(files.size).toBe(0);
   });
 });
+
+it("a silent ten minute build releases the model until its single exit event",async()=>{
+  vi.useFakeTimers();
+  try{
+    const {bridge}=createMemoryBridge();
+    const {llm,seenCalls}=createScriptedLlm([{toolCalls:[{id:"build",name:"run_command",
+      argumentsRaw:JSON.stringify({CommandLine:"npm run build",WaitMsBeforeAsync:500})}]},{content:"done"}]);
+    const listeners=new Set<(e:{task_id:string;code:number})=>void>();
+    let running=true;
+    bridge.shellStart=async()=>"job";
+    bridge.onShellExit=async cb=>{listeners.add(cb);return ()=>{listeners.delete(cb)}};
+    bridge.shellStatus=async()=>({task_id:"job",running,exit_code:running?null:0,command:"build",cwd:"",output:running?"":"finished build"});
+    const result=runAgent({bridge,llm,shellJobs:[],turnId:"one",conversationId:"chat",baseUrl:"http://test",
+      workspacePath:"E:\\ws",artifactsDir:"E:\\art",model:"fake",mode:"auto",executionPolicy:"turbo",
+      messages:[{role:"user",content:"build"}]});
+    await vi.advanceTimersByTimeAsync(600000);
+    expect(seenCalls).toHaveLength(1);
+    expect(listeners.size).toBe(1);
+    running=false;
+    for(const cb of listeners)for(let i=0;i<2;i++)cb({task_id:"job",code:0});
+    const out=await result;
+    expect(out.messages.filter(m=>String(m.content).includes("finished build"))).toHaveLength(1);
+    expect(seenCalls).toHaveLength(2);
+    expect(listeners.size).toBe(0);
+  }finally{vi.useRealTimers()}
+});

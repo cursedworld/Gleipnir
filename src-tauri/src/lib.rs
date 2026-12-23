@@ -1,4 +1,5 @@
 mod cluster;
+mod fleet;
 mod basalt;
 mod checkpoints;
 mod code;
@@ -33,6 +34,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
         .manage(basalt::Setup::default())
+        .manage(fleet::Tunnels::default())
         .manage(shell::ShellManager::default())
         .manage(mcp::McpManager::default())
         .manage(model::ModelManager::default())
@@ -51,6 +53,7 @@ pub fn run() {
             lsp::lsp_query,
             lsp::lsp_cancel,
             cluster::cluster_rpc,
+            fleet::fleet_action,
             cpu::cpu_info,
             gguf::gguf_kv_bytes,
             cpu::cpu_port_available,
@@ -80,6 +83,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                app_handle.state::<fleet::Tunnels>().close();
                 app_handle.state::<shell::ShellManager>().stop_all_sync();
                 app_handle.state::<mcp::McpManager>().stop_all_sync();
                 app_handle.state::<model::ModelManager>().stop_sync();

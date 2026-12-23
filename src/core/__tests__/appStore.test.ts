@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../store/appStore";
-import { createEmptyConversation, saveConversation } from "../conversations";
+import { createEmptyConversation, saveConversation, recordShellExit, loadConversation } from "../conversations";
 import { loadSettings, SWIFT_PACK } from "../settings";
 import { vramThreshold } from "../resourceGuard";
 import { McpHub } from "../mcp";
@@ -551,4 +551,22 @@ it("validates a CPU endpoint before stopping the owned server and probing a new 
   expect(stop).toHaveBeenCalledOnce();
   expect(get().modelStatus.state).toBe("stopped");
   expect(ModelManager.prototype.checkNow).toHaveBeenCalledWith({forceImmediate:true});
+});
+
+it("stores an inactive chat exit once, restores it only to its owner and never replays",async()=>{
+  const chat=createEmptyConversation("C:/ws");
+  chat.shellJobs=[{id:"job",chat:chat.id,turn:"one",kind:"server",state:"running",command:"serve",detached:true,started:1,changed:1}];
+  const row={task_id:"job",command:"serve",cwd:"C:/ws",running:false,exit_code:0,output:"inactive123"};
+  vi.spyOn(bridge,"shellList").mockResolvedValue([row]);
+  const start=vi.spyOn(bridge,"shellStart");
+  await saveConversation(bridge,chat);
+  await Promise.all([recordShellExit(bridge,chat.id,row),recordShellExit(bridge,chat.id,row)]);
+  await get().sendMessage("other");
+  expect(JSON.stringify(get().activeConversation.messages)).not.toContain("inactive123");
+  await get().activateChat((await loadConversation(bridge,chat.id))!);
+  await get().sendMessage("continue");
+  await get().sendMessage("again");
+  expect(JSON.stringify(get().activeConversation.messages).match(/inactive123/g)).toHaveLength(1);
+  expect((await loadConversation(bridge,chat.id))?.shellJobs?.[0].delivered).toBe(true);
+  expect(start).not.toHaveBeenCalled();
 });

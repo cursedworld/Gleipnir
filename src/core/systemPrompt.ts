@@ -65,7 +65,7 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
       ...(opts.mode === "plan" ? [] : [
         "- Prefer inspect_symbol then edit_symbol for one complete declaration. Use the returned revision. Fall back to exact text edits when structural replacement is unsuitable.",
         "- Re-read changed regions before retrying a failed edit. Preserve unrelated work. Use `edit_file` with exact Target text without display line numbers, `write_file` for new files.",
-        "- Use the project's package manager. Verify the affected behavior with targeted checks. For background commands follow `manage_task` to completion before reporting success.",
+        "- Use the project's package manager. Verify the affected behavior with targeted checks. Finite shell commands send completion automatically. Never poll. Use ContinueWhileRunning only for independent work, TaskKind=server for watchers or input for interactive commands. Wait for a successful exit before claiming success.",
       ]),
       "- Save long reports or plans as Markdown artifacts with `write_artifact`.",
       "- Use `update_steps` on multi-step tasks (3+ steps) to show live progress.",
