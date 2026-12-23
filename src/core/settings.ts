@@ -799,7 +799,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
                   slots: clampInt(n.slots, 1, 8, 1),
                   context: clampInt(n.context, 1024, 16384, 8192),
                   tokens: clampInt(n.tokens, 1, 4096, 2048),
-                  seconds: clampInt(n.seconds, 1, 180, 160),
+                  seconds: clampInt(n.seconds, 1, 600, 160),
                   paused: n.paused === true,
                   projects: n.projects && typeof n.projects === "object" ? n.projects : {},
                 }))

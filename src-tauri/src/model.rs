@@ -548,7 +548,7 @@ fn rejects_unrelated_numactl_options() {
         policy: vec!["--membind=0".into()],
         worker: Some(CpuWorker {
             policy: vec!["--physcpubind=1,3".into(), "--membind=1".into()],
-            args: vec!["--no-mmap".into()],
+            args: vec!["--load-mode".into(), "none".into()],
         }),
     };
     assert_eq!(
@@ -582,7 +582,7 @@ async fn linux_numa_profiles_keep_both_process_groups_under_management() {
     // Inspect the wrapper argv only. There are no GGUF files or engine launches in this test.
     let cmd = bound_command(
         "/tmp/cpu/llama-server",
-        &["--no-mmap".to_owned()],
+        &["--load-mode".to_owned(), "none".to_owned()],
         &["--interleave=0,1".to_owned()],
     );
     let args: Vec<_> = cmd
@@ -596,7 +596,8 @@ async fn linux_numa_profiles_keep_both_process_groups_under_management() {
             "--interleave=0,1",
             "--",
             "/tmp/cpu/llama-server",
-            "--no-mmap"
+            "--load-mode",
+            "none"
         ]
     );
 }

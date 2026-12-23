@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { cpuPreset, type CpuInfo, type CpuOptions } from "../core/cpu";
+import { cpuThreadLimit, cpuPreset, type CpuInfo, type CpuOptions } from "../core/cpu";
 import { useAppStore } from "../store/appStore";
 
 function useText() {
@@ -108,7 +108,7 @@ export function CpuFields({
             className="text-input"
             type="number"
             min={0}
-            max={h?.logical}
+            max={h ? cpuThreadLimit(h,o).max : undefined}
             value={o.batchThreads || ""}
             placeholder={text("Как у генерации", "Match generation")}
             onChange={(e) => patch({ batchThreads: Number(e.target.value) })}

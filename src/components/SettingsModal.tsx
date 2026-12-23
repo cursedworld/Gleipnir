@@ -114,7 +114,7 @@ export const SettingsModal: React.FC = () => {
             slots: clampInt(edited.slots, 1, 8, 1),
             context: clampInt(edited.context, 1024, 16384, 8192),
             tokens: clampInt(edited.tokens, 1, 4096, 2048),
-            seconds: clampInt(edited.seconds, 1, 180, 160),
+            seconds: clampInt(edited.seconds, 1, 600, 160),
             projects: Object.fromEntries(Object.entries(edited.projects).map(([key, policy]) => [key, {
               ...policy,
               names: policy.names.map(v => v.trim()).filter(Boolean),

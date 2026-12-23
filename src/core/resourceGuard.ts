@@ -59,8 +59,8 @@ export function launchBudget(memory: Resources, limits: MemoryLimits, managed: b
   return { blocked: missing.join(", "), reduce };
 }
 
-export function criticalMemory(memory: Resources, checkGpu: boolean): boolean {
-  return memory.ramFree < 1024 ||
+export function criticalMemory(memory: Resources, checkGpu: boolean, ramFloor = 1024): boolean {
+  return memory.ramFree < ramFloor ||
     (checkGpu && memory.vramFree !== null && memory.vramFree < 256);
 }
 

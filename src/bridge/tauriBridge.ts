@@ -184,6 +184,8 @@ export class TauriBridge implements HostBridge {
     return invoke<boolean>("cpu_port_available", { port });
   }
 
+  ggufKvBytes(path:string):Promise<number|null>{ return invoke("gguf_kv_bytes",{path}); }
+
   cpuInfo(): Promise<import("../core/cpu").CpuInfo> {
     return invoke("cpu_info");
   }

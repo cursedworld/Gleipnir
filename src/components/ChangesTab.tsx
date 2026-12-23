@@ -8,6 +8,9 @@ import { useAppStore } from "../store/appStore";
 import { detectLanguage } from "./FilesTab";
 import "./changes.css";
 
+// Drafts never reach disk until the checkpoint's optimistic restore succeeds.
+const drafts = new Map<string, {expected:string|null; text:string}>();
+
 export function ChangesTab() {
   const workspace = useAppStore((s) => s.activeConversation.workspacePath);
   return <ProjectChanges key={workspace} workspace={workspace} />;
@@ -31,6 +34,9 @@ function ProjectChanges({ workspace }: { workspace: string }) {
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const editor = useRef<MonacoDiffEditor | null>(null);
+  const draftKey = JSON.stringify([workspace,id,file?.path]);
+  const draft = drafts.get(draftKey);
+  const stale = draft && draft.expected !== file?.expected;
   const current = items.find((s) => s.id === id);
   const available = changes.filter((c) => c.status === "ready");
   const canEdit = !!file && file.type === "modified" && file.status === "ready";
@@ -82,14 +88,14 @@ function ProjectChanges({ workspace }: { workspace: string }) {
   useEffect(() => {
     let active = true;
     setPreview(undefined);
-    setDirty(false);
+    setDirty(drafts.has(JSON.stringify([workspace,id,file?.path])));
     editor.current = null;
     if (file) {
       api.preview(id, file).then((data) => { if (active) setPreview(data); })
         .catch((e) => { if (active) setError(String(e)); });
     }
     return () => { active = false; };
-  }, [api, id, file]);
+  }, [api, id, file, workspace]);
 
   useEffect(() => {
     const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setWide(false); };
@@ -128,6 +134,7 @@ function ProjectChanges({ workspace }: { workspace: string }) {
     if (!(await ask(`${message}\n\n${paths}${rows.length > 10 ? "\n…" : ""}`, { kind: "warning" }))) return;
     await perform(async () => {
       const inverse = await api.restore(id, rows, replacement);
+      if (partial && drafts.get(draftKey)?.text === replacement) drafts.delete(draftKey);
       const state = useAppStore.getState();
       await Promise.all([state.reloadSkills(), state.reloadMemory()]);
       return inverse;
@@ -205,8 +212,15 @@ function ProjectChanges({ workspace }: { workspace: string }) {
                 onClick={() => void restore([file])}>{t("changes.one")}</button>
             </div>
             <div className="snap-diff">
-              {preview === null ? <div className="empty-pane">{t("changes.binary")}</div> :
-                preview && <DiffEditor key={id + file.path} original={preview.before} modified={preview.after}
+              {draft && stale ? <div role="alert">
+                <p>{t("cpu.staleDraft")}</p>
+                <textarea className="text-input" rows={10} readOnly value={draft.text}/>
+                <button className="btn btn-secondary" onClick={()=>{drafts.delete(draftKey);setDirty(false)}}>
+                  {t("cpu.discardDraft")}
+                </button>
+              </div> : preview === null ? <div className="empty-pane">{t("changes.binary")}</div> :
+                preview && <DiffEditor key={id + file.path} original={preview.before} modified={draft?.text ?? preview.after}
+                  keepCurrentOriginalModel keepCurrentModifiedModel
                   language={detectLanguage(file.path)} theme="vs-dark"
                   onMount={(instance) => {
                     editor.current = instance;
@@ -221,8 +235,20 @@ function ProjectChanges({ workspace }: { workspace: string }) {
                       const ready=instance.onDidUpdateDiff(()=>{if(reveal())ready.dispose();});
                     }
                     const model = instance.getModifiedEditor().getModel();
-                    const initial = model?.getValue();
-                    model?.onDidChangeContent(() => setDirty(model.getValue() !== initial));
+                    const original = instance.getOriginalEditor().getModel();
+                    const initial = preview.after.replace(/\r\n?/g,"\n");
+                    const watch = model?.onDidChangeContent(() => {
+                      const text = model.getValue(0,true);
+                      const changed = text.replace(/\r\n?/g,"\n") !== initial;
+                      if (changed) drafts.set(draftKey,{expected:file.expected,text});
+                      else drafts.delete(draftKey);
+                      setDirty(changed);
+                    });
+                    // Monaco must detach the widget before disposing either model.
+                    instance.onDidDispose(() => {
+                      watch?.dispose();
+                      queueMicrotask(()=>{ model?.dispose(); original?.dispose(); });
+                    });
                   }}
                   options={{
                     readOnly: !canEdit || running, originalEditable: false,
@@ -231,7 +257,7 @@ function ProjectChanges({ workspace }: { workspace: string }) {
                     minimap: { enabled: false }, scrollBeyondLastLine: false,
                   }} />}
             </div>
-            {dirty && <div className="snap-heading">
+            {dirty && !stale && <div className="snap-heading">
               <button className="btn btn-secondary btn-xs"
                 onClick={() => editor.current?.getModifiedEditor().setValue(preview?.after ?? "")}>
                 {t("app.cancel")}

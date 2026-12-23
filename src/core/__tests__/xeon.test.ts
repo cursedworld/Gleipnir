@@ -72,12 +72,18 @@ describe("CPU optimization without a server or weights", () => {
     expect(binding!.policy).toContain("--membind=2");
     expect(worker.policy).toContain("--membind=3");
     expect(worker.policy[0]).toMatch(/^--physcpubind=32,33/);
-    expect(args).toContain("--no-mmap");
+    for (const argv of [args, worker.args]) {
+      expect(get(argv, "--load-mode")).toBe("none");
+      expect(argv).not.toContain("--no-mmap");
+    }
     expect(cpuBudget(dual, size)).toBe(cpuBudget(config(), size) * 2 - 2048);
     expect(() => workerUrl("http://127.0.0.1:65535/v1")).toThrow();
   });
   it("fails closed when a NUMA domain, CPU quota, RAM or numactl is missing", () => {
-    expect(() => cpuLaunch(dual, { ...hw(), logical: 12 }, mem, size)).toThrow(/quota/);
+    const limited = {...hw(),logical:12};
+    expect(get(cpuLaunch(dual,limited,mem,size).args,"--threads")).toBe("5");
+    expect(() => cpuLaunch(config({...dual.cpu,batchThreads:7}), limited, mem, size)).toThrow(/thread/);
+    expect(() => cpuLaunch(config({...single,numa:"first",batchThreads:26}), hw(),mem,size)).toThrow(/thread/);
     expect(() => cpuLaunch(dual, { ...hw(), numactl: false }, mem, size)).toThrow(/numactl/);
     expect(() => cpuLaunch(dual, hw(), { ...mem, ramFree: 30000 }, size)).toThrow(/RAM/);
     const h = hw();
@@ -198,4 +204,10 @@ describe("CPU optimization without a server or weights", () => {
       /single/,
     );
   });
+});
+
+it("budgets a dense 32-head KV cache independently on each socket",()=>{
+  expect(cpuBudget(config(),size,524288)-cpuBudget(config(),size)).toBe(2048);
+  expect(cpuBudget(dual,size,524288)-cpuBudget(dual,size)).toBe(4096);
+  expect(cpuBudget(dual,size,null)).toBe(cpuBudget(dual,size));
 });

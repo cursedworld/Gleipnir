@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ReviewCard } from "../../components/ReviewCard";
 import { EditSummary } from "../../components/EditSummary";
-import { ActivityRow, ScriptPreview } from "../../components/ActivityRow";
+import { ActivityRow, ScriptPreview, commandSummary } from "../../components/ActivityRow";
 import i18n from "../../i18n";
 import { editReport, groupTimeline, trackEdits, type ActionGroup } from "../activity";
 import type { UiTimelineItem } from "../conversations";
@@ -170,4 +170,14 @@ describe("activity disclosure", () => {
     await late;
     expect(update).toHaveBeenCalledTimes(2);
   });
+});
+
+it("labels each expanded command across platforms and both MCP call styles",()=>{
+  const summary=(name:string,args:object)=>commandSummary({...tool,name,argumentsRaw:JSON.stringify(args)});
+  for(const path of ["/w/trace_kit.py","C:\\w\\trace_kit.py"]){
+    expect(summary("edit_file",{Path:path})).toEqual({label:"trace_kit.py",path,verb:"edited"});
+  }
+  expect(summary("mcp__blender__execute_blender_code",{}).label).toBe("blender: execute blender code");
+  expect(summary("call_mcp_tool",{ServerName:"blender",ToolName:"look"}).label).toBe("blender: look");
+  expect(summary("run_command",{CommandLine:"git status"}).label).toBe("git status");
 });

@@ -1,6 +1,7 @@
+import { cpuPort, cpuReserve } from "../core/cpu";
 import { tuneCpu, type CpuTrial } from "../core/cpuTune";
 import { approveTransfer } from "./clusterApproval";
-import { assignment, trusted } from "../core/cluster";
+import { assignment, trusted, rpc } from "../core/cluster";
 import { localDay } from "../core/tokenStats";
 import { taskKey, traceOf, type WorkerProgress } from "../core/workerInfo";
 import { UsageArchive } from "../core/usageArchive";
@@ -201,9 +202,19 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
   });
 }
 
+export function validateEndpoint(model: Pick<AppSettings["model"], "provider" | "baseUrl">) {
+  if (model.provider === "cpu") return cpuPort(model.baseUrl);
+  let url: URL | undefined;
+  try { url = new URL(model.baseUrl); } catch { /* reported below */ }
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.search || url.hash)
+    throw Error("Base URL · http(s)://host:port/v1");
+}
+
 function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model"]): boolean {
   return (
     a.provider !== b.provider ||
+    a.baseUrl !== b.baseUrl ||
+    JSON.stringify(a.scriptArgs) !== JSON.stringify(b.scriptArgs) ||
     JSON.stringify(a.cpu) !== JSON.stringify(b.cpu) ||
     a.writeLogs !== b.writeLogs ||
     (a.provider === "basalt" && a.basaltLogs !== b.basaltLogs) ||
@@ -504,7 +515,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       llm.refreshSlots();
       set({generationSlots:slots.slots(),slotWarning:slots.constrained});
       const gpu = settings.model.provider !== "cpu" && settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
-      criticalSamples = owned && criticalMemory(resources, gpu) ? criticalSamples + 1 : 0;
+      criticalSamples = owned && criticalMemory(resources, gpu, settings.model.provider==="cpu" ? cpuReserve(settings.model) : 1024) ? criticalSamples + 1 : 0;
       if (criticalSamples >= 2) {
         criticalSamples = 0;
         get().stopAgent("memory");
@@ -1479,6 +1490,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         turnId:userItem.id,
         cluster:settings.cluster?.enabled ? {
           nodes:trusted(settings.cluster,convUpdated.workspacePath),
+          inspect:node=>rpc({op:"info",node,probe:true}),
           resolveNode:id=>trusted(get().settings.cluster,convUpdated.workspacePath).find(n=>n.id===id),
           authorize:(n,starting)=>{
             const s=get();
@@ -1887,6 +1899,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   addModelProfile: async (profileInput, switchTo = true) => {
     const cur = get().settings;
+    validateEndpoint(profileInput);
     const id = makeId("mdl");
     const newProfile: LocalModelProfile = { ...profileInput, id };
     const nextModels = [...cur.models, newProfile];
@@ -1903,17 +1916,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   updateModelProfile: async (profile) => {
-    const cur = get().settings;
-    const isActive = cur.activeModelId === profile.id;
-    const endpointChanged =
-      isActive && (profile.provider !== cur.model.provider || profile.baseUrl !== cur.model.baseUrl);
-    if (endpointChanged) {
-      const st = get().modelStatus.state;
-      if (st === "ready" || st === "starting") {
-        await modelManager.stop();
-        if (get().modelStatus.state === "error") return;
-      }
-    }
+    validateEndpoint(profile);
     const latest = get().settings;
     const nextModels = latest.models.map((m) => (m.id === profile.id ? profile : m));
     const next: AppSettings = {
@@ -2201,6 +2204,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   updateSettings: async (next) => {
     const prev = get().settings;
+    next = {...next,model:{...next.model,baseUrl:next.model.baseUrl.trim()}};
+    const changed = next.model.baseUrl !== prev.model.baseUrl || next.model.provider !== prev.model.provider;
+    if (changed) {
+      validateEndpoint(next.model);
+      if (get().isRunning || get().setup.running) throw Error(i18n.t("cpu.endpointBusy"));
+      const status = get().modelStatus;
+      if (status.launchedMaxContext != null && (status.state === "ready" || status.state === "starting")) {
+        await modelManager.stop();
+        if (get().modelStatus.state === "error") throw Error(get().modelStatus.error || "Model stop failed");
+      }
+    }
     const test=get().cpuTune;
     if(tuning && test && test.index < test.trials.length &&
         JSON.stringify(prev.model)!==JSON.stringify(next.model))tuning.abort();
@@ -2220,8 +2234,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, synced.model);
     set((s) => ({
       settings: synced,
-      pendingRestartForContext: needRestart ? true : s.pendingRestartForContext,
+      pendingRestartForContext: changed ? false : needRestart || s.pendingRestartForContext,
+      ...(changed && {modelStatus:{state:"stopped" as const,modelId:null,error:null,launchedMaxContext:null,launchedEcoMode:null}, monitorMetrics:null}),
     }));
+    if (changed) await modelManager.checkNow({forceImmediate:true});
   },
 
   setLanguage: async (lang) => {

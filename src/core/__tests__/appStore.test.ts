@@ -538,3 +538,17 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(get().lastContextTokens).toBe(count);
   });
 });
+
+it("validates a CPU endpoint before stopping the owned server and probing a new address",async()=>{
+  const settings=get().settings;
+  const model={...settings.model,provider:"cpu" as const,baseUrl:"http://127.0.0.1:8092/v1"};
+  useAppStore.setState({settings:{...settings,model},modelStatus:{...ready,launchedMaxContext:8192}});
+  const stop=vi.spyOn(ModelManager.prototype,"stop").mockResolvedValue();
+  const change=(baseUrl:string)=>get().updateSettings({...get().settings,model:{...model,baseUrl}});
+  await expect(change("")).rejects.toThrow(/CPU/);
+  expect(stop).not.toHaveBeenCalled();
+  await change("http://127.0.0.1:8100/v1");
+  expect(stop).toHaveBeenCalledOnce();
+  expect(get().modelStatus.state).toBe("stopped");
+  expect(ModelManager.prototype.checkNow).toHaveBeenCalledWith({forceImmediate:true});
+});

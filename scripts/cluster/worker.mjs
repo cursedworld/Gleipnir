@@ -228,11 +228,15 @@ export function serve(){
       check(authed,"Access denied");
       const identity=trustedOwner;
       if(q.op==="info"){
-        const [models,gpu]=await Promise.all([backend(cfg,null,AbortSignal.timeout(3000)).catch(()=>null),sensors()]);
+        let apiError;
+        const [models,gpu]=await Promise.all([backend(cfg,null,AbortSignal.timeout(3000)).catch(e=>{
+          apiError=/^Backend HTTP \d{3}$/.test(e.message)?e.message:"API unavailable";
+          return null;
+        }),q.probe?null:sensors()]);
         check(owner()===identity,"Access denied");
         const list=Array.isArray(models?.data)?models.data.slice(0,32).map(m=>String(m.id).slice(0,128)):[];
-        return send({name:os.hostname(),models:list,...processor(),
-          ...memory(),gpu,lastRate,slots:cfg.slots,active:active().length,context:cfg.context,tools:!!cfg.tools,paused:paused(),reserve:cfg.reserveMiB});
+        return send({name:os.hostname(),models:list,apiError,waitStatus:true,...processor(),
+          ...memory(),gpu,lastRate,slots:cfg.slots,active:active().length,context:cfg.context,tools:false,paused:paused(),reserve:cfg.reserveMiB});
       }
       if(q.op==="revoke"){revoke();return send({ok:true})}
       check(/^[a-f0-9-]{36}$/.test(q.id),"Invalid task");
@@ -243,13 +247,21 @@ export function serve(){
         else{trimJobs();if(jobs.size<128)jobs.set(q.id,{owner:identity,state:"failed",reason:"Cancelled",deadline:Date.now()})}
         return send({ok:true});
       }
+      if(q.op==="status" && prev && limit(q.waitMs,1,3500)){
+        const until=Date.now()+q.waitMs;
+        while(prev.state==="running" && Date.now()<until && !res.destroyed){
+          await new Promise(done=>setTimeout(done,Math.min(100,until-Date.now())));
+        }
+        check(owner()===identity,"Access denied");
+      }
       const snapshot=prev?{state:prev.state,reason:prev.reason,result:prev.result,generated:prev.generated}:{state:"unknown"};
       if(q.op==="status")return send(snapshot);
       check(q.op==="submit","Unknown operation");
       const input=q.input,digest=hash(JSON.stringify(input));
       if(prev){check(prev.digest===digest,"Conflicting task");return send(snapshot)}
       trimJobs();
-      check(jobs.size<128&&active().length<cfg.slots&&!paused(),"Busy or paused");
+      check(!paused(),"Worker paused");
+      check(jobs.size<128&&active().length<cfg.slots,"Busy");
       check(memory().free>=cfg.reserveMiB,"Low RAM");
       check(typeof input.model==="string"&&input.model.length<=128&&typeof input.prompt==="string"&&limit(input.tokens,1,4096)&&limit(input.ms,1000,600000),"Invalid task");
       check(input.prompt.length/2+input.tokens<=cfg.context,"Context limit");
@@ -342,7 +354,7 @@ export async function client(q,home){
     return {ok:true};
   }
   check(["submit","status","cancel","info"].includes(q.op),"Unknown operation");
-  return request(auth,{op:q.op,id:q.id,input:q.input});
+  return request(auth,{op:q.op,id:q.id,input:q.input,probe:q.probe,waitMs:q.waitMs});
 }
 
 async function main([op,...args]){

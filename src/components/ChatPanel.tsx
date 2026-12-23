@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
 import { groupTimeline } from "../core/activity";
 import { EditSummary } from "./EditSummary";
-import { ActivityRow, ScriptPreview } from "./ActivityRow";
+import { ActivityRow, ScriptPreview, commandSummary } from "./ActivityRow";
 import { ReviewCard } from "./ReviewCard";
 import { findSafeCompactionSplit } from "../core/context";
 import { computeContextBreakdown, liveBreakdown } from "../core/contextBreakdown";
@@ -156,8 +156,10 @@ const LazyImage: React.FC<{
   );
 };
 
-const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = React.memo(
-  ({ item }) => {
+const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }>; checkpoint?:string }> = React.memo(
+  ({ item, checkpoint }) => {
+    const summary = commandSummary(item);
+    const lines = item.done && !item.isError ? item.action?.writtenLines : undefined;
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
     const [zoomedIdx, setZoomedIdx] = useState<number | null>(null);
@@ -169,20 +171,28 @@ const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = 
 
     return (
       <div className={`tool-card ${item.isError ? "tool-error" : ""}`}>
-        <button className="tool-card-header" onClick={() => setExpanded((v) => !v)}>
-          <span className="tool-badge">{item.name}</span>
-          <span className="tool-summary">{shortArgsSummary(item.argumentsRaw)}</span>
-          <span className={`tool-status ${item.done ? (item.isError ? "err" : "ok") : "run"}`}>
-            {item.done
-              ? item.isError
-                ? t("chat.toolError")
-                : t("chat.toolDone")
-              : t("chat.toolRunning")}
-          </span>
-          <span className="caret">{expanded ? "▾" : "▸"}</span>
-        </button>
-        {!expanded && <ScriptPreview item={item} />}
-        {imgEntries.length > 0 && (
+        <div className="action-line">
+          <button type="button" className="tool-card-header" aria-expanded={expanded}
+            title={summary.path || summary.label} onClick={() => setExpanded(v=>!v)}>
+            {!item.done && <span className="spin-glyph" aria-label={t("chat.toolRunning")}>⟳</span>}
+            <span>{t("activity."+summary.verb)}</span>
+            <span className="action-title">{summary.label}</span>
+            {item.isError && <span className="activity-error">{t("chat.toolError")}</span>}
+          </button>
+          {lines && (lines.added>0 || lines.removed>0) && <button type="button" className="activity-counts"
+            title={checkpoint?t("changes.review"):summary.label}
+            onClick={()=>checkpoint && summary.path?openChanges(checkpoint,summary.path):setExpanded(true)}>
+            <span className="activity-added">+{lines.added}</span><span className="activity-removed">−{lines.removed}</span>
+          </button>}
+          <button type="button" className="action-chevron" aria-expanded={expanded} aria-label={summary.label}
+            onClick={()=>setExpanded(v=>!v)}>›</button>
+          {!expanded && imgEntries.length>0 && <button className="action-thumb" type="button"
+            aria-label={summary.label} onClick={()=>setExpanded(true)}>
+            <LazyImage {...imgEntries[0]} alt={item.name} className="action-preview"/>
+          </button>}
+        </div>
+        {expanded && <ScriptPreview item={item} />}
+        {expanded && imgEntries.length > 0 && (
           <div className="tool-result-images">
             {imgEntries.map((entry, idx) => (
               <LazyImage
@@ -198,11 +208,11 @@ const ToolCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "tool" }> }> = 
         )}
         {expanded && (
           <div className="tool-card-body">
-            <div className="tool-sublabel">Args</div>
+            <div className="tool-sublabel">{item.name} · {t("activity.args")}</div>
             <pre className="code-pre">{item.argumentsRaw}</pre>
             {item.output !== undefined && (
               <>
-                <div className="tool-sublabel">Output</div>
+                <div className="tool-sublabel">{t("activity.output")}</div>
                 <pre className="code-pre">{item.output.slice(0, 4000)}</pre>
               </>
             )}
@@ -260,8 +270,8 @@ const SubagentCard: React.FC<{ item: Extract<UiTimelineItem, { kind: "subagent" 
 
 const openChanges = (id: string,path?:string) => useAppStore.getState().showCheckpoint(id,path);
 
-function actionCard(item: Extract<UiTimelineItem, { kind: "tool" | "subagent" }>) {
-  return item.kind === "tool" ? <ToolCard key={item.id} item={item} /> : <SubagentCard key={item.id} item={item} />;
+function actionCard(item: Extract<UiTimelineItem, { kind: "tool" | "subagent" }>, checkpoint?:string) {
+  return item.kind === "tool" ? <ToolCard key={item.id} item={item} checkpoint={checkpoint} /> : <SubagentCard key={item.id} item={item} />;
 }
 
 const TimelineItemRow: React.FC<{

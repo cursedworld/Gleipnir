@@ -1,5 +1,8 @@
 {
   "cpu": {
+    "endpointBusy": "Wait for the task to finish before changing the API.",
+    "staleDraft": "The file changed. Copy your old draft before discarding it.",
+    "discardDraft": "Discard old draft",
     "hardware": "Physical cores: {{cores}} · Sockets: {{sockets}} · NUMA: {{nodes}}",
     "select": "Choose a GGUF file using the pencil button",
     "reserve": "RAM reserve",
@@ -270,6 +273,13 @@
     "eco": "Eco will start with a VRAM reserve of {{size}}."
   },
   "activity": {
+    "used": "Used",
+    "ran": "Ran",
+    "readFile": "Read",
+    "wrote": "Wrote",
+    "edited": "Edited",
+    "args": "Arguments",
+    "output": "Output",
     "otherChanges": "Other changes in full diff · {{count}}",
     "undo": "Undo",
     "read": "read {{name}}",

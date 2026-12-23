@@ -15,8 +15,9 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gleipnir test "));
   const home=path.join(root,"clients");
   const servers=[];
-  let stream=false,truncated=false,count=0,peak=0,calls=0,held=true;
+  let offline=false,stream=false,truncated=false,count=0,peak=0,calls=0,held=true;
   const api=http.createServer(async(req,res)=>{
+    if(offline){res.writeHead(503);return res.end()}
     if(req.url==="/v1/models")return res.end(JSON.stringify({data:[{id:"mock"}]}));
     calls++;peak=Math.max(peak,++count);
     res.on("close",()=>count--);
@@ -65,7 +66,15 @@ test("mutual TLS, five independent nodes, deduplication and revocation",async t=
   await assert.rejects(call("submit",{input,id:randomUUID()}),/Busy/);
   assert.equal((await call("info")).arch,process.arch);
   assert.equal((await call("info")).models[0],"mock");
+  offline=true;
+  const unavailable=await call("info",{probe:true});
+  assert.equal(unavailable.apiError,"Backend HTTP 503");
+  assert.equal(unavailable.waitStatus,true);
+  offline=false;
+  const waiting=call("status",{waitMs:2500});
+  await delay(120);
   await call("cancel");
+  assert.equal((await waiting).state,"failed");
   held=false;
   await Promise.all(nodes.slice(1).map(async node=>{
     for(let i=0;i<50&&(await node("status")).state==="running";i++)await delay(20);

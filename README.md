@@ -2,11 +2,17 @@
 
 **Gleipnir** — локальное десктопное приложение-агент в стиле Antigravity для локальных LLM (ориентировано на **Qwen4-35B-A3B** через сервер **Strata** на `127.0.0.1:8088`, но совместимо с любым OpenAI-совместимым сервером). Построено на **Tauri v2 (Rust)** + **React + TypeScript**.
 
-## 0.18.4 — CPU и двухсокетные Xeon
+## 0.18.5 — Исправления CPU, Cluster и чата
 
-[Скачать Gleipnir 0.18.4](https://github.com/cursedworld/Gleipnir/releases/tag/v0.18.4) · [Требования](REQUIREMENTS.md) · [План и исправления](ROADMAP.md)
+[Скачать Gleipnir 0.18.5](https://github.com/cursedworld/Gleipnir/releases/tag/v0.18.5) · [Требования](REQUIREMENTS.md) · [План и исправления](ROADMAP.md)
 
-Пакеты включают процессорный режим, Gleipnir Cluster, настройки Basalt-Ada и исправления аудита 0.18.2. Устанавливать промежуточные версии по очереди не требуется. Обновите также отдельные узлы Cluster из `gleipnir-worker_0.18.4.zip`. Сохраните их каталоги конфигурации.
+Пакеты включают процессорный режим, Gleipnir Cluster, настройки Basalt-Ada и исправления по итогам аудита 0.18.4. Устанавливать промежуточные версии по очереди не требуется. Обновите также отдельные узлы Cluster из `gleipnir-worker_0.18.5.zip`. Сохраните их каталоги конфигурации.
+
+В чате раскройте сводку действий. Отдельные строки показывают файл, изменения, команду или инструмент MCP. Щелчок по числам открывает файл в доступном снимке. Черновик в окне изменений сохраняется при переходах между вкладками до закрытия приложения.
+
+В Linux исправлен запуск трёх режимов NUMA с llama.cpp b13586. При расчёте RAM учитываются доступные параметры KV из заголовка GGUF и резерв на работающей системе. Оценка остаётся приблизительной.
+
+Cluster проверяет список моделей, лимиты слотов и контекст. Для медленного CPU можно задать до 600 секунд. У новых узлов по умолчанию 300 секунд, сохранённые настройки остаются. В случае задержки ответа учитывается время доставки. SSH и управление парком входят в план 0.19.0.
 
 ### Настройка CPU
 
@@ -81,18 +87,18 @@ node worker.mjs serve
 
 На ход разрешено до шести задач. У каждого узла свой лимит, по умолчанию один слот. Контекст проверяется по оценке. При потере связи координатор запрашивает статус до истечения времени. В карточке можно переназначить активную задачу с повторным подтверждением. После сбоя доступен просмотр сохранившегося результата без записи кода. Кэш живёт в RAM до десяти минут после срока задачи и исчезает при остановке Worker. `/stats` показывает принятые ответы по узлам. Команда `node --test scripts/cluster/verify.mjs` проверяет пять узлов с имитацией API без весов.
 
-## Установка опубликованной версии 0.18.4
+## Установка опубликованной версии 0.18.5
 
-Скачайте пакет из [GitHub Releases](https://github.com/cursedworld/Gleipnir/releases/tag/v0.18.4). Веса моделей в поставку не входят. Для Linux нужен графический сеанс.
+Скачайте пакет из [GitHub Releases](https://github.com/cursedworld/Gleipnir/releases/tag/v0.18.5). Веса моделей в поставку не входят. Для Linux нужен графический сеанс.
 
 | Система | Установка | Терминал |
 | --- | --- | --- |
-| Windows 10/11 x64 | Закройте приложение и запустите `gleipnir_0.18.4_x64_en-US.msi`. Нужны WebView2 и Visual C++ Runtime x64. | PowerShell 5.1 |
+| Windows 10/11 x64 | Закройте приложение и запустите `gleipnir_0.18.5_x64_en-US.msi`. Нужны WebView2 и Visual C++ Runtime x64. | PowerShell 5.1 |
 | Windows ARM64 | Выберите MSI с `arm64` в имени, WebView2 и Visual C++ Runtime ARM64. | PowerShell |
-| Debian 13 ARM64 | `sudo apt install ./gleipnir_0.18.4_arm64.deb` | Bash |
-| Debian 13 RISC-V | `sudo apt install ./gleipnir_0.18.4_riscv64.deb` | Bash |
-| Debian 12/13, Linux Mint 22 x86-64 | `sudo apt install ./gleipnir_0.18.4_amd64.deb` | Bash |
-| Arch Linux x86-64 | `sudo pacman -U ./gleipnir-0.18.4-1-x86_64.pkg.tar.zst` | Bash |
+| Debian 13 ARM64 | `sudo apt install ./gleipnir_0.18.5_arm64.deb` | Bash |
+| Debian 13 RISC-V | `sudo apt install ./gleipnir_0.18.5_riscv64.deb` | Bash |
+| Debian 12/13, Linux Mint 22 x86-64 | `sudo apt install ./gleipnir_0.18.5_amd64.deb` | Bash |
+| Arch Linux x86-64 | `sudo pacman -U ./gleipnir-0.18.5-1-x86_64.pkg.tar.zst` | Bash |
 
 ### Локальный CPU
 

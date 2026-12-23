@@ -33,10 +33,30 @@ export function ScriptPreview({ item }: { item: ActionGroup["items"][number] }) 
   })}{list.length > 5 && <small>…</small>}</div>;
 }
 
+export function commandSummary(item:Extract<ActionGroup["items"][number],{kind:"tool"}>){
+  const parsed = parseToolArguments(item.argumentsRaw);
+  const a = parsed.ok ? parsed.value : {};
+  const file = item.action?.paths?.[0] ?? a.Path ?? a.path;
+  const path = typeof file === "string" ? file : "";
+  const name = path.split(/[\\/]/).pop() || path;
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(item.name);
+  const clean = (v:unknown)=>typeof v==="string"?v.replace(/_/g," "):"";
+  if(mcp || item.name==="call_mcp_tool"){
+    const server = item.action?.servers?.[0] ?? mcp?.[1] ?? a.ServerName;
+    const tool = clean(a.ToolName ?? mcp?.[2]);
+    return {verb:"used",label:[server,tool].filter(Boolean).join(": ")||item.name};
+  }
+  if(item.name==="run_command")return {verb:"ran",label:String(a.Description || a.CommandLine || item.name)};
+  if(name && ["edit_file","edit_symbol","write_file","read_file"].includes(item.name)){
+    return {verb:item.name==="read_file"?"readFile":item.name==="write_file"?"wrote":"edited",label:name,path};
+  }
+  return {verb:"used",label:clean(item.name)};
+}
+
 interface Props {
   group: ActionGroup;
   onReview: (id: string,path?:string) => void;
-  renderCard: (item: ActionGroup["items"][number]) => ReactNode;
+  renderCard: (item: ActionGroup["items"][number], checkpoint?:string) => ReactNode;
 }
 
 export const ActivityRow = memo(function ActivityRow({ group, onReview, renderCard }: Props) {
@@ -95,10 +115,10 @@ export const ActivityRow = memo(function ActivityRow({ group, onReview, renderCa
       </div>
       {expanded && (
         <div className="activity-details">
+          <div className="activity-list">{group.items.map(item=>renderCard(item,checkpoint))}</div>
+          {lines?.partial && <small className="muted">{t("activity.partial")}</small>}
           {checkpoint && <button type="button" className="btn btn-secondary btn-xs"
             onClick={() => onReview(checkpoint)}>{t("changes.review")}</button>}
-          {lines?.partial && <small className="muted">{t("activity.partial")}</small>}
-          {group.items.map(renderCard)}
         </div>
       )}
     </div>

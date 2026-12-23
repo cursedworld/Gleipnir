@@ -1,6 +1,6 @@
 import { CpuFields, CpuPerformance } from "./CpuPerformance";
 import { linux } from "../core/platform";
-import { cpuLabel, cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
+import { cpuThreadLimit, cpuLabel, cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
 import React, { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
@@ -124,12 +124,14 @@ export const ModelTab: React.FC = () => {
   };
 
   const openAddForm = () => {
+    setFormError("");
     setEditingId(null);
     applyTemplate("cpu");
     setFormOpen(true);
   };
 
   const openEditForm = () => {
+    setFormError("");
     if (!activeProfile) return;
     setEditingId(activeProfile.id);
     setMName(activeProfile.name);
@@ -166,6 +168,7 @@ export const ModelTab: React.FC = () => {
     }
   };
 
+  const [formError, setFormError] = useState("");
   const handleSaveModelForm = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = mName.trim() || "Local Model";
@@ -184,7 +187,7 @@ export const ModelTab: React.FC = () => {
       name: cleanName,
       provider: mProvider,
       cpu: savedCpu,
-      baseUrl: mBaseUrl.trim() || "http://127.0.0.1:8088/v1",
+      baseUrl: mBaseUrl.trim(),
       scriptPath: mScriptPath.trim(),
       scriptArgs: mProvider === "basalt" ? [] : parsedArgs,
       basaltModelPath: mProvider === "basalt" ? mPack.trim() : undefined,
@@ -192,14 +195,17 @@ export const ModelTab: React.FC = () => {
       maxContext: mMaxContext,
     };
 
-    setFormOpen(false);
-    if (editingId) {
-      await updateModelProfile({ ...payload, id: editingId });
-    } else {
-      await runAction("switch", async () => {
-        await addModelProfile(payload, true);
-      });
-    }
+    try {
+      if (editingId) {
+        await updateModelProfile({ ...payload, id: editingId });
+      } else {
+        await runAction("switch", async () => {
+          await addModelProfile(payload, true);
+        });
+      }
+      setFormOpen(false);
+      setFormError("");
+    } catch (error) { setFormError(String(error)); }
   };
 
   const canFirstSocket = !!(hardware?.firstMask && hardware.firstCores > 0);
@@ -283,6 +289,7 @@ export const ModelTab: React.FC = () => {
 
         {formOpen && (
           <form className="model-form-card" onSubmit={(e) => void handleSaveModelForm(e)}>
+            {formError && <div role="alert" className="notice-bar notice-error">{formError}</div>}
             <div className="mcp-form-head">
               <strong>{editingId ? t("models.edit") : t("models.add")}</strong>
               <button type="button" className="icon-btn" onClick={() => setFormOpen(false)}>
@@ -339,7 +346,7 @@ export const ModelTab: React.FC = () => {
               <span>{t("settings.baseUrl")}</span>
               <input
                 className="text-input mono"
-                value={mBaseUrl}
+                required value={mBaseUrl}
                 onChange={(e) => setMBaseUrl(e.target.value)}
               />
             </label>
@@ -368,7 +375,7 @@ export const ModelTab: React.FC = () => {
               <label className="form-field">
                 {mProvider==="cpu" ? <>
                   <span>{t("cpu.threads")}</span>
-                  <input className="text-input" type="number" min={0} max={(effectiveCpu.numa==="first"?hardware?.firstCores:hardware?.logical)??1024}
+                  <input className="text-input" type="number" min={0} max={hardware ? cpuThreadLimit(hardware,effectiveCpu).max : 1024}
                     value={cpu.threads||""} placeholder={hardware ? t("cpu.auto",{n:cpuThreads(hardware,{...effectiveCpu,threads:0})}) : "Auto"}
                     onChange={e=>setCpu({...cpu,threads:Number(e.target.value)})}/>
                 </> : mProvider === "basalt" ? <>

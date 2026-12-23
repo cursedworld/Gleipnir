@@ -735,7 +735,8 @@ export class ModelManager {
           throw Error(`CPU: llama-server missing — ${cpu.server}`);
         const file = await this.bridge.fsStat(config.scriptPath.trim());
         if (!file.is_file) throw Error("CPU: select a GGUF file");
-        const launch = cpuLaunch(config,cpu,resources,file.size);
+        const kvBytes = await this.bridge.ggufKvBytes?.(config.scriptPath.trim());
+        const launch = cpuLaunch(config,cpu,resources,file.size,kvBytes);
         launchScript = launch.scriptPath;
         launchArgs = launch.args;
         binding=launch.binding;

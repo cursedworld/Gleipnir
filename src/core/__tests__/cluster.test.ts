@@ -230,3 +230,46 @@ it("blocks a review when an applied deletion or duplicate could be outside the a
   }
   expect(call).not.toHaveBeenCalled();
 });
+
+it("blocks a missing API and enforces advertised limits before approving a transfer",async()=>{
+  const {runtime,call,execute}=fixture();
+  const info={models:[a.model],slots:1,context:1024,apiError:"Backend HTTP 503"} as import("../cluster").Info;
+  runtime.inspect=async()=>info;
+  await expect(execute()).rejects.toThrow(/503/);
+  info.apiError=undefined;
+  info.models=["other"];
+  await expect(execute()).rejects.toThrow(/unavailable/);
+  info.models=[a.model];
+  await expect(execute(row(),"x".repeat(1200))).rejects.toThrow(/context/);
+  expect(call).not.toHaveBeenCalled();
+  const job=row();
+  job.remote!.slots=8;
+  expect(await execute(job)).toBe("ok");
+  expect(job.remote!.slots).toBe(1);
+});
+it("accepts an in-time worker result delivered after the last polling interval",async()=>{
+  vi.useFakeTimers();
+  try{
+    const {call,execute}=fixture({...a,seconds:1});
+    call.mockResolvedValueOnce({state:"running"}).mockResolvedValueOnce({state:"running"});
+    const job=execute();
+    await vi.waitFor(()=>expect(call).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(await job).toBe("ok");
+    expect(call.mock.calls.map(([q])=>q.op)).toEqual(["submit","status","status"]);
+  }finally{vi.useRealTimers()}
+});
+it("waits after explicit busy rejection with the same id and a reduced budget",async()=>{
+  vi.useFakeTimers();
+  try{
+    const {call,execute}=fixture();
+    call.mockRejectedValueOnce(Error("Busy"));
+    const job=execute();
+    await vi.waitFor(()=>expect(call).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await job).toBe("ok");
+    expect(call.mock.calls.map(([q])=>q.op)).toEqual(["submit","submit"]);
+    expect(call.mock.calls[0][0].id).toBe(call.mock.calls[1][0].id);
+    expect((call.mock.calls[1][0].input as {ms:number}).ms).toBeLessThan(60000);
+  }finally{vi.useRealTimers()}
+});

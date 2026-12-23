@@ -57,14 +57,14 @@ export function cpuReserve(config: Pick<ModelConfig, "cpu">) {
   return Number.isSafeInteger(reserve) ? Math.max(2048, reserve!) : 2048;
 }
 
-export function cpuBudget(config: Pick<ModelConfig, "cpu" | "maxContext">, size: number) {
+export function cpuBudget(config: Pick<ModelConfig, "cpu" | "maxContext">, size: number, kvBytes?:number|null) {
   // Keep the full KV estimate even for Q8. Its actual size depends on the GGUF architecture.
   const cache = config.cpu?.prompt === "reuse" ? 512 : 0;
-  const perServer = Math.ceil(size / 1048576) + 1024 + Math.ceil((config.maxContext ?? 8192) / 4) + cache;
+  const perServer = Math.ceil(size / 1048576) + 1024 + Math.ceil((config.maxContext ?? 8192) * Math.max(262144,kvBytes??0) / 1048576) + cache;
   return perServer * (config.cpu?.numa === "dual" ? 2 : 1) + cpuReserve(config);
 }
 
-export function cpuThreads(cpu: CpuInfo, options?: CpuOptions) {
+export function cpuThreadLimit(cpu: CpuInfo, options?: CpuOptions) {
   const bound = options?.numa === "dual" || options?.numa === "local";
   const cores = Math.min(
     cpu.logical,
@@ -77,12 +77,18 @@ export function cpuThreads(cpu: CpuInfo, options?: CpuOptions) {
           )
         : cpu.cores,
   );
+  const available = options?.numa === "dual" ? Math.min(cores, Math.floor(cpu.logical / 2)) : cores;
+  return {physical:available, max:bound || options?.pin || options?.numa==="first" ? available : cpu.logical};
+}
+
+export function cpuThreads(cpu: CpuInfo, options?: CpuOptions) {
+  const {physical:cores,max} = cpuThreadLimit(cpu, options);
   const auto = Math.max(1, cores - (cores >= 10 ? 2 : 1));
   const threads = options?.threads === 0 ? auto : (options?.threads ?? auto);
   if (
     !Number.isSafeInteger(threads) ||
     threads < 1 ||
-    threads > (bound || options?.pin || options?.numa === "first" ? cores : cpu.logical)
+    threads > max
   )
     throw Error("Invalid CPU thread count");
   return threads;
@@ -120,7 +126,7 @@ export function workerUrl(base: string) {
   return `http://127.0.0.1:${port + 1}/v1`;
 }
 
-export function cpuLaunch(config: ModelConfig, cpu: CpuInfo, memory: Resources, size: number) {
+export function cpuLaunch(config: ModelConfig, cpu: CpuInfo, memory: Resources, size: number, kvBytes?:number|null) {
   const model = config.scriptPath.trim();
   if (!/^(?:[a-z]:[\\/]|\/).+\.gguf$/i.test(model) || !Number.isSafeInteger(size) || size < 24)
     throw Error("Select a local GGUF file");
@@ -129,7 +135,7 @@ export function cpuLaunch(config: ModelConfig, cpu: CpuInfo, memory: Resources, 
   const context = config.maxContext ?? 8192;
   if (!Number.isSafeInteger(context) || context < 1024 || context > 1048576) throw Error("Invalid context");
   // Estimate weights + compute buffers + KV. Runtime guard remains active for architecture-specific peaks.
-  const required = cpuBudget(config, size);
+  const required = cpuBudget(config, size, kvBytes);
   if (!Number.isFinite(memory.ramFree) || memory.ramFree < required)
     throw Error(`Memory guard — CPU: RAM ${memory.ramFree} / ${required} MiB`);
   const o = config.cpu ?? { threads: 0, numa: "auto" };
@@ -217,7 +223,7 @@ export function cpuLaunch(config: ModelConfig, cpu: CpuInfo, memory: Resources, 
         throw Error(`CPU: NUMA ${d.id} RAM ${d.freeMiB ?? "?"} / ${perNode} MiB`);
     }
     // File-backed pages may already be resident on the other socket.
-    args.push("--no-mmap");
+    args.push("--load-mode", "none");
     const local = (d: CpuDomain) => ["--physcpubind=" + d.cpus.join(","), "--membind=" + d.id];
     launch.binding = { policy: bound ? local(nodes[0]) : ["--interleave=" + nodes.map((d) => d.id).join(",")] };
     if (dual) {

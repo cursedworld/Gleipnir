@@ -3,6 +3,7 @@ mod basalt;
 mod checkpoints;
 mod code;
 mod cpu;
+mod gguf;
 pub mod fs;
 mod lsp;
 pub mod mcp;
@@ -51,6 +52,7 @@ pub fn run() {
             lsp::lsp_cancel,
             cluster::cluster_rpc,
             cpu::cpu_info,
+            gguf::gguf_kv_bytes,
             cpu::cpu_port_available,
             resources::system_resources,
             fs::fs_read_text,

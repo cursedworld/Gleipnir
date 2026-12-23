@@ -14,15 +14,26 @@ export interface ClusterNode {
 export interface ClusterSettings {enabled:boolean;nodes:ClusterNode[]}
 export interface Assignment {
   id:string; node:string; name:string; model:string; slots:number; attempt:number;
-  phase:string; generated?:number; tokens?:number; elapsed?:number; digest?:string;
+  timeoutMs?:number; phase:string; generated?:number; tokens?:number; elapsed?:number; digest?:string;
 }
 export interface Info {
-  version:number; arch?:string; models:string[]; cpu:string; threads:number; free:number; total:number;
+  version:number; apiError?:string; waitStatus?:boolean; arch?:string; models:string[]; cpu:string; threads:number; free:number; total:number;
   gpu?:string; lastRate?:number; slots:number; active:number; context:number; paused:boolean; tools:boolean; reserve:number;
 }
 export interface Reply {
   state:"running"|"unknown"|"complete"|"failed";reason?:string; generated?:number;
   result?:{text:string;usage?:{prompt_tokens?:number;completion_tokens?:number}};
+}
+export function capacity(info?:Pick<Info,"slots"|"context">) {
+  const safe=(v:number|undefined,min:number,max:number)=>Number.isSafeInteger(v)&&v!>=min?Math.min(max,v!):max;
+  return {slots:safe(info?.slots,1,8),context:safe(info?.context,1024,16384)};
+}
+export function modelHealth(n:ClusterNode,info:Info) {
+  if(info.apiError)return String(info.apiError).slice(0,80);
+  if(!info.models?.length)return "No models";
+  if(!n.model)return "Select model";
+  if(!info.models.includes(n.model))return "Model unavailable";
+  return "";
 }
 export const rpc=<T>(query:Record<string,unknown>)=>invoke<T>("cluster_rpc",{query});
 export function trusted(settings:ClusterSettings|undefined,workspace:string){
@@ -30,7 +41,7 @@ export function trusted(settings:ClusterSettings|undefined,workspace:string){
   return settings.nodes.filter(n=>!n.paused&&n.model&&n.projects[projectKey(workspace)]);
 }
 export function assignment(n:ClusterNode,attempt=1):Assignment{
-  return {node:n.id,name:n.name,model:n.model,slots:Math.max(1,Math.min(8,n.slots)),attempt,id:crypto.randomUUID(),phase:"queued"};
+  return {node:n.id,name:n.name,model:n.model,slots:Math.max(1,Math.min(8,n.slots)),attempt,timeoutMs:Math.min(600,n.seconds)*1000,id:crypto.randomUUID(),phase:"queued"};
 }
 export function chooseNode(nodes:ClusterNode[],workspace:string,role:WorkerRole,name?:string){
   const key=projectKey(workspace);
@@ -47,6 +58,7 @@ export interface ClusterRuntime {
   approve:(n:ClusterNode,text:string,signal:AbortSignal)=>Promise<boolean>;
   record:(a:Assignment,r:LlmResponse)=>void;
   call?:typeof rpc;
+  inspect?:(node:string)=>Promise<Info>;
 }
 const sensitive=/(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|secret|authorization|access[_-]?token)[ \t]{0,16}["']?[ \t]{0,16}[:=]|(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}|bearer[ \t]+\S+|:\/\/[^/\s:]{1,64}:[^/\s@]{1,128}@)/i;
 const valid=(n:unknown):n is number=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<=10_000_000;
@@ -134,29 +146,53 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
   ].join("\n");
   if(sensitive.test(prompt)||sensitive.test(text)||text.includes("\\u0000"))throw Error("Possible secret or binary data blocked");
   if(patch&&!sources.size)throw Error("Cluster patch needs an approved source file");
+  const live=await runtime.inspect?.(n.id);
+  ensure();
+  if(live){
+    if(live.paused)throw Error("Worker paused");
+    const problem=modelHealth(n,live);
+    if(problem)throw Error("Cluster: "+problem);
+    a.slots=Math.min(a.slots,capacity(live).slots);
+  }
   const tokens=Math.min(row.limit.tokens,n.tokens);
-  if(text.length/2+tokens>Math.min(n.context,row.limit.context))throw Error("Cluster context limit");
+  if(text.length/2+tokens>Math.min(n.context,row.limit.context,capacity(live).context))throw Error("Cluster context limit");
   a.digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))),v=>v.toString(16).padStart(2,"0")).join("");
   phase("approval");
   if(!await runtime.approve(n,text,signal))throw Error("Transfer declined");
   ensure();
   onApproved?.();
   const approvedAt=Date.now();
-  const deadline=approvedAt+row.limit.ms;
-  const ms=Math.min(n.seconds*1000,deadline-approvedAt);
+  const ms=Math.min(n.seconds*1000,row.limit.ms,600000);
+  const deadline=approvedAt+ms;
   if(ms<1000)throw Error("Task expired");
   starting=false;
   const input={model:a.model,prompt:text,tokens,ms};
   const cancel=()=>void call({...query,op:"cancel"}).catch(()=>{});
   signal.addEventListener("abort",cancel,{once:true});
-  const start=Date.now();
+  const start=approvedAt;
   let finished=false;
   try{
     phase("sending");
     let reply:Reply;
     let failures=0,submitError:unknown,everResponded=false;
-    try{reply=await call<Reply>({...query,op:"submit",input});everResponded=true}
-    catch(error){
+    try{
+      for(;;){
+        ensure();
+        try {
+          reply=await call<Reply>({...query,op:"submit",input:{...input}});
+          everResponded=true;
+          break;
+        } catch(error) {
+          // Retry only explicit capacity refusals. No replay on uncertain delivery.
+          if(!/^(Busy|Busy or paused)$/.test(error instanceof Error?error.message:String(error)))throw error;
+          if(deadline-Date.now()<2000)throw Error("Worker busy");
+          phase("queued");
+          await pause(signal,900);
+          input.ms=deadline-Date.now();
+          if(input.ms<1000)throw Error("Worker busy");
+        }
+      }
+    } catch(error){
       ensure();
       const msg=error instanceof Error?error.message:String(error);
       if(deterministicSubmitError.test(msg)){
@@ -169,7 +205,8 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
       catch{phase("offline");failures=1;reply={state:"running"}}
     }
     while(reply.state==="running"){
-      if(Date.now()>start+ms)throw Error("Cluster timeout");
+      // Worker enforces the generation deadline. Allow delivery of an in-time result.
+      if(Date.now()>=deadline+5000)throw Error("Cluster timeout");
       if(submitError&&!everResponded&&failures>=3)throw submitError;
       if(!failures){
         const nextGen=typeof reply.generated==="number"&&Number.isFinite(reply.generated)&&reply.generated>=0?reply.generated:a.generated;
@@ -179,14 +216,19 @@ export async function remoteTask(runtime:ClusterRuntime,bridge:HostBridge,root:s
           phase("running",onlyCount);
         }
       }
-      await pause(signal,Math.min(5000,900*2**failures));
+      const waitMs=live?.waitStatus && !failures ? Math.min(3500,Math.max(100,deadline-Date.now())) : 0;
+      if(!waitMs)await pause(signal,Math.min(5000,900*2**failures,Math.max(100,deadline-Date.now())));
       ensure();
-      try{reply=await call<Reply>({...query,op:"status"});failures=0;everResponded=true}
+      const polledAt=Date.now();
+      try{
+        reply=await call<Reply>({...query,op:"status",waitMs});failures=0;everResponded=true;
+        if(waitMs && reply.state==="running" && Date.now()-polledAt<100)await pause(signal,300);
+      }
       catch{if(!failures++)phase("offline")}
     }
     ensure();
     if(reply.state==="unknown"&&submitError)throw submitError;
-    if(Date.now()>start+ms)throw Error("Cluster timeout");
+    if(Date.now()>deadline+10000)throw Error("Cluster timeout");
     const reason=typeof reply.reason==="string"?reply.reason:"";
     if(reply.state!=="complete"||!reply.result)throw Error(reason||"Worker lost task");
     finished=true;

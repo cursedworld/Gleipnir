@@ -62,6 +62,8 @@ if [[ "${CROSS_RISCV:-}" == 1 ]]; then
   done
 else
   ldd "$root/usr/bin/gleipnir" > "$dir/app-deps"
+  # Parse NUMA arguments without providing weights or starting a server.
+  LD_LIBRARY_PATH="$lib/cpu" "$lib/cpu/llama-server" --load-mode none --help > /dev/null
   LD_LIBRARY_PATH="$lib/cpu" ldd "$lib/cpu/llama-server" > "$dir/cpu-deps"
   for plugin in "$lib/cpu"/libggml-cpu-*.so; do
     if [[ -f "$plugin" ]]; then

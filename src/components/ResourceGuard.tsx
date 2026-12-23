@@ -15,22 +15,28 @@ export function ResourceGuard() {
   const managed = model.provider === "basalt" || model.provider === "strata";
   const budget = resources && launchBudget(resources, model, managed);
   const cpu = model.provider==="cpu";
+  const [kvBytes,setKvBytes] = useState<number|null>();
   const [size,setSize] = useState<number>();
   useEffect(()=>{
     let cancelled=false;
     setSize(undefined);
+    setKvBytes(undefined);
     if(cpu && model.scriptPath) void useAppStore.getState().bridge.fsStat(model.scriptPath)
-      .then(file=>{if(!cancelled && file.is_file) setSize(file.size);})
+      .then(async file=>{
+        if(cancelled || !file.is_file)return;
+        const bytes=await useAppStore.getState().bridge.ggufKvBytes?.(model.scriptPath);
+        if(!cancelled){setSize(file.size);setKvBytes(bytes)}
+      })
       .catch(()=>{ /* Launch reports unavailable files. */ });
     return ()=>{cancelled=true;};
   },[cpu,model.scriptPath]);
   const minRam=cpu?cpuReserve(model):model.minRamMiB;
-  const required=cpu && size ? cpuBudget(model,size) : undefined;
+  const required=cpu && size ? cpuBudget(model,size,kvBytes) : undefined;
   const blocked=required && resources && resources.ramFree<required
     ? `RAM ${resources.ramFree} / ${required} MiB` : budget?.blocked;
   const reserve = vramReserve(model);
   const threshold = vramThreshold(model);
-  const critical = resources && criticalMemory(resources, managed && threshold > 0);
+  const critical = resources && criticalMemory(resources, managed && threshold > 0,cpu?cpuReserve(model):1024);
   useEffect(() => { void refresh(); }, [refresh]);
   const change = async (patch: Partial<typeof model>) => {
     const { settings, updateSettings } = useAppStore.getState();

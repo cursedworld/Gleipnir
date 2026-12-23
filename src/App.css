@@ -880,6 +880,29 @@ body,
   font-size: 12.5px;
 }
 
+.activity-list {
+  overflow: hidden; min-width: 0; border: 1px solid var(--border);
+  background: rgba(255,255,255,.018); border-radius: 12px;
+}
+.activity-list > :is(.tool-card,.subagent-card) {
+  background: transparent; border: 0; border-radius: 0;
+}
+.activity-list > * + * { border-top: 1px solid var(--border) !important; }
+.action-line {
+  display:flex; align-items:center; min-height:36px; padding:0 11px;
+  color:#aaaab1; gap:6px; font-size:13px;
+}
+.action-line:hover, .action-line:focus-within { background:rgba(255,255,255,.045); }
+.action-line .tool-card-header { width:auto; min-width:0; padding:9px 0; color:inherit; font:inherit; text-align:left; }
+.action-line .tool-card-header > :first-child { flex:none; white-space:nowrap; }
+.action-title { color:var(--text); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.action-line .activity-counts { flex:none; }
+.action-chevron,.action-thumb { color:inherit; padding:0; border:0; background:none; cursor:pointer; flex:none; }
+.action-chevron { font-size:20px; line-height:24px; width:14px; }
+.action-chevron[aria-expanded="true"] { transform:rotate(90deg); }
+.action-thumb { margin-left:auto; max-width:48px; overflow:hidden; }
+.action-preview { display:block; width:42px; height:24px; object-fit:cover; border-radius:4px; }
+
 .tool-badge {
   background: rgba(255, 255, 255, 0.06);
   color: #d4d4de;

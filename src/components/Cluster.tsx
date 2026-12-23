@@ -2,7 +2,7 @@ import {cpuLabel} from "../core/cpu";
 import {ask} from "@tauri-apps/plugin-dialog";
 import {useEffect,useState} from "react";
 import {useTranslation} from "react-i18next";
-import {rpc,trusted,type ClusterSettings,type ClusterNode,type Info,type Reply} from "../core/cluster";
+import {capacity,modelHealth,rpc,trusted,type ClusterSettings,type ClusterNode,type Info,type Reply} from "../core/cluster";
 import {pendingTask,type TaskRow} from "../core/background";
 import {projectKey} from "../core/routing";
 import {useAppStore} from "../store/appStore";
@@ -62,7 +62,7 @@ export function ClusterSettingsPane({value=empty,change,onBusyChange}:{value?:Cl
   const pair=async()=>{
     const {node}=await rpc<{node:string}>({op:"pair",address:address.trim(),code});
     codeSet("");
-    await membership(nodes=>[...nodes,{id:node,address:address.trim(),name:address.trim(),model:"",paused:false,projects:{},slots:1,context:8192,tokens:2048,seconds:160}]);
+    await membership(nodes=>[...nodes,{id:node,address:address.trim(),name:address.trim(),model:"",paused:false,projects:{},slots:1,context:8192,tokens:2048,seconds:300}]);
     addressSet("");
   };
   return <section className="cluster-pane">
@@ -106,6 +106,12 @@ function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string
   const [status,report]=useState("");
   const [online,mark]=useState(false);
   const key=projectKey(root),access=n.projects[key];
+  const limits=capacity(info);
+  const issue=info && modelHealth(n,info);
+  useEffect(()=>{
+    if(info && (n.slots>limits.slots || n.context>limits.context))
+      update({slots:Math.min(n.slots,limits.slots),context:Math.min(n.context,limits.context)});
+  },[info,n.slots,n.context,limits.slots,limits.context]);
   useEffect(()=>{
     if(!enabled){report("");mark(false);set(undefined);return}
     let stop=false,timer:ReturnType<typeof setTimeout>;
@@ -116,7 +122,7 @@ function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string
         if(stop)return;
         const list=Array.isArray(data?.models)?data.models.filter((m):m is string=>typeof m==="string"):[];
         set({...data,models:list,cpu:typeof data?.cpu==="string"?data.cpu:"",gpu:typeof data?.gpu==="string"?data.gpu:undefined,lastRate:typeof data?.lastRate==="number"?data.lastRate:undefined});mark(true);report(new Date().toLocaleTimeString()+" · "+(Date.now()-start)+" ms");
-      }catch(e){if(!stop){report(String(e));mark(false)}}
+      }catch(e){if(!stop){report(String(e));mark(false);set(undefined)}}
       if(!stop)timer=setTimeout(refresh,12000);
     }
     void refresh();
@@ -125,7 +131,7 @@ function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string
   const permission=(p:Partial<typeof access>)=>update({projects:{...n.projects,[key]:{...access,...p}}});
   const list=(s:string)=>s.split("\n");
   return <details open className="cluster-box">
-    <summary>{n.name} · {n.address} <span data-online={online}>{n.paused||info?.paused?label("Пауза","Paused"):!enabled?"—":online?"Online":status?"Offline":"…"}</span></summary>
+    <summary>{n.name} · {n.address} <span data-online={online&&!issue}>{n.paused||info?.paused?label("Пауза","Paused"):!enabled?"—":online?issue?label("Узел доступен · ","Connected · ")+issue:"Online":status?"Offline":"…"}</span></summary>
     <small>{status}</small>
     {info&&<div className="cluster-info">{info.arch&&cpuLabel({arch:info.arch,avx2:false})} · {info.cpu} · {info.threads} CPU<br/>
       RAM {info.free} / {info.total} MiB · {label("резерв","reserve")} {info.reserve} MiB · {info.active}/{info.slots} {label("слотов","slots")} · {info.context} ctx · tools {info.tools?"✓":"—"}
@@ -137,7 +143,7 @@ function NodeCard({n,root,enabled,busy,update,remove}:{n:ClusterNode;root:string
       <label>{label("Узел","Node")}<input className="text-input" maxLength={48} value={n.name} onChange={e=>update({name:e.target.value})}/></label>
       <label>{label("Модель","Model")}<input className="text-input" list={n.id} value={n.model} placeholder="Model ID" onChange={e=>update({model:e.target.value})}/></label>
       <datalist id={n.id}>{info?.models.map(model=><option key={model}>{model}</option>)}</datalist>
-      {([["slots",label("Слоты","Slots"),1,8],["context",label("Контекст","Context"),1024,16384],["tokens",label("Ответ","Output"),1,4096],["seconds",label("Секунды","Seconds"),1,180]] as const).map(([field,title,min,max])=>
+      {([["slots",label("Слоты","Slots"),1,limits.slots],["context",label("Контекст","Context"),1024,limits.context],["tokens",label("Ответ","Output"),1,4096],["seconds",label("Секунды","Seconds"),1,600]] as const).map(([field,title,min,max])=>
         <label key={field}>{title}<input className="text-input" type="number" min={min} max={max} value={Number.isFinite(n[field])&&n[field]>0?n[field]:""} onChange={e=>{const raw=e.target.value.trim();const v=raw===""?0:Number(raw);if(Number.isFinite(v))update({[field]:Math.min(max,Math.max(0,Math.floor(v)))});}} onBlur={()=>update({[field]:Math.max(Number.isFinite(n[field])?Math.floor(n[field]):min,min)})}/></label>)}
     </div>
     <div className="cluster-line">

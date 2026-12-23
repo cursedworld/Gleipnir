@@ -62,6 +62,7 @@ export class TaskQueue {
     const row:TaskRow={id:"t"+(this.jobs.length+1),turn:this.turn,role,name,remote:this.assign?.(role,name),
       prompt,title:(title||prompt).slice(0,96),dependencies:[...new Set(dependencies)],state:"queued",
       limit:{steps:this.defaultSteps,tokens:4096,ms:this.timeout,context:role==="search"?8192:16384}};
+    if(row.remote?.timeoutMs)row.limit.ms=row.remote.timeoutMs;
     let resolve!:()=>void;
     const done=new Promise<void>(r=>{resolve=r;});
     this.jobs.push({row,prompt,done,resolve,controller:new AbortController()});
@@ -102,7 +103,7 @@ export class TaskQueue {
         if(!current())return;
         clearTimeout(job.timer);
         job.row={...job.row,started:Date.now()};
-        job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms);
+        job.timer=setTimeout(()=>this.finish(job,"failed","Timeout"),job.row.limit.ms+10000);
         this.notify();
       };
       void Promise.resolve().then(()=>{
@@ -126,7 +127,7 @@ export class TaskQueue {
     job.controller.abort();
     job.controller=new AbortController();
     job.patch=undefined;
-    job.row={...job.row,state:"queued",started:undefined,remote:{...next,attempt:job.row.remote.attempt+1}};
+    job.row={...job.row,limit:{...job.row.limit,ms:next.timeoutMs??this.timeout},state:"queued",started:undefined,remote:{...next,attempt:job.row.remote.attempt+1}};
     this.notify();
     this.pump();
   }
