@@ -1,3 +1,4 @@
+import { parseAppData } from "./dataMigration";
 import { currentHome } from "./userPaths";
 import type { HostBridge } from "./bridge";
 
@@ -202,7 +203,7 @@ export async function loadMcpConfig(bridge: HostBridge): Promise<McpConfigFile> 
     const stat = await bridge.fsStat(file);
     if (!stat.exists) return { mcpServers: {} };
     const { content } = await bridge.fsReadText(file);
-    const parsed = JSON.parse(content) as Partial<McpConfigFile>;
+    const parsed = parseAppData(content, appData) as Partial<McpConfigFile>;
     const normalized: Record<string, McpServerConfigEntry> = {};
     for (const [name, raw] of Object.entries(parsed.mcpServers ?? {})) {
       if (!raw || typeof raw !== "object") continue;

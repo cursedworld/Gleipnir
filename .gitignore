@@ -95,6 +95,7 @@ sandbox/
 *.db-journal
 .gleipnir-*.tmp
 /com.denis.gleipnir/
+/io.github.cursedworld.gleipnir/
 
 # Local engines, model weights, downloads and Draft Vocabulary recovery
 /colibri-models/

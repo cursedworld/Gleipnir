@@ -1,6 +1,6 @@
 [package]
 name = "gleipnir"
-version = "0.20.0"
+version = "0.20.1"
 license = "Apache-2.0"
 description = "Local coding agent with CPU and GPU inference"
 authors = ["Gleipnir <cursedworld@users.noreply.github.com>"]
@@ -19,6 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+dirs = "7"
 reqwest = {version="0.12", default-features=false, features= ["rustls-tls"] }
 dunce = "1"
 tauri = { version = "2", features = [] }

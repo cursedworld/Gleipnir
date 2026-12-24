@@ -504,6 +504,8 @@
     "maxContext": "Context window (tokens)",
     "kvFormat": "KV cache format",
     "customVramReserve": "Custom VRAM reserve (MiB, empty = auto)",
+    "smallModel": "Compact mode for 1–4B models",
+    "smallModelHint": "For the active profile. Short instructions, smaller tool results and on-demand tools. Start a new chat after saving.",
     "autoCompactEnabled": "Auto-compact context",
     "autoCompactPercent": "Auto-compact threshold: {{pct}}% ({{tokens}} tokens)",
     "temperature": "Temperature",

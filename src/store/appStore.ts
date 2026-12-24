@@ -1589,6 +1589,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         mode: convUpdated.mode,
         messages: nextMessages,
         route, routeRevision,
+        smallModel: settings.model.smallModel,
         smartContext: settings.smartContext,
         hooks: settings.hooks,
         continuing: continuation || !!planItemId,

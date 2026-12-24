@@ -25,6 +25,30 @@ function makeFakeBridge(fetchImpl: (input: string, init?: RequestInit) => Promis
 }
 
 describe("LlmClient SSE parsing", () => {
+  it("sends valid JSON for a broken historical call and preserves its diagnostic and valid siblings", async () => {
+    const broken = '{"Content":';
+    const valid = '{"Path":"a.py"}';
+    const calls = [broken, valid].map((args, i) => ({
+      id: String(i), type: "function" as const, function: { name: i ? "read_file" : "write_file", arguments: args },
+    }));
+    const client = new LlmClient(makeFakeBridge(async (_, init) => {
+      const { messages } = JSON.parse(String(init?.body));
+      expect(messages[0].tool_calls[0].function.arguments).toBe("{}");
+      expect(messages[0].tool_calls[1].function.arguments).toBe(valid);
+      expect(messages[1]).toEqual({ role: "tool", tool_call_id: "0", content: "truncated" });
+      return sseResponse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}', "data: [DONE]"]);
+    }));
+    await client.chatCompletion({
+      model: "fake", baseUrl: "http://localhost/v1",
+      messages: [
+        { role: "assistant", content: "", tool_calls: calls },
+        { role: "tool", tool_call_id: "0", content: "truncated" },
+        { role: "tool", tool_call_id: "1", content: "ok" },
+      ],
+    });
+    expect(calls[0].function.arguments).toBe(broken);
+  });
+
   it("accumulates streamed text, reasoning, and structured tool_calls", async () => {
     const chunks: string[] = [];
     const bridge = makeFakeBridge(async () =>

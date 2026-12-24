@@ -1,3 +1,4 @@
+import { parseAppData } from "./dataMigration";
 import type { HostBridge } from "./bridge";
 import type { ConversationData } from "./conversations";
 import type { LlmResponse, UsageScope } from "./llm";
@@ -37,7 +38,7 @@ export class UsageArchive {
     if (pending) return pending;
     const file = dir + "/" + id + ".json";
     if (!(await this.bridge.fsStat(file)).exists) return;
-    const data = JSON.parse((await this.bridge.fsReadText(file)).content) as SessionStats;
+    const data = parseAppData((await this.bridge.fsReadText(file)).content, dir.slice(0, -"/usage-v1".length)) as SessionStats;
     if (data?.id !== id || !Array.isArray(data.rows)) throw Error("Invalid statistics");
     return data;
   }

@@ -46,11 +46,17 @@ const optional: Record<string, RegExp> = {
 
 // Defer only schemas. The allowlist is the already mode- and policy-filtered
 // registry. Resolving a schema never invokes its tool or changes permissions.
-export function toolCatalog(tools: AgentTool[], task?: string) {
+const compactTools = new Set([
+  "list_dir", "read_file", "search_text", "edit_file", "write_file", "run_command",
+  "ask_question", "exit_plan_mode", "propose_patch",
+]);
+
+export function toolCatalog(tools: AgentTool[], task?: string, compact = false) {
   const pending = new Map<string, AgentTool>();
   const visible = tools.filter((t) => {
     const match = Object.prototype.hasOwnProperty.call(optional, t.name) && optional[t.name];
-    if (!task || !match || match.test(task) || task.includes(t.name)) return true;
+    if (compact ? compactTools.has(t.name) || task?.includes(t.name)
+      : !task || !match || match.test(task) || task.includes(t.name)) return true;
     pending.set(t.name, t);
     return false;
   });

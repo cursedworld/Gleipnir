@@ -971,6 +971,8 @@ describe("agent loop approval deny", () => {
       mode: "auto",
       messages: [{ role: "user", content: "write huge file" }],
     });
+    const historyCall = truncRes.messages.flatMap(m => m.tool_calls ?? []).find(c => c.id === "tr1");
+    expect(historyCall?.function.arguments).toBe("{}");
     const truncToolMsg = truncRes.messages.find((m) => m.role === "tool" && m.tool_call_id === "tr1");
     expect(String(truncToolMsg?.content ?? "").toLowerCase()).toContain("truncated");
 
@@ -1064,7 +1066,24 @@ describe("adaptive tooling and stale context", () => {
     expect(createContextSelector(32000,50,512,"","","E:/ws")(msgs).messages[2].content).toContain("Outdated");
   });
 
-  it("loads a missing schema without widening permissions or executing anything", async () => {
+  it("reduces the initial request for a small model while keeping file edits and deferred tools", async () => {
+    async function request(smallModel: boolean) {
+      const { llm, seenCalls } = createScriptedLlm([{ content: "ok" }]);
+      await runAgent({ bridge: createMemoryBridge().bridge, llm, model: "fake", baseUrl: "http://test",
+        workspacePath: "E:/ws", artifactsDir: "E:/tmp", conversationId: "1", mode: "auto",
+        task: "fix a bug", smallModel, maxContext: 8192, messages: [{ role: "user", content: "fix a bug" }] });
+      return seenCalls[0];
+    }
+    const full = await request(false);
+    const small = await request(true);
+    const names = small.tools?.map(t => t.function.name);
+    expect(names).toEqual(expect.arrayContaining(["read_file", "write_file", "edit_file", "load_tools"]));
+    expect(names).not.toContain("lsp");
+    expect(JSON.stringify(small.tools).length).toBeLessThan(JSON.stringify(full.tools).length);
+    expect(String(small.messages[0].content).length).toBeLessThan(String(full.messages[0].content).length);
+  });
+
+  it.each([true, false])("loads a missing schema without widening permissions (compact=%s)", async (smallModel) => {
     const {llm,seenCalls} = createScriptedLlm([
       {toolCalls:[{id:"1",name:"load_tools",argumentsRaw:'{"Names":"write_artifact"}'}]},
       {toolCalls:[{id:"2",name:"load_tools",argumentsRaw:'{"Names":"write_file"}'}]},
@@ -1072,7 +1091,7 @@ describe("adaptive tooling and stale context", () => {
     ]);
     const {bridge,files} = createMemoryBridge();
     const result = await runAgent({bridge,llm,model:"fake",baseUrl:"http://test",workspacePath:"E:/ws",
-      artifactsDir:"E:/tmp",conversationId:"1",mode:"plan",task:"hi",messages:[{role:"user",content:"hi"}]});
+      artifactsDir:"E:/tmp",conversationId:"1",mode:"plan",task:"hi",smallModel,messages:[{role:"user",content:"hi"}]});
     const names = seenCalls.map(c => c.tools?.map(t => t.function.name));
     expect(names[0]).not.toContain("write_artifact");
     expect(names[1]).toContain("write_artifact");

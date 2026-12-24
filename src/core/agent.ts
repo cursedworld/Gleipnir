@@ -26,6 +26,7 @@ import {
 import type { AgentEvent } from "./events";
 import {
   estimateTokens,
+  historyArguments,
   type ChatContentPart,
   type ChatMessage,
   type LlmClient,
@@ -180,6 +181,7 @@ export interface RunAgentOptions {
   routeRevision?: () => unknown;
   skillsSection?: string;
   smartContext?: boolean;
+  smallModel?: boolean;
   hooks?: Hooks;
   task?: string;
   continuing?: boolean;
@@ -304,6 +306,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         workspacePath:opts.workspacePath, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
         mode:"plan",messages:[{role:"user",content:prompt+(row.role==="review"?await reviewerContext()+patchContext:"")}],signal,readPool,isSubagent:true,
         route:opts.route,routeRevision:opts.routeRevision,routeRole:row.role,task:prompt,
+        smallModel: opts.smallModel,
         worker:{tokens:row.limit.tokens,reads},
         usageWorker: { key: taskKey(row), name: row.name || row.role + " · " + row.id },
         ...observeWorker(taskKey(row), opts.onWorkerProgress, signal),
@@ -338,7 +341,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     filter: effectiveFilter,
   }).map((tool):AgentTool=>tool.parallelSafe ? {...tool,execute:(args,ctx)=>
     readPool.run(0,ctx.signal,async()=>tool.execute(args,ctx))}:tool);
-  const catalog = toolCatalog(tools, opts.smartContext === false ? undefined : opts.task);
+  const catalog = toolCatalog(tools, opts.smartContext === false ? undefined : opts.task, opts.smallModel);
   // These tools are already scoped to the role and parent permissions by createRoutes.
   const attach = () => catalog.push(...(route?.tools??[]).filter(t=>opts.mode!=="plan" || t.planAllowed));
   attach();
@@ -357,6 +360,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       skillsSection: route?.skills ?? opts.skillsSection,
       mcpSection: route?.mcp ?? opts.mcpSection,
       memorySection: memSection,
+      smallModel: opts.smallModel,
       autoLearnEnabled: opts.autoLearnEnabled,
     }) + intelligence.guidance() + (queue ?
       "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. Set NeedsWorkspaceTools=true for jobs that must search or read the live workspace. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "") +
@@ -452,6 +456,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             toolFilter: childFilter,
             isSubagent: true, readPool,
             maxSteps: subagentMaxSteps,
+            smallModel: opts.smallModel,
             smartContext: opts.smartContext,
             hooks: opts.hooks,
             maxContext,
@@ -571,7 +576,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     if (!opts.signal?.aborted && maxSteps > 0) await intelligence.prepare();
     messages[0] = { role: "system", content: composeSystemPrompt(currentMemory) };
     let endedNaturally = false;
-    const toolResultCap = computeToolResultMaxChars(maxContext);
+    const toolResultCap = opts.smallModel
+      ? Math.min(6000, Math.max(1600, Math.floor(maxContext / 2)))
+      : computeToolResultMaxChars(maxContext);
     const visionTokensPerImage =
       typeof opts.visionTokensPerImage === "number" && opts.visionTokensPerImage > 0
         ? opts.visionTokensPerImage
@@ -676,6 +683,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         autoCompactEnabled: opts.autoCompactEnabled,
         autoCompactPercent: opts.autoCompactPercent,
         currentTokensOverride: preStepTokens,
+        // A few large tool calls can exhaust a small context before its
+        // default eight-message tail is eligible for compaction.
+        keepTail: preStepTokens >= maxContext - 1024 ? 2 : opts.smallModel ? 4 : undefined,
         toolSchemaTokens,
         visionTokensPerImage,
         onBeforeCompact: (beforeTokens) =>
@@ -706,7 +716,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const heuristicBeforeCall = request.used;
       emit({ type: "context-selection", saved: request.saved, files: request.files });
       const baseContextTokens = getCalibratedContextTokens(messages, request.used);
-      if (maxContext >= 8192 && baseContextTokens >= maxContext - 512) {
+      if ((maxContext >= 8192 || opts.smallModel) && baseContextTokens >= maxContext - 768) {
         throw new Error("Context is full. Compact the conversation or start a new chat.");
       }
       const effort = intelligence.effort();
@@ -779,7 +789,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           type: "function",
           function: {
             name: tc.name,
-            arguments: tc.argumentsRaw,
+            arguments: res.finishReason === "length" ? "{}" : historyArguments(tc.argumentsRaw),
           },
         }));
         assistantMsg.tool_calls = openaiCalls;

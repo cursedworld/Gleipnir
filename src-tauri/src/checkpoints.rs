@@ -186,6 +186,18 @@ impl Store {
         }
         let key = hash(root.to_string_lossy().as_bytes());
         let dir = app.join("checkpoints").join(key);
+        // The checkpoint key uses the canonical absolute workspace path.
+        if !dir.try_exists().map_err(|e| e.to_string())? {
+            if let Ok(base) = app.canonicalize() {
+                if let (Some(parent), Ok(suffix)) = (base.parent(), root.strip_prefix(&base)) {
+                    let prior = parent.join(crate::data_migration::LEGACY_ID).join(suffix);
+                    let saved = app.join("checkpoints").join(hash(prior.to_string_lossy().as_bytes()));
+                    if saved.symlink_metadata().is_ok_and(|m| m.is_dir() && !link(&m)) {
+                        fs::rename(saved, &dir).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
         fs::create_dir_all(dir.join("objects")).map_err(|e| e.to_string())?;
         let dir = dir.canonicalize().map_err(|e| e.to_string())?;
         if dir.starts_with(&root) || root.starts_with(&dir) {
@@ -691,6 +703,19 @@ mod tests {
             )
         }
     }
+    #[test]
+    fn checkpoint_survives_internal_workspace_rename() {
+        let p = Project::new();
+        let old = p.base.join(crate::data_migration::LEGACY_ID);
+        let new = p.base.join("new");
+        fs::create_dir_all(old.join("workspace")).unwrap();
+        let prior = Store::open(&old.join("workspace"), &old).unwrap();
+        fs::write(prior.dir.join("probe"), b"snapshot").unwrap();
+        fs::rename(old, &new).unwrap();
+        let moved = Store::open(&new.join("workspace"), &new).unwrap();
+        assert_eq!(fs::read(moved.dir.join("probe")).unwrap(), b"snapshot");
+    }
+
     impl Drop for Project {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);

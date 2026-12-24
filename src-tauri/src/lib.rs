@@ -1,3 +1,4 @@
+mod data_migration;
 mod cluster;
 mod fleet;
 mod basalt;
@@ -29,6 +30,9 @@ fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    data_migration::before_start(&context.config().identifier)
+        .expect("Cannot migrate Gleipnir data. Close older instances and check directory permissions.");
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -81,7 +85,7 @@ pub fn run() {
             model::model_stop,
             model::model_log_tail,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {

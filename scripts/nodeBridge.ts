@@ -1,3 +1,4 @@
+import { APP_ID, LEGACY_ID } from "../src/core/dataMigration";
 import {lookup} from "node:dns/promises";
 import {get as httpGet} from "node:http";
 import {get as httpsGet} from "node:https";
@@ -65,6 +66,22 @@ interface NodeShellTask {
   output: string;
 }
 
+// Match the desktop migration when the CLI is the first client after upgrade.
+export function migrateCliData(parent: string) {
+  const source = path.join(parent, LEGACY_ID);
+  const target = path.join(parent, APP_ID);
+  const old = fs.lstatSync(source, { throwIfNoEntry: false });
+  if (!old) return;
+  const current = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!old.isDirectory() || (current && !current.isDirectory()))
+    throw new Error("Unsafe Gleipnir data directory");
+  if (current) {
+    if (fs.readdirSync(target).length) return;
+    fs.rmdirSync(target);
+  }
+  fs.renameSync(source, target);
+}
+
 export class NodeBridge implements HostBridge {
   private readonly dataDir: string;
   private shellTasks = new Map<string, NodeShellTask>();
@@ -80,12 +97,13 @@ export class NodeBridge implements HostBridge {
     if (dataDir) {
       this.dataDir = dataDir;
     } else if (process.platform === "win32") {
-      this.dataDir = path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "com.denis.gleipnir");
+      this.dataDir = path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), APP_ID);
     } else if (process.platform === "darwin") {
-      this.dataDir = path.join(os.homedir(), "Library", "Application Support", "com.denis.gleipnir");
+      this.dataDir = path.join(os.homedir(), "Library", "Application Support", APP_ID);
     } else {
-      this.dataDir = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "com.denis.gleipnir");
+      this.dataDir = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), APP_ID);
     }
+    if (!dataDir) migrateCliData(path.dirname(this.dataDir));
   }
 
   async getHomeDir(): Promise<string> {

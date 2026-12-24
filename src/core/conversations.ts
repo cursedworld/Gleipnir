@@ -1,3 +1,4 @@
+import { parseAppData } from "./dataMigration";
 import { reconcileJobs } from "./shellInbox";
 import type { TurnActivity } from "./activity";
 import type { ReviewReport } from "./selfReview";
@@ -193,8 +194,8 @@ function summaryFromConv(conv: ConversationData): ConversationSummary {
   };
 }
 
-function parseConversation(content: string, id: string): ConversationData | null {
-  const chat = JSON.parse(content) as ConversationData | null;
+function parseConversation(content: string, id: string, appData: string): ConversationData | null {
+  const chat = parseAppData(content, appData) as ConversationData | null;
   if (!validId(id) || !chat || chat.id !== id || typeof chat.workspacePath !== "string" ||
       typeof chat.title !== "string" || !Array.isArray(chat.messages) || !Array.isArray(chat.uiItems) ||
       !Array.isArray(chat.steps) || !Array.isArray(chat.artifacts)) return null;
@@ -214,13 +215,13 @@ function parseConversation(content: string, id: string): ConversationData | null
   return chat;
 }
 
-async function readIndexFile(bridge: HostBridge, dir: string): Promise<ConversationSummary[] | null> {
+async function readIndexFile(bridge: HostBridge, dir: string, appData: string): Promise<ConversationSummary[] | null> {
   const indexPath = joinPath(dir, INDEX_FILENAME);
   try {
     const stat = await bridge.fsStat(indexPath);
     if (!stat.exists || stat.is_dir) return null;
     const { content } = await bridge.fsReadText(indexPath);
-    const parsed = JSON.parse(content);
+    const parsed = parseAppData(content, appData);
     if (!Array.isArray(parsed) || !parsed.every((s) =>
       s && validId(s.id) && typeof s.title === "string" &&
       typeof s.workspacePath === "string" && typeof s.updatedAt === "number"
@@ -261,7 +262,7 @@ async function saveUnlocked(
 
   // During a turn only the chat changes. listConversations detects newer files.
   if (!updateIndex) return;
-  const existing = await readIndexFile(bridge, dir);
+  const existing = await readIndexFile(bridge, dir, appData);
   if (existing) {
     const next = existing.filter((s) => s.id !== conv.id);
     next.push(summaryFromConv(conv));
@@ -278,7 +279,7 @@ async function loadUnlocked(
   const file = joinPath(appData, "conversations", `${id}.json`);
   try {
     const { content } = await bridge.fsReadText(file);
-    return parseConversation(content, id);
+    return parseConversation(content, id, appData);
   } catch {
     return null;
   }
@@ -305,7 +306,7 @@ async function listUnlocked(bridge: HostBridge): Promise<ConversationSummary[]> 
     // A crash can occur between committing the chat and refreshing its index.
     const index = entries.find((entry) => entry.name === INDEX_FILENAME);
     const cached = index && !chatFiles.some((f) => f.modified_ms > index.modified_ms)
-      ? await readIndexFile(bridge, dir) : null;
+      ? await readIndexFile(bridge, dir, appData) : null;
     if (cached && cached.length === chatFiles.length) {
       const fileIds = new Set(chatFiles.map((f) => f.name.slice(0, -5)));
       if (cached.every((s) => fileIds.has(s.id))) {
@@ -317,7 +318,7 @@ async function listUnlocked(bridge: HostBridge): Promise<ConversationSummary[]> 
     for (const ent of chatFiles) {
       try {
         const { content } = await bridge.fsReadText(ent.path);
-        const parsed = parseConversation(content, ent.name.slice(0, -5));
+        const parsed = parseConversation(content, ent.name.slice(0, -5), appData);
         if (parsed) out.push(summaryFromConv(parsed));
       } catch {
         // skip corrupted file
@@ -341,7 +342,7 @@ async function deleteUnlocked(bridge: HostBridge, id: string): Promise<void> {
   } catch (error) {
     if ((await bridge.fsStat(file)).exists) throw error;
   }
-  const existing = await readIndexFile(bridge, dir);
+  const existing = await readIndexFile(bridge, dir, appData);
   if (existing) {
     await writeIndexFile(
       bridge,

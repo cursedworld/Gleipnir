@@ -1,3 +1,4 @@
+import { parseAppData } from "./dataMigration";
 import { basaltRoot, currentHome, homeFromAppData, modelFolder } from "./userPaths";
 import { linux, pathKey } from "./platform";
 import packs from "../../src-tauri/src/basalt_packs.json";
@@ -65,6 +66,7 @@ export interface LocalModelProfile {
   apiMonitor: boolean;
   visionEnabled: boolean;
   visionMmprojPath: string;
+  smallModel?: boolean;
   visionDevice: VisionDevice;
   visionMaxTokens: number;
 }
@@ -287,6 +289,7 @@ export interface AppSettings {
     apiMonitor: boolean;
     visionEnabled: boolean;
     visionMmprojPath: string;
+    smallModel?: boolean;
     visionDevice: VisionDevice;
     visionMaxTokens: number;
   };
@@ -382,6 +385,7 @@ export function profileFromModelSettings(
     undeclaredToolCalls: m.undeclaredToolCalls,
     apiMonitor: m.apiMonitor,
     visionEnabled: m.visionEnabled ?? true,
+    smallModel: m.smallModel === true,
     visionMmprojPath: m.visionMmprojPath ?? "",
     visionDevice: m.visionDevice ?? "cpu",
     visionMaxTokens: m.visionMaxTokens ?? 512,
@@ -423,6 +427,7 @@ export function applyProfileToModelSettings(
     undeclaredToolCalls: profile.undeclaredToolCalls,
     apiMonitor: profile.apiMonitor,
     visionEnabled: profile.visionEnabled ?? true,
+    smallModel: profile.smallModel === true,
     visionMmprojPath: profile.visionMmprojPath ?? "",
     visionDevice: profile.visionDevice ?? "cpu",
     visionMaxTokens: profile.visionMaxTokens ?? 512,
@@ -694,7 +699,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       return fresh;
     }
     const { content } = await bridge.fsReadText(filePath);
-    const parsed = JSON.parse(content) as Partial<AppSettings>;
+    const parsed = parseAppData(content, appDataDir) as Partial<AppSettings>;
     const lastWs = parsed.lastWorkspace || defaults.lastWorkspace;
     const rawProjects =
       Array.isArray(parsed.projects) && parsed.projects.length > 0

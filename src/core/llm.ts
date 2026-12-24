@@ -26,6 +26,24 @@ export interface ChatMessage {
   name?: string;
 }
 
+// The server parses tool arguments even in previous turns. Keep failed calls
+// paired with their diagnostics; never replay or execute repaired history.
+export function historyArguments(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return raw;
+  } catch { /* malformed or truncated by an older client */ }
+  return "{}";
+}
+
+function requestHistory(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map(m => m.role === "assistant" && m.tool_calls?.length ? {
+    ...m, tool_calls: m.tool_calls.map(call => ({
+      ...call, function: { ...call.function, arguments: historyArguments(call.function.arguments) },
+    })),
+  } : m);
+}
+
 export interface ToolDefinition {
   type: "function";
   function: {
@@ -347,7 +365,7 @@ export class LlmClient {
     const url = `${opts.baseUrl.replace(/\/+$/, "")}/chat/completions`;
     const body: Record<string, unknown> = {
       model: opts.model,
-      messages: opts.messages,
+      messages: requestHistory(opts.messages),
       stream: true,
       temperature: opts.temperature ?? 0.6,
       max_tokens: opts.maxTokens ?? 16384,

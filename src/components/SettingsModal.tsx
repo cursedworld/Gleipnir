@@ -220,6 +220,14 @@ export const SettingsModal: React.FC = () => {
             onBusyChange={setClusterBusy} />}
           {section === "model" && (
             <div className="form-grid">
+              <div className="compact-box" style={{ gridColumn: "1 / -1" }}>
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={draft.model.smallModel === true}
+                    onChange={e => setDraft({ ...draft, model: { ...draft.model, smallModel: e.target.checked } })} />
+                  <span>{t("settings.smallModel")}</span>
+                </label>
+                <small className="muted">{t("settings.smallModelHint")}</small>
+              </div>
               {basalt && <SlotSelector value={draft.model.slotMode ?? "single"}
                 onChange={slotMode=>setDraft(prev=>({...prev,model:{...prev.model,slotMode}}))} />}
               <label className="form-field">
