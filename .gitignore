@@ -1,5 +1,8 @@
 # Logs
 logs
+*.log.*
+*.dmp
+*.stackdump
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -32,6 +35,9 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
 
 # Local configuration and private signing keys
 *.local
@@ -49,23 +55,65 @@ __pycache__/
 *.pfx
 *.p12
 *.pem
+*.ppk
+*.jks
+*.keystore
+*.key.pub
+*.key.sig
+.ssh/
+id_rsa
+id_ed25519
+id_ecdsa
+/.npmrc
+/.pypirc
+/.envrc
+.netrc
+/worker.json
+/.claude.json
+/.claude/settings.local.json
+/.cursor/mcp.json
+/.gemini/settings.json
+/.codex/config.toml
 
 # Gleipnir workspace state (keep shared .gleipnir/skills)
 sandbox/
-.gleipnir/lessons.md
+.gleipnir/*
+!.gleipnir/skills/
+.gleipnir-worker/
+.gleipnir-rpc/
+.gleipnir-installed
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+*.db
+*.sqlite-journal
+*.db-journal
 .gleipnir-*.tmp
 /com.denis.gleipnir/
 
 # Local engines, model weights, downloads and Draft Vocabulary recovery
 /colibri-models/
 /Basalt-Ada/
+/models/
+/llama.cpp/
 *.gguf
+*.gguf.*
+*.ggml
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.safetensors.index.json
+*.basalt.*
+*.crdownload
+*.incomplete
 *.safetensors
 *.basalt
-*.basalt.draft.undo
-*.basalt.draft.pending
-*.basalt.head_i8
-*.basalt.swift-progress
 *.part
 *.part.bad-*
 *.prof
@@ -73,6 +121,21 @@ sandbox/
 # Tauri also ignores its own target and generated schemas in src-tauri/.gitignore
 /target/
 *.rs.bk
+/src-tauri/gen/android/
+/src-tauri/gen/apple/
+/rootfs.tar.gz
+/PKGBUILD
+/SHA256SUMS.txt
+/gleipnir-worker_*.zip
+/basalt-*-linux-*.tar.gz
+*.AppImage
+*.rpm
+*.pdb
+*.obj
+*.ilk
+*.wixobj
+*.wixpdb
+*.partial
 *.msi
 *.msi.sig
 *.msi.zip
@@ -88,6 +151,8 @@ sandbox/
 .DS_Store
 Thumbs.db
 Desktop.ini
+*.orig
+*.rej
 *.suo
 *.ntvs*
 *.njsproj

@@ -9,7 +9,7 @@
 | Worker без интерфейса | Файл `worker.mjs`, Node.js от 18 (предпочтительно актуальная LTS), командная строка OpenSSL 3, отдельный локальный OpenAI-совместимый сервер. npm install не требуется |
 | Локальная генерация | Свой GGUF подходящего размера и CPU-сервер. Сервер входит в полные CPU-сборки приложения. Для отдельного Worker см. [llama.cpp b13586](https://github.com/ggml-org/llama.cpp/releases/tag/b13586). Для riscv64 предусмотрена сборка из исходников. Веса не включены |
 
-## Локальный CPU в 0.18.5
+## Локальный CPU
 
 Windows и Linux используют встроенный llama.cpp b13586. Для CPU нужен один цельный чат-GGUF. Архивы Basalt-Ada и видеокарта для CPU не требуются. Для Xeon E5 v3/v4 выбирайте x64.
 
@@ -18,7 +18,7 @@ Windows и Linux используют встроенный llama.cpp b13586. Д�
 - Q8 KV требует совместимой реализации Flash Attention. При ошибке верните F16, Flash Attention «Авто» и отключите предугадывание. Для N-gram вторая модель не требуется.
 - Автоподбор запускает выбранный GGUF только после явного подтверждения. Если запускать модель нельзя, используйте настройки профиля без замера.
 
-## Обновление до 0.18.5
+## Обновление до 0.20.0
 
 Замените Worker и перезапустите его службу, сохранив конфигурацию и ключи. Проверьте, что выбранный ID есть в списке моделей локального API. Статус связи с Worker и состояние API проверяются отдельно. Для медленных CPU увеличьте тайм-аут в Cluster до 600 секунд при необходимости. Служба Worker не запускает отдельный сервер модели.
 
@@ -42,14 +42,14 @@ node worker.mjs serve
 
 Работа без весов проверена на x64. ARM64 и RISC-V 64 экспериментальные. Linux DEB предназначен только для указанной в имени архитектуры. PKGBUILD и ускоритель Basalt-Ada SM89 остаются для x86_64. Windows ARM64 использует CPU. Windows RISC-V и ARM32 не предусмотрены.
 
-## Supercluster в исходном коде 0.19.0
+## Supercluster и SSH
 
 - Координатор Windows или Linux использует системные [OpenSSH](https://www.openssh.com/) и ssh-keyscan. На Windows проверьте компонент «Клиент OpenSSH». В Debian и Mint нужен openssh-client, в Arch openssh. Для обратного туннеля нужен доступный SSH-сервер на координаторе.
 - Для прямого управления Linux нужны sshd с ключом Ed25519, Bash, coreutils, пользовательский systemd и отдельная учётная запись с входом по ключу. Для Worker нужны Node.js 18+ и OpenSSL 3. Для полной диагностики полезны util-linux, iproute2 и numactl. Установка CPU также использует Python 3, curl, сертификаты и OpenMP. ARM64 и RISC-V требуют Git, CMake и компилятор C++.
-- Для отдельного узла сборки нужен [Podman](https://podman.io/) без root, готовый образ и подготовленный проект. См. [инструкцию](https://github.com/cursedworld/Gleipnir/blob/main/README.md#supercluster-и-ssh-в-0190). Для ручного Worker этот набор не требуется.
+- Для отдельного узла сборки нужен [Podman](https://podman.io/) без root, готовый образ и подготовленный проект. См. [инструкцию](https://github.com/cursedworld/Gleipnir/blob/main/docs/GUIDE.md#supercluster-и-ssh-в-0190). Для ручного Worker этот набор не требуется.
 
 ## Эксперимент RPC в 0.20.0
 
 Для обычного автовыбора достаточно обновить Worker и настроить доступные ID моделей. Для совместного размещения GGUF в отдельной сессии нужны [Python 3](https://www.python.org/downloads/), [Git](https://git-scm.com/downloads), [CMake](https://cmake.org/download/) и компилятор C++ на всех участниках. Для Windows подойдут [Build Tools для Visual Studio](https://visualstudio.microsoft.com/downloads/) с инструментами C++ и Windows SDK. Для Debian и Mint нужны python3, git, cmake, build-essential, coreutils и openssh-server на исполнителях. Для Arch аналогично с python, base-devel и openssh.
 
-Кнопки сборки устанавливают совместимые компоненты из [фиксированной ревизии llama.cpp](https://github.com/ggml-org/llama.cpp/tree/12e4ac331a5de4b905a9f07a0af6de7aa7d61666). Нужен доступ к GitHub. Порты RPC в локальную сеть не публикуйте. [Инструкция и ограничения](https://github.com/cursedworld/Gleipnir/blob/main/README.md#одна-gguf-на-нескольких-cpu).
+Кнопки сборки устанавливают совместимые компоненты из [фиксированной ревизии llama.cpp](https://github.com/ggml-org/llama.cpp/tree/12e4ac331a5de4b905a9f07a0af6de7aa7d61666). Нужен доступ к GitHub. Порты RPC в локальную сеть не публикуйте. [Инструкция и ограничения](https://github.com/cursedworld/Gleipnir/blob/main/docs/GUIDE.md#одна-gguf-на-нескольких-cpu).
