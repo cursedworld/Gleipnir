@@ -491,7 +491,7 @@ async function withRunLock(
   }
 }
 
-const initialSettings = getDefaultSettings("C:\\Users\\Example\\AppData\\Roaming\\com.denis.gleipnir");
+const initialSettings = getDefaultSettings("");
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   initialized: false,

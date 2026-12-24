@@ -172,7 +172,13 @@ export const McpSettingsPane: React.FC = () => {
     if (!preset) return;
     setBusyServer(preset.name);
     try {
-      await upsertMcpServer(preset.name, { ...preset.entry, enabled: true });
+      const entry = { ...preset.entry, enabled: true };
+      if (preset.id === "filesystem") {
+        const dir = await open({ directory: true, multiple: false });
+        if (!dir) return;
+        entry.args = [...(entry.args ?? []), dir];
+      }
+      await upsertMcpServer(preset.name, entry);
       setNotice(t("mcp.savedServer", { name: preset.name }));
     } finally {
       setBusyServer(null);

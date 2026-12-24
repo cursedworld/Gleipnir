@@ -1,3 +1,4 @@
+import { currentHome } from "./userPaths";
 import type { HostBridge } from "./bridge";
 
 export type McpTransportType = "stdio" | "http";
@@ -75,21 +76,24 @@ export const MCP_PRESETS: McpPreset[] = [
     entry: {
       type: "stdio",
       command: "npx",
-      args: ["-y", "@modelcontextprotocol/server-filesystem", "E:\\"],
+      args: ["-y", "@modelcontextprotocol/server-filesystem"],
       enabled: true,
     },
   },
 ];
 
-const DEFAULT_PLUGINS_DIR = "C:\\Users\\Example\\.gemini\\config\\plugins";
-
-const DEFAULT_EXTERNAL_CONFIG_FILES = [
-  "C:\\Users\\Example\\.gemini\\config\\mcp_config.json",
-  "C:\\Users\\Example\\.cursor\\mcp.json",
-  "C:\\Users\\Example\\.claude.json",
-  "C:\\Users\\Example\\AppData\\Roaming\\Claude\\claude_desktop_config.json",
-  "C:\\Users\\Example\\.gemini\\antigravity-ide\\mcp_config.json",
-];
+function externalConfigs(home: string): string[] {
+  if (!home) return [];
+  return [
+    joinPath(home, ".gemini", "config", "mcp_config.json"),
+    joinPath(home, ".cursor", "mcp.json"),
+    joinPath(home, ".claude.json"),
+    home.startsWith("/")
+      ? joinPath(home, ".config", "Claude", "claude_desktop_config.json")
+      : joinPath(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json"),
+    joinPath(home, ".gemini", "antigravity-ide", "mcp_config.json"),
+  ];
+}
 
 function joinPath(base: string, ...parts: string[]): string {
   const sep = base.includes("\\") ? "\\" : "/";
@@ -230,7 +234,8 @@ export async function importExternalMcps(
   };
   const addedNames: string[] = [];
 
-  const configFiles = opts?.configFiles ?? DEFAULT_EXTERNAL_CONFIG_FILES;
+  const home = opts?.configFiles && opts.pluginsRoot !== undefined ? "" : await currentHome(bridge);
+  const configFiles = opts?.configFiles ?? externalConfigs(home);
   for (const cfgPath of configFiles) {
     const st = await bridge.fsStat(cfgPath).catch(() => ({ exists: false, is_dir: false }));
     if (!st.exists || st.is_dir) continue;
@@ -252,7 +257,8 @@ export async function importExternalMcps(
     }
   }
 
-  const pluginsRoot = opts?.pluginsRoot ?? DEFAULT_PLUGINS_DIR;
+  const pluginsRoot = opts?.pluginsRoot ?? (home && joinPath(home, ".gemini", "config", "plugins"));
+  if (!pluginsRoot) return { config: merged, addedCount: addedNames.length, addedNames };
   const stat = await bridge.fsStat(pluginsRoot).catch(() => ({ exists: false, is_dir: false }));
   if (stat.exists && stat.is_dir) {
     const pluginDirs = await bridge.fsListDir(pluginsRoot).catch(() => []);
@@ -285,7 +291,7 @@ export async function importExternalMcps(
 export async function importAntigravityPluginMcps(
   bridge: HostBridge,
   current: McpConfigFile,
-  pluginsRoot = DEFAULT_PLUGINS_DIR,
+  pluginsRoot?: string,
 ): Promise<{ config: McpConfigFile; addedCount: number }> {
   const res = await importExternalMcps(bridge, current, { configFiles: [], pluginsRoot });
   return { config: res.config, addedCount: res.addedCount };

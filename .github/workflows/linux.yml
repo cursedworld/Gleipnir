@@ -31,7 +31,7 @@ jobs:
           node scripts/cluster/worker.mjs doctor
           node --test scripts/cluster/verify.mjs
           mkdir -p src-tauri/target/worker-bundle
-          cp scripts/cluster/worker.mjs REQUIREMENTS.md src-tauri/target/worker-bundle/
+          cp scripts/cluster/worker.mjs REQUIREMENTS.md LICENSE src-tauri/target/worker-bundle/
       - uses: actions/upload-artifact@v4
         with:
           name: gleipnir-worker

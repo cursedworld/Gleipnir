@@ -87,3 +87,9 @@ node --test scripts/cluster/verify.mjs
 ```
 
 Для выпуска пакетов нужны дополнительные компоненты. См. [сборку установщиков](docs/GUIDE.md#сборка-пакетов), [сборку CUDA](scripts/ada/README.md) и [конфигурации GitHub Actions](.github/workflows).
+
+## Лицензия
+
+Исходный код Gleipnir распространяется по [Apache License 2.0](LICENSE).
+
+Сторонние компоненты и веса моделей сохраняют собственные лицензии. См. уведомления для [Tree-sitter](src-tauri/TREE-SITTER-NOTICES.txt), [Basalt-Ada](scripts/ada/BASALT-LICENSE.txt) и [его зависимостей](scripts/ada/THIRD_PARTY_LICENSES.txt).

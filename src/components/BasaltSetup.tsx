@@ -1,8 +1,9 @@
+import { basaltRoot, currentHome } from "../core/userPaths";
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import type { DraftStatus } from "../core/bridge";
-import { BASALT_PACK, BASALT_ROOT, SWIFT_PACK, basenameOfPath, samePack, installedEngines } from "../core/settings";
+import { BASALT_PACK, SWIFT_PACK, basenameOfPath, samePack, installedEngines } from "../core/settings";
 import { useAppStore } from "../store/appStore";
 
 export function useDraftStatus(pack?: string) {
@@ -35,13 +36,19 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const [choice, setChoice] = useState<"q5" | "swift">();
   const activeSwift = samePack(basenameOfPath(selected ?? ""), SWIFT_PACK);
   const variant = choice ?? (activeSwift ? "swift" : "q5");
-  const root = chosenRoot ?? selected?.replace(/\//g, "\\").match(/^(.*\\Basalt-Ada)\\models\\/i)?.[1] ?? BASALT_ROOT;
+  const [home, setHome] = useState("");
+  useEffect(() => {
+    let active = true;
+    void currentHome(bridge).then(dir => { if (active) setHome(dir); });
+    return () => { active = false; };
+  }, [bridge]);
+  const root = chosenRoot ?? basaltRoot(home, selected);
   const filename = variant === "swift" ? SWIFT_PACK : BASALT_PACK;
-  const status = useDraftStatus(`${root}\\models\\${filename}`);
+  const status = useDraftStatus(root ? `${root}\\models\\${filename}` : undefined);
   useEffect(() => {
     let active = true;
     setEngines([]);
-    if (profile?.provider === "basalt" && !setup.running)
+    if (root && profile?.provider === "basalt" && !setup.running)
       void installedEngines(bridge, root).then(list => { if (active) setEngines(list); });
     return () => { active = false; };
   }, [bridge, root, setup.running, profile?.provider]);
@@ -53,7 +60,7 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const changing = setup.action === "draft" || setup.action === "restore";
   const [gguf, setGguf] = useState("");
   const [donor, setDonor] = useState("");
-  const disabled = setup.running || locked;
+  const disabled = setup.running || locked || !root;
   const choose = async (ext?: string) => {
     const path = await open(ext ? { multiple: false, filters: [{ name: ext, extensions: [ext] }] } :
       { directory: true, multiple: false });
@@ -78,8 +85,8 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
         </select>
         <small className="muted">{t("basalt.engineInfo")}</small>
       </label>}
-      <button className="btn btn-secondary btn-xs basalt-path" disabled={disabled}
-        title={t("basalt.folder")} onClick={() => void choose()}>{root} …</button>
+      <button className="btn btn-secondary btn-xs basalt-path" disabled={setup.running || locked}
+        title={t("basalt.folder")} onClick={() => void choose()}>{root || t("basalt.folder")} …</button>
       <select className="text-input" aria-label={t("basalt.variant")} value={variant}
         disabled={disabled} onChange={e => setChoice(e.target.value === "swift" ? "swift" : "q5")}>
         <option value="q5">Qwen4-35B · UD-Q5_K_XL</option>

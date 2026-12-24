@@ -23,6 +23,7 @@ trap 'rm -rf "$root"' EXIT
 lib=$root/usr/lib/gleipnir
 mkdir -p "$lib" "$root/usr/bin" "$root/usr/share/applications" "$root/DEBIAN" dist-linux
 install -m755 "$dir/gleipnir" "$root/usr/bin/"
+install -Dm644 LICENSE "$root/usr/share/licenses/gleipnir/LICENSE"
 install -Dm644 REQUIREMENTS.md "$lib/cluster/REQUIREMENTS.md"
 install -Dm644 scripts/cluster/worker.mjs "$lib/cluster/worker.mjs"
 cp -a "$dir/lsp" "$lib/"

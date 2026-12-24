@@ -104,7 +104,7 @@ export interface VramBudgetPlan {
 
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   baseUrl: "http://127.0.0.1:8088/v1",
-  scriptPath: "D:\\test-models\\Qwen4-35B-A3B-UD-Q5_K_XL\\Start Qwen4.cmd",
+  scriptPath: "",
   scriptArgs: ["--server-only"],
   ecoMode: true,
   maxContext: 65536,
@@ -229,7 +229,7 @@ function getCliFlagValue(args: string[], flag: string): string | null {
 
 /**
  * Generates an active Strata profile + wrapper script inside Gleipnir's appData dir
- * (never modifying D:\test-models) with calibrated VRAM/expert-cache settings
+ * (never modifying the source model directory) with calibrated VRAM/expert-cache settings
  * and all user-configured Strata server parameters.
  */
 export async function prepareStrataLauncher(

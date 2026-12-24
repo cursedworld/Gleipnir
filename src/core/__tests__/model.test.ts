@@ -9,7 +9,7 @@ import {
   prepareStrataLauncher,
 } from "../model";
 import {
-  BASALT_ROOT, BASALT_RELEASE, BASALT_PACK, SWIFT_PACK, installedEngines,
+  BASALT_RELEASE, BASALT_PACK, SWIFT_PACK, installedEngines,
   CONTEXT_PRESETS,
   formatContextPreset,
   getDefaultSettings,
@@ -19,6 +19,8 @@ import {
   taskEffort,
   syncActiveModelSettings,
 } from "../settings";
+
+const BASALT_ROOT = "C:\\Users\\Tester\\Models\\Basalt-Ada";
 
 function makeMockBridge() {
   const files = new Map<string, string>();
@@ -49,7 +51,7 @@ function makeMockBridge() {
   files.set(sourceProfilePath, originalJson);
 
   const bridge = {
-    getAppDataDir: async () => "C:\\AppData\\com.denis.gleipnir",
+    getAppDataDir: async () => "C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir",
     fsStat: async (p: string) => ({
       exists: files.has(p),
       is_dir: false,
@@ -165,7 +167,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     expect(res).not.toBeNull();
 
     const active = JSON.parse(
-      files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
+      files.get("C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
     ) as Record<string, unknown>;
     const args = active.args as string[];
     expect(flagValue(args, "--kv")).toBe("k8v4");
@@ -212,7 +214,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     const settings = getDefaultSettings("C:\\AppData").model;
     const opts = qwenDraftPreset({ ...settings, maxContext: 131072, customVramReserveMib: 1024 }, true);
     const script = "D:\\test-models\\Qwen4\\Start Qwen4.cmd";
-    const path = "C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json";
+    const path = "C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir\\profiles\\qwen4-active.json";
     const launch = await prepareStrataLauncher(bridge, script, opts);
     const active = JSON.parse(files.get(path)!);
     expect(active.user_args).toEqual(["--custom", "value", "--spec", "8"]);
@@ -245,7 +247,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     let starts = 0;
 
     const mockBridge = {
-      getAppDataDir: async () => "C:\\AppData\\com.denis.gleipnir",
+      getAppDataDir: async () => "C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir",
       fsStat: async () => ({ exists: false, is_dir: false, is_file: false, size: 0, modified_ms: 0 }),
       modelStop: async () => {
         stops++;
@@ -282,7 +284,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
   });
 
   it("supports multi-model profiles and openai-compatible provider with modelIdOverride", async () => {
-    const defaults = getDefaultSettings("C:\\AppData\\com.denis.gleipnir");
+    const defaults = getDefaultSettings("C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir");
     const second = {
       ...defaults.models[0],
       id: "model_ollama",
@@ -337,7 +339,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     });
     expect(enabledRes).not.toBeNull();
     const activeOn = JSON.parse(
-      files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
+      files.get("C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
     ) as Record<string, unknown>;
     expect(activeOn.args).toContain("--vision");
     expect(activeOn.vision).toEqual({
@@ -356,7 +358,7 @@ describe("calibrated computeVramPlan & prepareStrataLauncher", () => {
     });
     expect(disabledRes).not.toBeNull();
     const activeOff = JSON.parse(
-      files.get("C:\\AppData\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
+      files.get("C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir\\profiles\\qwen4-active.json")!,
     ) as Record<string, unknown>;
     expect(activeOff.args).not.toContain("--vision");
     expect(activeOff.vision).toBeUndefined();
@@ -576,7 +578,7 @@ describe("Basalt-Ada Qwen4", () => {
 
   it("passes a validated v2 config as one argument, using RAM for long KV only with headroom", async () => {
     const { bridge, config, calls, files, memory } = fixture();
-    const path = "C:\\AppData\\com.denis.gleipnir\\profiles\\basalt-active.json";
+    const path = "C:\\Users\\Tester\\AppData\\Roaming\\com.denis.gleipnir\\profiles\\basalt-active.json";
     const manager = new ModelManager(bridge, config);
     expect((await manager.start()).state).toBe("starting");
     expect(calls).toEqual([["E:/Basalt Ada/.venv/Scripts/python.exe",

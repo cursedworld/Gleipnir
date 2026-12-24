@@ -1,3 +1,4 @@
+import { basaltRoot, currentHome, homeFromAppData, modelFolder } from "./userPaths";
 import { linux, pathKey } from "./platform";
 import packs from "../../src-tauri/src/basalt_packs.json";
 import type { HostBridge } from "./bridge";
@@ -468,15 +469,12 @@ function mergeSkillRoots(existing: string[], additions: string[]): string[] {
   return [...additions.filter((root) => !seen.has(key(root))), ...existing];
 }
 
-function homeFromAppData(appDataDir: string): string {
-  return appDataDir.match(/^(.*)[\\/]AppData[\\/]Roaming[\\/][^\\/]+[\\/]?$/i)?.[1] ?? "";
-}
-
 export function getDefaultSettings(appDataDir: string, home = homeFromAppData(appDataDir)): AppSettings {
+  const workspace = appDataDir ? joinPath(appDataDir, "workspace") : "";
   const defaultModel: AppSettings["model"] = {
     provider: "strata",
     baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
-    scriptPath: DEFAULT_MODEL_CONFIG.scriptPath,
+    scriptPath: home ? joinPath(modelFolder(home, "Qwen4-35B-A3B-UD-Q5_K_XL"), "Start Qwen4.cmd") : "",
     scriptArgs: [...DEFAULT_MODEL_CONFIG.scriptArgs],
     writeLogs: false,
     basaltLogs: false,
@@ -528,7 +526,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
       roots: [
         ...importedSkillRoots(home),
         ...(home ? [joinPath(home, ".agents", "skills"), joinPath(home, ".gemini", "config", "plugins")] : []),
-        joinPath(appDataDir, "skills"),
+        ...(appDataDir ? [joinPath(appDataDir, "skills")] : []),
       ],
       disabled: {},
       enabledOverrides: {},
@@ -542,14 +540,14 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     },
     executionPolicy: "review",
     requirePlanApproval: false,
-    projects: linux ? [] : [{ id: "proj_gleipnir", name: "Gleipnir", path: "D:\\sample-project" }],
+    projects: ensureProjectForPath([], workspace),
     language: "ru",
     webSearchEnabled: true,
     smartContext: true,
     hooks: { requireRead: true, checkSyntax: true },
     selfReview: true,
     verification: "repair",
-    lastWorkspace: linux ? "" : "D:\\sample-project",
+    lastWorkspace: workspace,
     settingsVersion: CURRENT_SETTINGS_VERSION,
   };
 }
@@ -579,7 +577,6 @@ function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): Thinki
   return fallback;
 }
 
-export const BASALT_ROOT = "D:\\test-models\\Basalt-Ada";
 export const BASALT_RELEASE = "basalt-v0.10.0-ada.1-windows-x64";
 const LEGACY_RELEASE = "basalt-v0.9.0-ada.1-windows-x64";
 
@@ -639,10 +636,13 @@ export function basaltProfile(exe: string, pack: string, current: AppSettings["m
 
 // Discover this PC's prepared pack once. Never start a newly discovered model
 // automatically or keep re-adding a profile after the user deletes it.
-async function discoverBasalt(bridge: HostBridge, settings: AppSettings, discoverStock = true): Promise<AppSettings> {
+async function discoverBasalt(bridge: HostBridge, settings: AppSettings, home: string, discoverStock = true): Promise<AppSettings> {
   if (linux) return settings;
-  const exe = (await installedEngines(bridge, BASALT_ROOT))[0]?.exe;
-  const pack = joinPath(BASALT_ROOT, "models", BASALT_PACK);
+  const packPath = settings.model.basaltModelPath || settings.models.find(m => m.basaltModelPath)?.basaltModelPath;
+  const root = basaltRoot(home, packPath);
+  if (!root) return settings;
+  const exe = (await installedEngines(bridge, root))[0]?.exe;
+  const pack = joinPath(root, "models", BASALT_PACK);
   const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
   if (!exe) return settings;
   const models = settings.models.slice();
@@ -654,7 +654,7 @@ async function discoverBasalt(bridge: HostBridge, settings: AppSettings, discove
     return status === "original" || status === "draft";
   };
   const stock = discoverStock && !models.some(m => m.provider === "basalt") && await installed(pack);
-  const swift = joinPath(BASALT_ROOT, "models", SWIFT_PACK);
+  const swift = joinPath(root, "models", SWIFT_PACK);
   if (!models.some(m => m.id === "basalt_swift_q5" || samePack(m.basaltModelPath, swift)) &&
       await installed(swift)) {
     models.push({ ...basaltProfile(exe, swift, settings.model), id: "basalt_swift_q5" });
@@ -678,27 +678,18 @@ async function discoverBasalt(bridge: HostBridge, settings: AppSettings, discove
 
 export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   const appDataDir = await bridge.getAppDataDir();
-  const userHome = (await bridge.getHomeDir?.().catch(() => undefined)) || homeFromAppData(appDataDir);
+  const userHome = await currentHome(bridge, appDataDir);
   const defaults = getDefaultSettings(appDataDir, userHome);
-  const workspace = joinPath(appDataDir,"workspace");
-  if (linux) {
-    defaults.projects = ensureProjectForPath([],workspace);
-    defaults.lastWorkspace = workspace;
-  }
   const filePath = joinPath(appDataDir, "settings.json");
   try {
     const stat = await bridge.fsStat(filePath);
     if (!stat.exists) {
-      const fresh = await discoverBasalt(bridge, defaults);
+      const fresh = await discoverBasalt(bridge, defaults, userHome);
       if (!linux && fresh.model.provider==="strata" &&
-          !(await bridge.fsStat(fresh.model.scriptPath).catch(()=>null))?.is_file) {
+          (!fresh.model.scriptPath || !(await bridge.fsStat(fresh.model.scriptPath).catch(()=>null))?.is_file)) {
         const cpu = MODEL_TEMPLATES.find(t=>t.id==="cpu")!.defaults;
         fresh.models = [{...cpu,id:"model_default"}, ...fresh.models.filter(m=>m.id!=="model_default")];
         fresh.model = applyProfileToModelSettings(fresh.model, fresh.models[0]);
-      }
-      if (!linux && !(await bridge.fsStat(fresh.lastWorkspace).catch(()=>null))?.is_dir) {
-        fresh.projects=ensureProjectForPath([],workspace);
-        fresh.lastWorkspace=workspace;
       }
       return fresh;
     }
@@ -943,7 +934,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
     });
 
     if (prevVersion < CURRENT_SETTINGS_VERSION) {
-      const upgraded = await discoverBasalt(bridge, migrated, prevVersion < 5);
+      const upgraded = await discoverBasalt(bridge, migrated, userHome, prevVersion < 5);
       await saveSettings(bridge, upgraded).catch(() => {});
       return upgraded;
     }
