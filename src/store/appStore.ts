@@ -1636,7 +1636,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         modelSupportsVision:
           settings.model.provider === "strata"
             ? (get().monitorMetrics?.engine.images ?? false)
-            : settings.model.provider === "basalt" ? settings.model.visionEnabled : undefined,
+            : settings.model.visionEnabled,
         visionTokensPerImage: settings.model.visionMaxTokens || 512,
         signal: controller.signal,
         verification: history && settings.verification !== "off" ? {
@@ -1732,6 +1732,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           history, id: reviewId, task, data,
           llm, model: status.modelId, baseUrl: settings.model.baseUrl,
           language: settings.language, signal: controller.signal,
+          maxContext: settings.model.maxContext,
+          smallModel: settings.model.smallModel,
         });
         if (!controller.signal.aborted) {
           const chat = get().activeConversation;
@@ -1755,7 +1757,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   compactActiveChat: () => withRunLock(get, set, async (controller) => {
     const conv = get().activeConversation;
-    if (findSafeCompactionSplit(conv.messages, 4) < 0) return;
+    const modelCfg = get().settings.model;
+    const keepTail = (modelCfg.smallModel === true || modelCfg.maxContext <= 8192) && conv.messages.length <= 6 ? 2 : 4;
+    if (findSafeCompactionSplit(conv.messages, keepTail) < 0) return;
     const status = await modelManager.checkNow();
     if (status.state !== "ready" || !status.modelId || controller.signal.aborted) return;
     const beforeEst = estimateTotalTokens(conv.messages);
@@ -1767,7 +1771,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       model: status.modelId,
       llm,
       signal: controller.signal,
-      keepTail: 4,
+      keepTail,
       force: true,
     });
     if (res.compacted) {

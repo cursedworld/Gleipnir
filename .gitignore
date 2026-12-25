@@ -98,7 +98,6 @@ sandbox/
 /io.github.cursedworld.gleipnir/
 
 # Local engines, model weights, downloads and Draft Vocabulary recovery
-/colibri-models/
 /Basalt-Ada/
 /models/
 /llama.cpp/

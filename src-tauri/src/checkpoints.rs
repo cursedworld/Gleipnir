@@ -187,15 +187,14 @@ impl Store {
         let key = hash(root.to_string_lossy().as_bytes());
         let dir = app.join("checkpoints").join(key);
         // The checkpoint key uses the canonical absolute workspace path.
-        if !dir.try_exists().map_err(|e| e.to_string())? {
-            if let Ok(base) = app.canonicalize() {
-                if let (Some(parent), Ok(suffix)) = (base.parent(), root.strip_prefix(&base)) {
-                    let prior = parent.join(crate::data_migration::LEGACY_ID).join(suffix);
-                    let saved = app.join("checkpoints").join(hash(prior.to_string_lossy().as_bytes()));
-                    if saved.symlink_metadata().is_ok_and(|m| m.is_dir() && !link(&m)) {
-                        fs::rename(saved, &dir).map_err(|e| e.to_string())?;
-                    }
-                }
+        if !dir.try_exists().map_err(|e| e.to_string())?
+            && let Ok(base) = app.canonicalize()
+            && let (Some(parent), Ok(suffix)) = (base.parent(), root.strip_prefix(&base))
+        {
+            let prior = parent.join(crate::data_migration::LEGACY_ID).join(suffix);
+            let saved = app.join("checkpoints").join(hash(prior.to_string_lossy().as_bytes()));
+            if saved.symlink_metadata().is_ok_and(|m| m.is_dir() && !link(&m)) {
+                fs::rename(saved, &dir).map_err(|e| e.to_string())?;
             }
         }
         fs::create_dir_all(dir.join("objects")).map_err(|e| e.to_string())?;

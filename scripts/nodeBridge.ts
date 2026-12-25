@@ -66,20 +66,41 @@ interface NodeShellTask {
   output: string;
 }
 
+function isPopulatedDir(dir: string): boolean {
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (!st) return false;
+  if (!st.isDirectory()) throw new Error("Unsafe Gleipnir data directory");
+  return fs.readdirSync(dir).length > 0;
+}
+
 // Match the desktop migration when the CLI is the first client after upgrade.
 export function migrateCliData(parent: string) {
   const source = path.join(parent, LEGACY_ID);
   const target = path.join(parent, APP_ID);
+  const current = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (current) {
+    if (!current.isDirectory()) throw new Error("Unsafe Gleipnir data directory");
+    if (fs.readdirSync(target).length) return;
+  }
   const old = fs.lstatSync(source, { throwIfNoEntry: false });
   if (!old) return;
-  const current = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (!old.isDirectory() || (current && !current.isDirectory()))
-    throw new Error("Unsafe Gleipnir data directory");
+  if (!old.isDirectory()) throw new Error("Unsafe Gleipnir data directory");
   if (current) {
-    if (fs.readdirSync(target).length) return;
-    fs.rmdirSync(target);
+    try {
+      fs.rmdirSync(target);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        if (isPopulatedDir(target)) return;
+        throw e;
+      }
+    }
   }
-  fs.renameSync(source, target);
+  try {
+    fs.renameSync(source, target);
+  } catch (e) {
+    if (isPopulatedDir(target)) return;
+    throw e;
+  }
 }
 
 export class NodeBridge implements HostBridge {
@@ -101,7 +122,9 @@ export class NodeBridge implements HostBridge {
     } else if (process.platform === "darwin") {
       this.dataDir = path.join(os.homedir(), "Library", "Application Support", APP_ID);
     } else {
-      this.dataDir = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), APP_ID);
+      const xdg = process.env.XDG_DATA_HOME;
+      const base = xdg && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), ".local", "share");
+      this.dataDir = path.join(base, APP_ID);
     }
     if (!dataDir) migrateCliData(path.dirname(this.dataDir));
   }

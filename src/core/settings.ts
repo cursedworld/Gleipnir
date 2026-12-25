@@ -686,17 +686,20 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
   const userHome = await currentHome(bridge, appDataDir);
   const defaults = getDefaultSettings(appDataDir, userHome);
   const filePath = joinPath(appDataDir, "settings.json");
+  const fallbackMissingStrata = async (cfg: AppSettings): Promise<AppSettings> => {
+    if (!linux && cfg.model.provider === "strata" &&
+        (!cfg.model.scriptPath || !(await bridge.fsStat(cfg.model.scriptPath).catch(() => null))?.is_file)) {
+      const cpu = MODEL_TEMPLATES.find((t) => t.id === "cpu")!.defaults;
+      cfg.models = [{ ...cpu, id: "model_default" }, ...cfg.models.filter((m) => m.id !== "model_default")];
+      cfg.model = applyProfileToModelSettings(cfg.model, cfg.models[0]);
+    }
+    return cfg;
+  };
   try {
     const stat = await bridge.fsStat(filePath);
     if (!stat.exists) {
       const fresh = await discoverBasalt(bridge, defaults, userHome);
-      if (!linux && fresh.model.provider==="strata" &&
-          (!fresh.model.scriptPath || !(await bridge.fsStat(fresh.model.scriptPath).catch(()=>null))?.is_file)) {
-        const cpu = MODEL_TEMPLATES.find(t=>t.id==="cpu")!.defaults;
-        fresh.models = [{...cpu,id:"model_default"}, ...fresh.models.filter(m=>m.id!=="model_default")];
-        fresh.model = applyProfileToModelSettings(fresh.model, fresh.models[0]);
-      }
-      return fresh;
+      return await fallbackMissingStrata(fresh);
     }
     const { content } = await bridge.fsReadText(filePath);
     const parsed = parseAppData(content, appDataDir) as Partial<AppSettings>;
@@ -946,7 +949,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
 
     return migrated;
   } catch {
-    return defaults;
+    return await fallbackMissingStrata(defaults);
   }
 }
 

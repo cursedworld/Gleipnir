@@ -25,6 +25,7 @@ export interface ContextBreakdownInput {
   skills: SkillEntry[];
   route?: import("./routing").RouteTrace;
   smartContext?: boolean;
+  smallModel?: boolean;
   task?: string;
   mcpSection: string;
   mcpTools: McpEntry[];
@@ -82,6 +83,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     workspacePath: input.workspacePath,
     artifactsDir: input.artifactsDir || "(artifacts)",
     mode: input.mode,
+    smallModel: input.smallModel,
   });
   const systemPromptTokens = estimateTokens(basePrompt);
 
@@ -109,7 +111,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const systemToolDefs = toolCatalog(buildToolList({
     mode: input.mode,
     extraTools: extraSystemTools,
-  }), smart ? input.task : undefined).map(toToolDefinition);
+  }), smart || input.smallModel ? input.task : undefined, input.smallModel).map(toToolDefinition);
   const systemToolsTokens =
     systemToolDefs.length > 0 ? estimateTokens(JSON.stringify(systemToolDefs)) : 0;
 

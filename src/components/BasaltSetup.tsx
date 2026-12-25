@@ -28,7 +28,9 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const setup = useAppStore(s => s.setup);
   const prepare = useAppStore(s => s.setupBasalt);
   const bridge = useAppStore(s => s.bridge);
-  const selected = useAppStore(s => s.settings.model.basaltModelPath);
+  const selected = useAppStore(
+    s => s.settings.model.basaltModelPath || s.settings.models.find(m => m.basaltModelPath)?.basaltModelPath,
+  );
   const profile = useAppStore(s => s.settings.models.find(m => m.id === s.settings.activeModelId));
   const change = useAppStore(s => s.updateModelProfile);
   const [engines, setEngines] = useState<Awaited<ReturnType<typeof installedEngines>>>([]);
@@ -62,12 +64,20 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const [donor, setDonor] = useState("");
   const disabled = setup.running || locked || !root;
   const choose = async (ext?: string) => {
-    const path = await open(ext ? { multiple: false, filters: [{ name: ext, extensions: [ext] }] } :
-      { directory: true, multiple: false });
+    let path: string | string[] | null = null;
+    try {
+      path = await open(ext ? { multiple: false, filters: [{ name: ext, extensions: [ext] }] } :
+        { directory: true, multiple: false });
+    } catch {
+      return;
+    }
     if (typeof path !== "string") return;
     if (ext === "gguf") setGguf(path);
     else if (ext) setDonor(path);
-    else setRoot(/\\Basalt-Ada$/i.test(path) ? path : path.replace(/[\\/]$/, "") + "\\Basalt-Ada");
+    else {
+      const clean = path.replace(/[\\/]+$/, "");
+      setRoot(/\\Basalt-Ada$/i.test(clean) ? clean : clean + "\\Basalt-Ada");
+    }
   };
   return <details className="basalt-box">
     <summary>{t("basalt.setup")}{setup.running && " …"}</summary>

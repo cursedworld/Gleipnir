@@ -157,14 +157,22 @@ export function extractFallbackToolCalls(content: string): FallbackParseResult {
 
   const toolCalls: ParsedToolCall[] = [];
   const blockRe = /<tool_call>((?:(?!<tool_call>)[\s\S])*?)<\/tool_call>/g;
-  const stripped = content.replace(blockRe, (full, inner: string) => {
-    const parsed = parseSingleToolCallBlock(inner, toolCalls.length);
-    if (parsed) {
-      toolCalls.push(parsed);
-      return "";
-    }
-    return full;
-  });
+  // Never parse or execute <tool_call> examples mentioned inside inline <think> blocks.
+  const segments = content.split(/(<think>[\s\S]*?<\/think>)/gi);
+  const stripped = segments
+    .map((seg, idx) =>
+      idx % 2 === 1
+        ? seg
+        : seg.replace(blockRe, (full, inner: string) => {
+            const parsed = parseSingleToolCallBlock(inner, toolCalls.length);
+            if (parsed) {
+              toolCalls.push(parsed);
+              return "";
+            }
+            return full;
+          }),
+    )
+    .join("");
 
   return {
     content: stripped.trim(),

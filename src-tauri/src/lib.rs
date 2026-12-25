@@ -31,8 +31,12 @@ fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
-    data_migration::before_start(&context.config().identifier)
-        .expect("Cannot migrate Gleipnir data. Close older instances and check directory permissions.");
+    if let Err(err) = data_migration::before_start(&context.config().identifier) {
+        data_migration::report_fatal(&format!(
+            "Cannot migrate Gleipnir data. Close older instances and check directory permissions.\n\n{err}"
+        ));
+        std::process::exit(1);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

@@ -1,3 +1,4 @@
+import { legacyWorkspacePath } from "./dataMigration";
 import { pathKey } from "./platform";
 import type { HostBridge } from "./bridge";
 import type { AgentEvent } from "./events";
@@ -17,20 +18,33 @@ type Kind = keyof typeof advice;
 type Counts = Partial<Record<Kind, number>>;
 const kinds = Object.keys(advice) as Kind[];
 
-async function memoryFile(bridge: HostBridge, workspace: string) {
+async function experiencePath(appData: string, workspace: string) {
   const id = pathKey(workspace.replace(/\\/g, "/").replace(/\/+$/, ""));
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
   const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-  return resolveWorkspacePath(await bridge.getAppDataDir(), `memory/experience/${hex}.json`);
+  return resolveWorkspacePath(appData, `memory/experience/${hex}.json`);
 }
 
 export async function openExperience(bridge: HostBridge, workspace: string) {
-  const file = await memoryFile(bridge, workspace);
+  const appData = await bridge.getAppDataDir();
+  const file = await experiencePath(appData, workspace);
   const counts: Counts = {};
-  const stat = await bridge.fsStat(file);
+  let source = file;
+  let stat = await bridge.fsStat(file);
+  if (!stat.exists) {
+    const legacy = legacyWorkspacePath(workspace, appData);
+    if (legacy) {
+      const prior = await experiencePath(appData, legacy);
+      const priorStat = await bridge.fsStat(prior);
+      if (priorStat.exists) {
+        source = prior;
+        stat = priorStat;
+      }
+    }
+  }
   if (stat.exists) {
     if (stat.size > 4096) throw new Error("Invalid recovery memory size");
-    const saved = JSON.parse((await bridge.fsReadText(file)).content);
+    const saved = JSON.parse((await bridge.fsReadText(source)).content);
     for (const k of kinds) {
       if (Number.isSafeInteger(saved?.[k]) && saved[k] > 0) counts[k] = Math.min(999, saved[k]);
     }
@@ -90,6 +104,9 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
       await bridge.fsWriteText(file, JSON.stringify(counts), true, false, true);
       learned.clear();
     },
-    clear: () => bridge.fsRemoveFile(file),
+    async clear() {
+      await bridge.fsRemoveFile(file).catch(() => {});
+      if (source !== file) await bridge.fsRemoveFile(source).catch(() => {});
+    },
   };
 }

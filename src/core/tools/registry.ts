@@ -51,6 +51,91 @@ const compactTools = new Set([
   "ask_question", "exit_plan_mode", "propose_patch",
 ]);
 
+const catalogPending = new WeakMap<AgentTool[], Map<string, AgentTool>>();
+
+function makeLoadTools(visible: AgentTool[], pending: Map<string, AgentTool>): AgentTool {
+  const describe = () =>
+    "Enable optional tools for later steps in this task. Comma-separated Names. Available: " +
+    [...pending.keys()].join(", ");
+  const loader: AgentTool = {
+    name: "load_tools",
+    planAllowed: true,
+    readOnly: true,
+    description: describe(),
+    parameters: { type: "object", properties: { Names: { type: "string" } }, required: ["Names"] },
+    async execute(args) {
+      const names = [
+        ...new Set(
+          String(args.Names ?? "")
+            .split(",")
+            .map((n) => n.trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (!names.length || names.some((n) => !pending.has(n) && !visible.some((t) => t.name === n))) {
+        throw new Error("Unknown or unavailable tool. Available: " + [...pending.keys()].join(", "));
+      }
+      for (const name of names) {
+        const tool = pending.get(name);
+        if (tool) {
+          visible.push(tool);
+          pending.delete(name);
+        }
+      }
+      loader.description = describe();
+      return "Available next step: " + names.join(", ");
+    },
+  };
+  return loader;
+}
+
+export function deferredToolNames(catalog: AgentTool[]): ReadonlySet<string> {
+  const pending = catalogPending.get(catalog);
+  return pending ? new Set(pending.keys()) : new Set();
+}
+
+export function syncDeferredTools(
+  catalog: AgentTool[],
+  previous: AgentTool[],
+  next: AgentTool[],
+  task?: string,
+  compact = false,
+): void {
+  const pending = catalogPending.get(catalog);
+  if (previous.length) {
+    const prevSet = new Set(previous);
+    for (let i = catalog.length - 1; i >= 0; i--) {
+      if (prevSet.has(catalog[i])) catalog.splice(i, 1);
+    }
+    if (pending) {
+      for (const t of previous) {
+        if (pending.get(t.name) === t) pending.delete(t.name);
+      }
+    }
+  }
+  for (const t of next) {
+    if (!compact || !pending || compactTools.has(t.name) || task?.includes(t.name)) {
+      if (!catalog.some((x) => x.name === t.name)) catalog.push(t);
+    } else if (!catalog.some((x) => x.name === t.name)) {
+      pending.set(t.name, t);
+    }
+  }
+  if (pending) {
+    const loaderIdx = catalog.findIndex((t) => t.name === "load_tools");
+    if (pending.size > 0) {
+      if (loaderIdx < 0) {
+        catalog.push(makeLoadTools(catalog, pending));
+      } else {
+        catalog[loaderIdx].description =
+          "Enable optional tools for later steps in this task. Comma-separated Names. Available: " +
+          [...pending.keys()].join(", ");
+      }
+    } else if (loaderIdx >= 0) {
+      catalog.splice(loaderIdx, 1);
+    }
+  }
+}
+
 export function toolCatalog(tools: AgentTool[], task?: string, compact = false) {
   const pending = new Map<string, AgentTool>();
   const visible = tools.filter((t) => {
@@ -60,35 +145,7 @@ export function toolCatalog(tools: AgentTool[], task?: string, compact = false) 
     pending.set(t.name, t);
     return false;
   });
-  if (pending.size)
-    visible.push({
-      name: "load_tools",
-      planAllowed: true,
-      readOnly: true,
-      description:
-        "Enable optional tools for later steps in this task. Comma-separated Names. Available: " +
-        [...pending.keys()].join(", "),
-      parameters: { type: "object", properties: { Names: { type: "string" } }, required: ["Names"] },
-      async execute(args) {
-        const names = [
-          ...new Set(
-            String(args.Names ?? "")
-              .split(",")
-              .map((n) => n.trim()),
-          ),
-        ];
-        if (names.some((n) => !pending.has(n) && !visible.some((t) => t.name === n))) {
-          throw new Error("Unknown or unavailable tool. Available: " + [...pending.keys()].join(", "));
-        }
-        for (const name of names) {
-          const tool = pending.get(name);
-          if (tool) {
-            visible.push(tool);
-            pending.delete(name);
-          }
-        }
-        return "Available next step: " + names.join(", ");
-      },
-    });
+  catalogPending.set(visible, pending);
+  if (pending.size) visible.push(makeLoadTools(visible, pending));
   return visible;
 }

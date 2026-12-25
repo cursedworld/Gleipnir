@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AsyncMutex, LlmClient, createSseAccumulator, processSseDataLine } from "../llm";
+import { AsyncMutex, LlmClient, createSseAccumulator, processSseDataLine, requestHistory } from "../llm";
+import { extractFallbackToolCalls } from "../toolParse";
 import type { HostBridge } from "../bridge";
 
 function sseResponse(lines: string[]): Response {
@@ -256,5 +257,48 @@ describe("LlmClient SSE parsing", () => {
     expect(sentBodies[1].reasoning_effort).toBe("xhigh");
     expect(sentBodies[1].thinking_budget_tokens).toBe(4096);
     expect(sentBodies[1].chat_template_kwargs).toBeUndefined();
+  });
+
+  it("repairs structural tool history, merges consecutive user messages, handles SSE index collisions, and ignores <think> tool tags", () => {
+    const repaired = requestHistory([
+      { role: "system", content: "sys" },
+      { role: "tool", tool_call_id: "orphan", content: "stale" },
+      { role: "user", content: "[Conversation summary]\nEarlier." },
+      { role: "user", content: "Next request" },
+      { role: "assistant", content: "no calls", tool_calls: [] },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: "dup", type: "function", function: { name: "read_file", arguments: '{"Path":"a"}' } },
+          { id: "dup", type: "function", function: { name: "read_file", arguments: "{broken" } },
+        ],
+      },
+      { role: "tool", tool_call_id: "dup", content: "file a" },
+      { role: "user", content: "follow up" },
+    ]);
+    expect(repaired.map(m => m.role)).toEqual(["system", "user", "assistant", "assistant", "tool", "tool", "user"]);
+    expect(repaired[1].content).toBe("[Conversation summary]\nEarlier.\n\nNext request");
+    expect(repaired[2].tool_calls).toBeUndefined();
+    expect(repaired[3].tool_calls).toHaveLength(2);
+    expect(repaired[3].tool_calls![0].id).not.toBe(repaired[3].tool_calls![1].id);
+    expect(repaired[3].tool_calls![1].function.arguments).toBe("{}");
+    expect(repaired[4].content).toBe("file a");
+    expect(repaired[5].content).toContain("unavailable");
+
+    const acc = createSseAccumulator();
+    processSseDataLine(acc, 'data: {"choices":[{"delta":{"reasoning":"plan "}}]}', 10);
+    processSseDataLine(acc, 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\\"Path\\":\\"a\\"}"}}]}}]}', 20);
+    processSseDataLine(acc, 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c2","function":{"name":"list_dir","arguments":"{\\"Path\\":\\"."}}]}}]}', 30);
+    processSseDataLine(acc, 'data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\\"}"}}]}}]}', 40);
+    expect(acc.reasoningContent).toBe("plan ");
+    const calls = [...acc.toolCallsByIndex.values()];
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ id: "c1", name: "read_file", argumentsRaw: '{"Path":"a"}' });
+    expect(calls[1]).toMatchObject({ id: "c2", name: "list_dir", argumentsRaw: '{"Path":"."}' });
+
+    const parsed = extractFallbackToolCalls('<think>Example <tool_call><function=run_command></function></tool_call></think>\nDone.');
+    expect(parsed.toolCalls).toEqual([]);
+    expect(parsed.content).toContain("Done.");
   });
 });

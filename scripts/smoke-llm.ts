@@ -1,6 +1,7 @@
 import { NodeBridge } from "./nodeBridge";
 import { LlmClient } from "../src/core/llm";
-import { DEFAULT_MODEL_CONFIG, ModelManager } from "../src/core/model";
+import { ModelManager } from "../src/core/model";
+import { loadSettings } from "../src/core/settings";
 import { parseToolArguments } from "../src/core/toolParse";
 
 async function sleep(ms: number): Promise<void> {
@@ -9,13 +10,15 @@ async function sleep(ms: number): Promise<void> {
 
 async function main() {
   const bridge = new NodeBridge();
-  const modelManager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
+  const settings = await loadSettings(bridge);
+  const modelCfg = settings.model;
+  const modelManager = new ModelManager(bridge, modelCfg);
   const llm = new LlmClient(bridge);
 
-  console.log("[1/3] Checking model server at", DEFAULT_MODEL_CONFIG.baseUrl);
+  console.log("[1/3] Checking model server at", modelCfg.baseUrl);
   let status = await modelManager.checkNow();
   if (status.state !== "ready") {
-    console.log("Model not ready; starting Strata via", DEFAULT_MODEL_CONFIG.scriptPath);
+    console.log("Model not ready; starting model via", modelCfg.scriptPath || "(configured provider)");
     await modelManager.start();
     const deadline = Date.now() + 300_000;
     while (Date.now() < deadline) {
@@ -41,7 +44,7 @@ async function main() {
   console.log("\n[2/3] Plain streaming chat in Russian...");
   process.stdout.write("Stream: ");
   const chatRes = await llm.chatCompletion({
-    baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
+    baseUrl: modelCfg.baseUrl,
     model: status.modelId,
     messages: [
       { role: "system", content: "Отвечай кратко на русском языке." },
@@ -59,7 +62,7 @@ async function main() {
   // Test 2: Tool calling
   console.log("\n[3/3] Tool call test (get_weather)...");
   const toolRes = await llm.chatCompletion({
-    baseUrl: DEFAULT_MODEL_CONFIG.baseUrl,
+    baseUrl: modelCfg.baseUrl,
     model: status.modelId,
     messages: [
       { role: "system", content: "You are a helpful assistant. Always call the available tool when asked about weather." },

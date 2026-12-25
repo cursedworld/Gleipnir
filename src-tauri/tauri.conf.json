@@ -26,6 +26,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Gleipnir",
     "targets": "all",
     "resources": {
       "../LICENSE": "LICENSE",

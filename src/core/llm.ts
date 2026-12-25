@@ -29,6 +29,7 @@ export interface ChatMessage {
 // The server parses tool arguments even in previous turns. Keep failed calls
 // paired with their diagnostics; never replay or execute repaired history.
 export function historyArguments(raw: string): string {
+  if (typeof raw !== "string") return "{}";
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return raw;
@@ -36,12 +37,124 @@ export function historyArguments(raw: string): string {
   return "{}";
 }
 
-function requestHistory(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map(m => m.role === "assistant" && m.tool_calls?.length ? {
-    ...m, tool_calls: m.tool_calls.map(call => ({
-      ...call, function: { ...call.function, arguments: historyArguments(call.function.arguments) },
-    })),
-  } : m);
+function mergeUserContent(
+  a: ChatMessage["content"],
+  b: ChatMessage["content"],
+): ChatMessage["content"] {
+  if (!Array.isArray(a) && !Array.isArray(b)) {
+    const left = typeof a === "string" ? a : "";
+    const right = typeof b === "string" ? b : "";
+    if (!left) return right;
+    if (!right) return left;
+    return `${left}\n\n${right}`;
+  }
+  const toParts = (c: ChatMessage["content"]): ChatContentPart[] =>
+    Array.isArray(c) ? c : typeof c === "string" && c ? [{ type: "text", text: c }] : [];
+  return [...toParts(a), ...toParts(b)];
+}
+
+export function requestHistory(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  const seenCallIds = new Set<string>();
+  let seq = 0;
+  let i = 0;
+
+  while (i < messages.length) {
+    const m = messages[i];
+    if (!m || typeof m !== "object") {
+      i++;
+      continue;
+    }
+
+    if (m.role === "tool") {
+      // Drop orphaned tool results without an immediately preceding matching assistant batch.
+      i++;
+      continue;
+    }
+
+    if (m.role === "assistant") {
+      const rawCalls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+      const validCalls: OpenAIToolCall[] = [];
+      const remap = new Map<string, string>();
+      const openIds: string[] = [];
+
+      for (const call of rawCalls) {
+        if (!call || typeof call !== "object" || !call.function || typeof call.function.name !== "string") continue;
+        const fnName = call.function.name.trim();
+        if (!fnName) continue;
+        const origId = typeof call.id === "string" && call.id.trim() ? call.id.trim() : "";
+        let id = origId || `recovered_call_${++seq}`;
+        while (seenCallIds.has(id)) id = `recovered_call_${++seq}`;
+        seenCallIds.add(id);
+        if (origId && !remap.has(origId)) remap.set(origId, id);
+        openIds.push(id);
+        validCalls.push({
+          id,
+          type: "function",
+          function: {
+            name: fnName,
+            arguments: historyArguments(call.function.arguments),
+          },
+        });
+      }
+
+      if (validCalls.length > 0) {
+        out.push({
+          ...m,
+          content: m.content ?? "",
+          tool_calls: validCalls,
+        });
+        const pending = new Set(openIds);
+        const replies = new Map<string, ChatMessage>();
+        i++;
+        while (i < messages.length && messages[i]?.role === "tool") {
+          const tm = messages[i];
+          const rawId = typeof tm.tool_call_id === "string" ? tm.tool_call_id.trim() : "";
+          const resolved = rawId ? (pending.has(rawId) ? rawId : remap.get(rawId) ?? "") : "";
+          if (resolved && pending.has(resolved)) {
+            pending.delete(resolved);
+            replies.set(resolved, {
+              ...tm,
+              role: "tool",
+              tool_call_id: resolved,
+              content: tm.content ?? "",
+            });
+          }
+          i++;
+        }
+        for (const id of openIds) {
+          out.push(
+            replies.get(id) ?? {
+              role: "tool",
+              tool_call_id: id,
+              content: "Tool result unavailable in saved history.",
+            },
+          );
+        }
+        continue;
+      }
+
+      const { tool_calls: _drop, ...rest } = m;
+      out.push({ ...rest, content: m.content ?? "" });
+      i++;
+      continue;
+    }
+
+    const normalized: ChatMessage = { ...m, content: m.content ?? "" };
+    const prev = out[out.length - 1];
+    if (normalized.role === "user" && prev?.role === "user") {
+      out[out.length - 1] = {
+        role: "user",
+        ...(prev.name && prev.name === normalized.name ? { name: prev.name } : {}),
+        content: mergeUserContent(prev.content, normalized.content),
+      };
+    } else {
+      out.push(normalized);
+    }
+    i++;
+  }
+
+  return out;
 }
 
 export interface ToolDefinition {
@@ -199,7 +312,8 @@ export interface SseAccumulator {
   timings?: EngineTimings;
   content: string;
   reasoningContent: string;
-  toolCallsByIndex: Map<number, { id: string; name: string; argumentsRaw: string }>;
+  toolCallsByIndex: Map<number, { id: string; explicitId?: boolean; name: string; argumentsRaw: string }>;
+  lastToolIndex?: number;
   usage: { completion_tokens_details?: {reasoning_tokens?:number}; prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: {cached_tokens?:number}; cache_creation_input_tokens?:number; cache_read_input_tokens?:number } | null;
   finishReason: string | null;
   firstTokenAtMs: number | null;
@@ -248,6 +362,7 @@ export function processSseDataLine(
       delta?: {
         content?: string | null;
         reasoning_content?: string | null;
+        reasoning?: string | null;
         tool_calls?: Array<{
           index?: number;
           id?: string;
@@ -284,11 +399,17 @@ export function processSseDataLine(
   const delta = choice.delta;
   if (!delta) return;
 
-  if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+  const reasoningDelta =
+    typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0
+      ? delta.reasoning_content
+      : typeof delta.reasoning === "string" && delta.reasoning.length > 0
+        ? delta.reasoning
+        : "";
+  if (reasoningDelta) {
     if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
-    acc.reasoningContent += delta.reasoning_content;
-    acc.streamedChars += delta.reasoning_content.length;
-    callbacks?.onReasoningDelta?.(delta.reasoning_content);
+    acc.reasoningContent += reasoningDelta;
+    acc.streamedChars += reasoningDelta.length;
+    callbacks?.onReasoningDelta?.(reasoningDelta);
   }
 
   if (typeof delta.content === "string" && delta.content.length > 0) {
@@ -300,21 +421,38 @@ export function processSseDataLine(
   }
 
   if (Array.isArray(delta.tool_calls)) {
-    for (const [position,tc] of delta.tool_calls.entries()) {
+    for (const [position, tc] of delta.tool_calls.entries()) {
       if (acc.firstTokenAtMs === null) acc.firstTokenAtMs = nowMs;
-      const prior = tc.id && [...acc.toolCallsByIndex].find(([,c]) => c.id === tc.id);
-      const idx = typeof tc.index === "number" ? tc.index : prior ? prior[0] :
-        tc.id && acc.toolCallsByIndex.has(position) ? Math.max(...acc.toolCallsByIndex.keys()) + 1 : position;
+      const prior = tc.id ? [...acc.toolCallsByIndex].find(([, c]) => c.id === tc.id) : undefined;
+      const nextFree = () =>
+        acc.toolCallsByIndex.size > 0 ? Math.max(...acc.toolCallsByIndex.keys()) + 1 : 0;
+      let idx: number;
+      if (prior) {
+        idx = prior[0];
+      } else if (typeof tc.index === "number") {
+        const currentAtIdx = acc.toolCallsByIndex.get(tc.index);
+        idx = tc.id && currentAtIdx?.explicitId && currentAtIdx.id !== tc.id ? nextFree() : tc.index;
+      } else if (tc.id) {
+        idx = acc.toolCallsByIndex.has(position) ? nextFree() : position;
+      } else if (position === 0 && acc.lastToolIndex !== undefined && acc.toolCallsByIndex.has(acc.lastToolIndex)) {
+        idx = acc.lastToolIndex;
+      } else {
+        idx = position;
+      }
       let existing = acc.toolCallsByIndex.get(idx);
       if (!existing) {
         existing = {
           id: tc.id || `call_${idx + 1}`,
+          explicitId: !!tc.id,
           name: "",
           argumentsRaw: "",
         };
         acc.toolCallsByIndex.set(idx, existing);
+      } else if (tc.id) {
+        existing.id = tc.id;
+        existing.explicitId = true;
       }
-      if (tc.id) existing.id = tc.id;
+      acc.lastToolIndex = idx;
       if (tc.function?.name) {
         existing.name += tc.function.name;
         acc.streamedChars += tc.function.name.length;

@@ -73,4 +73,23 @@ describe("computeContextBreakdown", () => {
     expect(base.autoCompactThreshold).toBe(32768);
     expect(base.usedTokens + base.freeSpaceTokens).toBe(32768);
   });
+
+  it("reduces system prompt and tool overhead when smallModel compact mode is enabled", () => {
+    const common = {
+      messages: [],
+      workspacePath: "D:\\sample-project",
+      mode: "auto" as const,
+      skills: [],
+      mcpSection: "",
+      mcpTools: [],
+      webSearchEnabled: true,
+      maxContext: 8192,
+      autoCompactEnabled: true,
+      autoCompactPercent: 80,
+    };
+    const full = computeContextBreakdown({ ...common, smallModel: false });
+    const small = computeContextBreakdown({ ...common, smallModel: true });
+    expect(small.systemPromptTokens).toBeLessThan(full.systemPromptTokens);
+    expect(small.systemToolsTokens).toBeLessThan(full.systemToolsTokens);
+  });
 });

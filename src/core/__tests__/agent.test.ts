@@ -1099,6 +1099,28 @@ describe("adaptive tooling and stale context", () => {
     expect(result.messages.some(m=>String(m.content).includes("Unknown or unavailable tool"))).toBe(true);
     expect(files.size).toBe(0);
   });
+
+  it("keeps compact prompt free of hidden-tool guidance, hints load_tools, tolerates trailing comma, and preserves repaired args", async () => {
+    const { llm, seenCalls } = createScriptedLlm([
+      { toolCalls: [{ id: "d1", name: "find_files", argumentsRaw: "{}" }] },
+      { toolCalls: [{ id: "d2", name: "load_tools", argumentsRaw: '{"Names":"find_files, ",}' }] },
+      { content: "done" },
+    ]);
+    const { bridge } = createMemoryBridge();
+    const res = await runAgent({
+      bridge, llm, model: "fake", baseUrl: "http://127.0.0.1:8092/v1",
+      workspacePath: "E:/ws", artifactsDir: "E:/tmp", conversationId: "1",
+      mode: "auto", task: "fix bug", smallModel: true, intelligence: "off", maxContext: 4096,
+      messages: [{ role: "user", content: "fix bug" }],
+    });
+    const sys = String(seenCalls[0].messages[0].content);
+    expect(sys).not.toContain("background_task");
+    expect(sys).not.toContain("## Task checks");
+    expect(res.messages.find(m => m.tool_call_id === "d1")?.content).toContain('Call load_tools with Names="find_files"');
+    const loadCall = res.messages.flatMap(m => m.tool_calls ?? []).find(c => c.id === "d2");
+    expect(loadCall?.function.arguments).toBe('{"Names":"find_files, "}');
+    expect(seenCalls[2].tools?.map(t => t.function.name)).toContain("find_files");
+  });
 });
 
 it("a silent ten minute build releases the model until its single exit event",async()=>{

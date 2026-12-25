@@ -1,7 +1,12 @@
 import type { HostBridge } from "./bridge";
 
 export function homeFromAppData(dir: string): string {
-  return dir.match(/^(.*)[\\/]AppData[\\/]Roaming[\\/][^\\/]+[\\/]?$/i)?.[1] ?? "";
+  return (
+    dir.match(/^(.*)[\\/]AppData[\\/]Roaming[\\/][^\\/]+[\\/]?$/i)?.[1] ??
+    dir.match(/^(.*)\/\.local\/share\/[^/]+\/?$/)?.[1] ??
+    dir.match(/^(.*)\/Library\/Application Support\/[^/]+\/?$/)?.[1] ??
+    ""
+  );
 }
 
 export async function currentHome(bridge: HostBridge, appDataDir?: string): Promise<string> {

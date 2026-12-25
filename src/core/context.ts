@@ -147,21 +147,22 @@ export function pruneOldImagesInMessages(
  * message from its following role:"tool" responses.
  */
 export function findSafeCompactionSplit(messages: ChatMessage[], keepTail = 8): number {
-  if (messages.length <= keepTail + 2) return -1;
-  let cut = Math.max(1, messages.length - keepTail);
+  const minStart = messages[0]?.role === "system" ? 1 : 0;
+  if (messages.length <= keepTail + minStart + 1) return -1;
+  let cut = Math.max(minStart, messages.length - keepTail);
 
-  while (cut > 1 && messages[cut].role === "tool") {
+  while (cut > minStart && messages[cut].role === "tool") {
     cut--;
   }
   if (
-    cut > 1 &&
+    cut > minStart &&
     messages[cut - 1].role === "assistant" &&
     (messages[cut - 1].tool_calls?.length ?? 0) > 0
   ) {
     cut--;
   }
 
-  if (cut <= 2) return -1;
+  if (cut <= minStart + 1) return -1;
   return cut;
 }
 
@@ -396,8 +397,9 @@ export async function compactMessagesIfNeeded(
 
   opts.onBeforeCompact?.(currentTokens);
 
-  const systemMsg = messages[0];
-  const toSummarize = messages.slice(1, cut);
+  const hasSystem = messages[0]?.role === "system";
+  const systemMsg = hasSystem ? messages[0] : undefined;
+  const toSummarize = messages.slice(hasSystem ? 1 : 0, cut);
   const tail = messages.slice(cut);
   // A long tool-only tail must not replace the active user request with a paraphrase.
   if (!tail.some(activeRequest)) {
@@ -457,7 +459,9 @@ export async function compactMessagesIfNeeded(
     content: `[Conversation summary]\n${summaryRes.content.trim()}`,
   };
 
-  const nextMessages = [systemMsg, summaryMessage, ...tail];
+  const nextMessages = systemMsg
+    ? [systemMsg, summaryMessage, ...tail]
+    : [summaryMessage, ...tail];
   return {
     messages: nextMessages,
     compacted: true,

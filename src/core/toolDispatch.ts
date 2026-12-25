@@ -100,7 +100,7 @@ export function prepareCall(call: ParsedToolCall, tools: Map<string, AgentTool>)
         argumentsRaw = JSON.stringify(args);
       } else {
         args = normalizeToolArgs(parsed.value, tool.parameters);
-        if (call.name === "manage_task") argumentsRaw = JSON.stringify(args);
+        argumentsRaw = JSON.stringify(args);
       }
     } catch (e) { error = String(e); }
   }

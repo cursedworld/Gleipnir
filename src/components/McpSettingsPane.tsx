@@ -174,8 +174,13 @@ export const McpSettingsPane: React.FC = () => {
     try {
       const entry = { ...preset.entry, enabled: true };
       if (preset.id === "filesystem") {
-        const dir = await open({ directory: true, multiple: false });
-        if (!dir) return;
+        let dir: string | string[] | null = null;
+        try {
+          dir = await open({ directory: true, multiple: false });
+        } catch {
+          return;
+        }
+        if (typeof dir !== "string" || !dir) return;
         entry.args = [...(entry.args ?? []), dir];
       }
       await upsertMcpServer(preset.name, entry);

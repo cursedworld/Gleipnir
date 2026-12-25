@@ -452,6 +452,7 @@ const ContextControl: React.FC = () => {
   });
   const memoryBundle = useAppStore((s) => s.memoryBundle);
   const smartContext = useAppStore(s => s.settings.smartContext);
+  const smallModel = useAppStore(s => s.settings.model.smallModel === true);
   const task = useAppStore(s => {
     const items = s.activeConversation.uiItems;
     for (let i = items.length - 1; i >= 0; i--) {
@@ -489,6 +490,7 @@ const ContextControl: React.FC = () => {
         mode,
         skills, route,
         smartContext,
+        smallModel,
         task,
         mcpSection: mcpPromptSection,
         mcpTools,
@@ -510,6 +512,7 @@ const ContextControl: React.FC = () => {
       mode,
       skills, route,
       smartContext,
+      smallModel,
       task,
       mcpPromptSection,
       mcpTools,
@@ -559,7 +562,7 @@ const ContextControl: React.FC = () => {
       {contextPopoverOpen && (
         <ContextPopover
           breakdown={breakdown}
-          canCompact={!isRunning && modelReady && findSafeCompactionSplit(messages, 4) >= 0}
+          canCompact={!isRunning && modelReady && findSafeCompactionSplit(messages, (smallModel || maxContext <= 8192) && messages.length <= 6 ? 2 : 4) >= 0}
           isRunning={isRunning}
           pendingRestartForContext={pendingRestartForContext}
           modelReady={modelReady}

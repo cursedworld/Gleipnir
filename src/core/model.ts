@@ -403,6 +403,7 @@ export async function prepareStrataLauncher(
     throw new Error("Invalid Strata launcher path, host or port");
   const cmdScript = [
     "@echo off",
+    "chcp 65001 >nul",
     "setlocal",
     `set "STRATA_HOME=${strataHome}"`,
     `set "STRATA_RUNTIME_DIR=${strataRuntime}"`,

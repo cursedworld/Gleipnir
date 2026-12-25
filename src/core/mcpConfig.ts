@@ -83,15 +83,30 @@ export const MCP_PRESETS: McpPreset[] = [
   },
 ];
 
-function externalConfigs(home: string): string[] {
+function externalConfigs(home: string, appDataDir = ""): string[] {
   if (!home) return [];
+  const claudeCandidates: string[] = [];
+  if (home.startsWith("/")) {
+    if (home.startsWith("/Users/")) {
+      claudeCandidates.push(joinPath(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"));
+    }
+    claudeCandidates.push(joinPath(home, ".config", "Claude", "claude_desktop_config.json"));
+  } else {
+    const cleanApp = appDataDir.replace(/[\\/]+$/, "");
+    const sepIdx = Math.max(cleanApp.lastIndexOf("\\"), cleanApp.lastIndexOf("/"));
+    const appParent = sepIdx > 0 ? cleanApp.slice(0, sepIdx) : "";
+    const defaultClaude = joinPath(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json");
+    if (appParent) {
+      const redirected = joinPath(appParent, "Claude", "claude_desktop_config.json");
+      if (redirected.toLowerCase() !== defaultClaude.toLowerCase()) claudeCandidates.push(redirected);
+    }
+    claudeCandidates.push(defaultClaude);
+  }
   return [
     joinPath(home, ".gemini", "config", "mcp_config.json"),
     joinPath(home, ".cursor", "mcp.json"),
     joinPath(home, ".claude.json"),
-    home.startsWith("/")
-      ? joinPath(home, ".config", "Claude", "claude_desktop_config.json")
-      : joinPath(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json"),
+    ...claudeCandidates,
     joinPath(home, ".gemini", "antigravity-ide", "mcp_config.json"),
   ];
 }
@@ -219,7 +234,7 @@ export async function loadMcpConfig(bridge: HostBridge): Promise<McpConfigFile> 
 export async function saveMcpConfig(bridge: HostBridge, cfg: McpConfigFile): Promise<void> {
   const appData = await bridge.getAppDataDir();
   const file = joinPath(appData, "mcp_config.json");
-  await bridge.fsWriteText(file, JSON.stringify(cfg, null, 2), true, false);
+  await bridge.fsWriteText(file, JSON.stringify(cfg, null, 2), true, false, true);
 }
 
 export async function importExternalMcps(
@@ -236,7 +251,10 @@ export async function importExternalMcps(
   const addedNames: string[] = [];
 
   const home = opts?.configFiles && opts.pluginsRoot !== undefined ? "" : await currentHome(bridge);
-  const configFiles = opts?.configFiles ?? externalConfigs(home);
+  const appDataDir = !opts?.configFiles && home && !home.startsWith("/")
+    ? await bridge.getAppDataDir().catch(() => "")
+    : "";
+  const configFiles = opts?.configFiles ?? externalConfigs(home, appDataDir);
   for (const cfgPath of configFiles) {
     const st = await bridge.fsStat(cfgPath).catch(() => ({ exists: false, is_dir: false }));
     if (!st.exists || st.is_dir) continue;
@@ -248,9 +266,10 @@ export async function importExternalMcps(
       for (const [name, spec] of Object.entries(servers)) {
         if (merged.mcpServers[name]) continue;
         if (!spec || typeof spec !== "object" || Array.isArray(spec)) continue;
-        const entry = normalizeRawMcpEntry(spec as Record<string, unknown>, true);
+        const entry = normalizeRawMcpEntry(spec as Record<string, unknown>, false);
         if (!entry) continue;
-        merged.mcpServers[name] = entry;
+        // Import external servers disabled until the user reviews commands, args and credentials.
+        merged.mcpServers[name] = { ...entry, enabled: false };
         addedNames.push(name);
       }
     } catch {

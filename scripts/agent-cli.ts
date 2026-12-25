@@ -17,7 +17,7 @@ import {
   getSkillRootsForWorkspace,
   loadSkills,
 } from "../src/core/skills";
-import { buildToolList } from "../src/core/tools/registry";
+import { buildToolList, toolCatalog } from "../src/core/tools/registry";
 import { createWebTools } from "../src/core/tools/webTools";
 import { toToolDefinition } from "../src/core/tools/types";
 
@@ -161,8 +161,14 @@ async function main() {
       mode: args.mode,
       skillsSection: initial.skills,
       mcpSection: initial.mcp,
+      smallModel: settings.model.smallModel,
     });
-    const toolDefs = buildToolList({ mode: args.mode, extraTools: [...extraTools,...initial.tools] }).map(toToolDefinition);
+    const baseTools = buildToolList({ mode: args.mode, extraTools: [...extraTools, ...initial.tools] });
+    const toolDefs = toolCatalog(
+      baseTools,
+      settings.smartContext === false && !settings.model.smallModel ? undefined : args.prompt,
+      settings.model.smallModel,
+    ).map(toToolDefinition);
     const sysTokens = estimateTokens(sysPrompt);
     const toolTokens = estimateTokens(JSON.stringify(toolDefs));
     console.log(

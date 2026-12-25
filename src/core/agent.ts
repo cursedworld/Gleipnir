@@ -27,6 +27,7 @@ import type { AgentEvent } from "./events";
 import {
   estimateTokens,
   historyArguments,
+  stripImagePartsForFallback,
   type ChatContentPart,
   type ChatMessage,
   type LlmClient,
@@ -36,7 +37,7 @@ import { ToolLoopGuard } from "./loopGuard";
 import type { ExecutionPolicy, ThinkingEffort } from "./settings";
 import { buildSystemPrompt, type AgentMode } from "./systemPrompt";
 import { prepareCall, readBatch } from "./toolDispatch";
-import { buildToolList, toolCatalog } from "./tools/registry";
+import { buildToolList, deferredToolNames, syncDeferredTools, toolCatalog } from "./tools/registry";
 import {
   normalizeToolOutput,
   toToolDefinition,
@@ -341,17 +342,27 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     filter: effectiveFilter,
   }).map((tool):AgentTool=>tool.parallelSafe ? {...tool,execute:(args,ctx)=>
     readPool.run(0,ctx.signal,async()=>tool.execute(args,ctx))}:tool);
-  const catalog = toolCatalog(tools, opts.smartContext === false ? undefined : opts.task, opts.smallModel);
+  const catalog = toolCatalog(
+    tools,
+    opts.smartContext === false && !opts.smallModel ? undefined : opts.task,
+    opts.smallModel,
+  );
   // These tools are already scoped to the role and parent permissions by createRoutes.
-  const attach = () => catalog.push(...(route?.tools??[]).filter(t=>opts.mode!=="plan" || t.planAllowed));
+  let attachedRouteTools: AgentTool[] = [];
+  const attach = () => {
+    const next = (route?.tools ?? []).filter((t) => opts.mode !== "plan" || t.planAllowed);
+    syncDeferredTools(catalog, attachedRouteTools, next, opts.task, opts.smallModel);
+    attachedRouteTools = next;
+  };
   attach();
   let toolDefs = catalog.map(toToolDefinition);
   let toolSchemaTokens = toolDefs.length ? estimateTokens(JSON.stringify(toolDefs)) : 0;
   const toolMap = new Map<string, AgentTool>(catalog.map((t) => [t.name, t]));
 
   let currentMemory = opts.memorySection;
-  const composeSystemPrompt = (memSection?: string): string =>
-    opts.systemPromptOverride ? [opts.systemPromptOverride,route?.skills,route?.mcp,route?.hint].filter(Boolean).join("\n") :
+  const composeSystemPrompt = (memSection?: string): string => {
+    const showQueuePrompt = !!queue && (!opts.smallModel || catalog.some((t) => t.name === "background_task"));
+    return opts.systemPromptOverride ? [opts.systemPromptOverride,route?.skills,route?.mcp,route?.hint].filter(Boolean).join("\n") :
     buildSystemPrompt({
       workspacePath: opts.workspacePath,
       artifactsDir: opts.artifactsDir,
@@ -362,10 +373,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       memorySection: memSection,
       smallModel: opts.smallModel,
       autoLearnEnabled: opts.autoLearnEnabled,
-    }) + intelligence.guidance() + (queue ?
+    }) + intelligence.guidance() + (showQueuePrompt ?
       "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. Set NeedsWorkspaceTools=true for jobs that must search or read the live workspace. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "") +
     (cluster?.nodes.length ? "\nCluster workers are available through background_task. Send only the delegated task, no private data or history. Worker names assigned by the user: "+
       JSON.stringify(cluster.nodes.flatMap(n=>n.projects[projectKey(opts.workspacePath)]?.names??[])) : "");
+  };
 
   let messages: ChatMessage[] = [...opts.messages];
   if (messages[0]?.role !== "system") messages.unshift({ role: "system", content: "" });
@@ -575,6 +587,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   try {
     if (!opts.signal?.aborted && maxSteps > 0) await intelligence.prepare();
     messages[0] = { role: "system", content: composeSystemPrompt(currentMemory) };
+    let visionDisabled = opts.modelSupportsVision === false;
     let endedNaturally = false;
     const toolResultCap = opts.smallModel
       ? Math.min(6000, Math.max(1600, Math.floor(maxContext / 2)))
@@ -633,16 +646,19 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const refresh = !!route && latest !== revision;
       if (refresh) {
         revision = latest;
-        for (let i=catalog.length-1; i>=0; i--) if(route?.tools.includes(catalog[i]))catalog.splice(i,1);
         route = await selectRoute();
         attach();
         toolMap.clear();
         messages[0] = {role:"system",content:composeSystemPrompt(currentMemory)};
       }
       if (refresh || catalog.length !== toolDefs.length) {
+        toolMap.clear();
         for (const tool of catalog) toolMap.set(tool.name,tool);
         toolDefs = catalog.map(toToolDefinition);
         toolSchemaTokens = estimateTokens(JSON.stringify(toolDefs));
+        if (!refresh && opts.smallModel) {
+          messages[0] = { role: "system", content: composeSystemPrompt(currentMemory) };
+        }
         select = selector();
       }
 
@@ -716,7 +732,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const heuristicBeforeCall = request.used;
       emit({ type: "context-selection", saved: request.saved, files: request.files });
       const baseContextTokens = getCalibratedContextTokens(messages, request.used);
-      if ((maxContext >= 8192 || opts.smallModel) && baseContextTokens >= maxContext - 768) {
+      const hardReserve = Math.min(768, Math.floor(maxContext * 0.12));
+      if ((maxContext >= 8192 || opts.smallModel) && baseContextTokens >= maxContext - hardReserve) {
         throw new Error("Context is full. Compact the conversation or start a new chat.");
       }
       const effort = intelligence.effort();
@@ -756,6 +773,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           });
         },
       });
+
+      if (res.metrics.visionFallback) {
+        visionDisabled = true;
+        messages = stripImagePartsForFallback(messages);
+      }
 
       remaining-=res.usage.completionTokens;
       if(opts.worker && (res.finishReason==="length" || remaining<0 || (remaining===0&&res.toolCalls.length)))
@@ -942,7 +964,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let pendingPoll = false;
 
         if (!tool) {
-          output = `Error: Unknown or unavailable tool '${tc.name}' in mode '${opts.mode}'.`;
+          output = deferredToolNames(catalog).has(tc.name)
+            ? `Error: Tool '${tc.name}' is not enabled yet. Call load_tools with Names="${tc.name}" first.`
+            : `Error: Unknown or unavailable tool '${tc.name}' in mode '${opts.mode}'.`;
           isError = true;
         } else {
           if (res.finishReason === "length") {
@@ -954,7 +978,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           } else if (refused.has(key) || (opts.intelligence && failedAction === key && !result)) {
             isError = true;
             output = refused.has(key) ? "User denied this action. Do not repeat or bypass it." :
-              "Not repeated. The same action failed without intervening progress. " + alternative(tc.name);
+              "Not repeated. The same action failed without intervening progress. " + alternative(tc.name, opts.smallModel);
           } else {
             if (!tool.readOnly) await saveProgress(index, tc.name);
             try {
@@ -1050,7 +1074,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let toolMsgContent: string | ChatContentPart[];
 
         if (toolImages.length > 0) {
-          if (opts.modelSupportsVision === false) {
+          if (visionDisabled) {
             const savedInfo = savedPaths.length > 0 ? ` Saved to: ${savedPaths.join(", ")}.` : "";
             const blindNotice = `[Vision unavailable: Tool '${tc.name}' returned ${toolImages.length} image(s).${savedInfo} The active local model has NO vision encoder loaded, so you cannot see image pixels. Do NOT guess or pretend you saw the image; tell the user honestly if visual review is required, and verify via exact programmatic geometry/coordinate checks instead.]`;
             output = output ? `${output}\n${blindNotice}` : blindNotice;
@@ -1086,7 +1110,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
         if (opts.intelligence && (warn || isError) && typeof toolMsgContent === "string") {
           const strategy = denied
-            ? "Do not retry or bypass the refusal." : alternative(tc.name);
+            ? "Do not retry or bypass the refusal." : alternative(tc.name, opts.smallModel);
           toolMsgContent += "\n[Recovery] " + strategy;
         }
         if (warn) {

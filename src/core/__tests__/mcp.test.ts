@@ -291,8 +291,10 @@ describe("McpHub stdio, HTTP, direct tools, and multi-app import", () => {
 
     expect(res.addedCount).toBe(2);
     expect(res.config.mcpServers.blender.command).toBe("uvx");
+    expect(res.config.mcpServers.blender.enabled).toBe(false);
     expect(res.config.mcpServers.unityMCP.type).toBe("http");
     expect(res.config.mcpServers.unityMCP.url).toBe("http://127.0.0.1:8080/mcp");
+    expect(res.config.mcpServers.unityMCP.enabled).toBe(false);
   });
 
   it("extracts MCP image content blocks cleanly without stringifying base64 into text", async () => {
