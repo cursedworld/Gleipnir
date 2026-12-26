@@ -522,13 +522,21 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(get().skills).toEqual([]);
   });
 
-  it("skips unsafe splits and persists the new token estimate across reload", async () => {
+  it.each([8192, 65536])("checks manual compaction boundaries and reload at %i tokens", async (maxContext) => {
+    const settings = get().settings;
+    useAppStore.setState({ settings: { ...settings, model: { ...settings.model, maxContext, smallModel: false } } });
     const messages: ChatMessage[] = [{ role: "system", content: "prompt" }];
     for (let i = 0; i < 8; i++) messages.push({ role: i % 2 ? "assistant" : "user", content: "text ".repeat(100) });
     const conv = { ...get().activeConversation, messages, lastContextTokens: 15000 };
-    useAppStore.setState({ activeConversation: { ...conv, messages: messages.slice(0, 5) } });
+    // A single exchange cannot be split on either profile.
+    useAppStore.setState({ activeConversation: { ...conv, messages: messages.slice(0, 3) } });
     await get().compactActiveChat();
     expect(bridge.fetch).not.toHaveBeenCalled();
+    // Short CPU profiles retain two messages. Larger windows retain four.
+    useAppStore.setState({ activeConversation: { ...conv, messages: messages.slice(0, 5) } });
+    await get().compactActiveChat();
+    expect(bridge.fetch).toHaveBeenCalledTimes(maxContext === 8192 ? 1 : 0);
+    expect(get().activeConversation.messages).toHaveLength(maxContext === 8192 ? 4 : 5);
     useAppStore.setState({ activeConversation: conv });
     await get().compactActiveChat();
     const count = get().lastContextTokens;
