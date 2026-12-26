@@ -118,7 +118,7 @@ describe("verification boundaries", () => {
   it("keeps the passed result across a critic follow-up until the revision changes", async () => {
     const test = setup();
     vi.mocked(test.ctx.bridge.shellStatus).mockResolvedValue({
-      task_id: "id", running: false, exit_code: 0, output: "ok", command: "", cwd: "",
+      task_id: "id", running: false, exit_code: 0, output: "1 passed", command: "", cwd: "",
     });
     await test.run();
     await test.run(false);
@@ -149,7 +149,7 @@ it.runIf(linux === (process.platform === "linux"))("checks native shell exit cod
     const script = path.join(root, "check.cjs");
     fs.writeFileSync(script, "process.exit(1)");
     expect(await test.run()).toContain("Exit code: 1");
-    fs.writeFileSync(script, "process.exit(0)");
+    fs.writeFileSync(script, "console.log(\u00271 passed\u0027)");
     await test.run();
     expect(test.states).toEqual(["retry", "passed"]);
   } finally {
@@ -186,4 +186,74 @@ it("resolves monorepo parent lockfiles for nested package.json", async () => {
   } as unknown as HostBridge;
   const checks = await detectChecks(bridge, "/repo", ["packages/web/src/app.ts"]);
   expect(checks.some(c => c.command === "pnpm run test")).toBe(true);
+});
+
+it("runs only affected project checks on repair",async()=>{
+  const t=setup();
+  const commands:string[]=[];
+  t.ctx.bridge.shellStart=async(cmd,cwd)=>{commands.push(cwd);return cmd;};
+  vi.mocked(t.ctx.bridge.shellStatus).mockResolvedValue({
+    task_id:"id",running:false,exit_code:0,output:"1 passed",command:"",cwd:"",
+  });
+  let version=1;
+  const verify=createVerifier({mode:"repair",changed:async()=>["ui","api"].map(dir=>({
+    path:dir+"/a.ts",status:"ready",type:"modified",expected:dir==="ui"?String(version):"stable",
+  }))},"http://localhost");
+  await verify(t.ctx,true,async()=>{});
+  version++;
+  await verify(t.ctx,true,async()=>{});
+  expect(commands.filter(p=>p.endsWith("/api"))).toHaveLength(2);
+  expect(commands.filter(p=>p.endsWith("/ui"))).toHaveLength(4);
+});
+
+it("does not announce success when the files changed during the check",async()=>{
+  const t=setup();
+  let revision=0;
+  const verify=createVerifier({mode:"repair",changed:async()=>[
+    {path:"a.ts",status:"ready",type:"modified",expected:String(revision)}
+  ]},"http://localhost");
+  vi.mocked(t.ctx.bridge.shellStatus).mockResolvedValue({
+    task_id:"id",running:false,exit_code:0,output:"2 passed",command:"",cwd:"",
+  });
+  t.ctx.bridge.shellStart=async()=>{revision++;return "id";};
+  await verify(t.ctx,true,async()=>{});
+  expect(t.states).toEqual(["stale"]);
+});
+
+it("returns an inconclusive state on zero collected tests despite a successful build",async()=>{
+  const t=setup();
+  vi.mocked(t.ctx.bridge.shellStatus).mockResolvedValue({
+    task_id:"id",running:false,exit_code:0,output:"no tests found",command:"",cwd:"",
+  });
+  await t.run();
+  expect(t.states).toEqual(["empty"]);
+});
+
+it("does not execute approved checks if the user changed the files during approval",async()=>{
+  const t=setup();
+  let version=1;
+  const verify=createVerifier({mode:"repair",changed:async()=>[
+    {path:"a.ts",status:"ready",type:"modified",expected:String(version)}
+  ]},"http://localhost");
+  await verify(t.ctx,true,async()=>{version++;});
+  expect(t.commands).toHaveLength(0);
+  expect(t.states).toEqual(["stale"]);
+});
+
+it("refreshes checks in a dependent package and keeps unrelated checks cached",async()=>{
+  const t=setup();
+  const commands:string[]=[];
+  t.ctx.bridge.shellStart=async(cmd,cwd)=>{commands.push(cwd);return cmd;};
+  vi.mocked(t.ctx.bridge.shellStatus).mockResolvedValue({
+    task_id:"id",running:false,exit_code:0,output:"Tests 2 passed",command:"",cwd:"",
+  });
+  let rev=0;
+  const verify=createVerifier({mode:"check",changed:async()=>["lib","other"].map(dir=>({
+    path:dir+"/a.ts",expected:dir==="lib"?String(rev):"same",status:"ready",type:"modified",
+  })),related:async p=>p==="lib/a.ts"?["consumer/main.ts"]:[]},"http://localhost");
+  await verify(t.ctx,true,async()=>{});
+  rev++;
+  await verify(t.ctx,true,async()=>{});
+  expect(commands.filter(p=>p.endsWith("/consumer"))).toHaveLength(4);
+  expect(commands.filter(p=>p.endsWith("/other"))).toHaveLength(2);
 });

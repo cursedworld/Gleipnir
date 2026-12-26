@@ -1,3 +1,4 @@
+import { RequirementsCard } from "../../components/RequirementsCard";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ReviewCard } from "../../components/ReviewCard";
@@ -180,4 +181,17 @@ it("labels each expanded command across platforms and both MCP call styles",()=>
   expect(summary("mcp__blender__execute_blender_code",{}).label).toBe("blender: execute blender code");
   expect(summary("call_mcp_tool",{ServerName:"blender",ToolName:"look"}).label).toBe("blender: look");
   expect(summary("run_command",{CommandLine:"git status"}).label).toBe("git status");
+});
+
+it("renders escaped checklist details with scope and revision, collapsed by default",()=>{
+  const html=renderToStaticMarkup(<RequirementsCard report={{
+    rows:[{title:"<unsafe>",state:"verified",checks:[{kind:"test",scope:"ui",revision:2,state:"ok",count:7}],files:["ui/a.ts"]}],
+    limited:false,revision:3,repairs:1,review:"clear",
+  }}/>);
+  expect(html).toContain("1/1");
+  expect(html).toContain("ui · test · r2");
+  expect(html).toContain("ui/a.ts");
+  expect(html).toContain("&lt;unsafe&gt;");
+  expect(html).not.toContain(" open=");
+  expect(html).not.toContain("requirements.title");
 });

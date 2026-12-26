@@ -1,3 +1,4 @@
+import { category, testResult } from "./checks";
 import { linux } from "./platform";
 import type { HostBridge } from "./bridge";
 import type { Change } from "./checkpoints";
@@ -9,10 +10,11 @@ export type VerificationMode = "off" | "check" | "repair";
 export interface Verification {
   mode: VerificationMode;
   changed: () => Promise<Change[]>;
+  related?: (path:string)=>Promise<string[]>;
 }
 export type VerificationState = "passed" | "failed" | "retry" | "denied" | "unavailable" | "unchanged" | "timeout"
   | "noChecks" | "noNativeBuild" | "noScripts" | "noDotnet" | "noRust" | "noPython"
-  | "snapshotError" | "discoveryError" | "saveError" | "missingTool" | "syntaxPassed" | "syntaxFailed";
+  | "snapshotError" | "discoveryError" | "saveError" | "missingTool" | "syntaxPassed" | "syntaxFailed" | "empty" | "unknown" | "stale";
 interface Check { command: string; cwd: string; syntaxOnly?:boolean; note?:string }
 
 const js = /\.(?:[cm]?[jt]sx?|json|vue|svelte|css|scss|html)$/i;
@@ -153,7 +155,8 @@ async function runCheck(ctx: ToolContext, check: Check) {
   emitEvent?.({ type: "tool-start", callId, name, argumentsRaw: JSON.stringify({ CommandLine: check.command, Cwd: check.cwd }) });
   let id: string | undefined;
   let output = "";
-  let status: "passed" | "failed" | "timeout" | "unavailable" | "missingTool" = "unavailable";
+  let counts:number[]|undefined;
+  let status: "passed" | "failed" | "timeout" | "unavailable" | "missingTool" | "empty" | "unknown" = "unavailable";
   try {
     signal?.throwIfAborted();
     const program = check.command.split(" ")[0];
@@ -168,6 +171,11 @@ async function runCheck(ctx: ToolContext, check: Check) {
       if (!task.running) {
         status = task.exit_code === 0 ? "passed" :
           task.exit_code === 127 && task.output.trim()==="GLEIPNIR_MISSING_TOOL" ? "missingTool" : "failed";
+        if (status === "passed" && category(check.command) === "test") {
+          const result = testResult(task.output);
+          counts=result.counts;
+          if (result.state !== "ok") status = result.state;
+        }
         output = `Exit code: ${task.exit_code}\n${safeOutput(task.output)}`;
         id = undefined;
         break;
@@ -183,18 +191,43 @@ async function runCheck(ctx: ToolContext, check: Check) {
     output = safeOutput(String(error));
   } finally {
     if (id) await bridge.shellKill(id).catch(() => {});
-    emitEvent?.({ type: "tool-result", callId, name, output, isError: status !== "passed" });
+    if (signal?.aborted) status="unavailable";
+    const state = status==="passed" ? "ok" : status==="failed" ? "failed" : "unknown";
+    emitEvent?.({ type: "tool-result", callId, name, output, isError: status !== "passed",
+      verificationResult:{state,counts} });
   }
   return { output, status };
 }
 
 // The initial check and repairs share the existing run lock, checkpoint,
 // approvals, cancellation signal, context budget and maximum step count.
-export function createVerifier(config: Verification, baseUrl: string) {
+export function createVerifier(config: Verification, baseUrl: string, observe?: (changes:Change[], links:Map<string,Set<string>>)=>void) {
+  const links = new Map<string,Set<string>>();
+  const indexed = new Map<string,string|null>();
+  async function snapshot() {
+    const changes=await config.changed();
+    if (config.related) {
+      const paths = changes.filter(c=>c.path.includes("/") && c.status==="ready").slice(0,8);
+      for(const file of paths) {
+        if(indexed.get(file.path)===file.expected) continue;
+        indexed.set(file.path,file.expected);
+        const impacted=await config.related(file.path).catch(()=>[]);
+        // Keep previous consumers even when the repair removed a declaration.
+        const targets=links.get(file.path)??new Set<string>();
+        for(const path of impacted) targets.add(path);
+        links.set(file.path,targets);
+      }
+    }
+    observe?.(changes,links);
+    return changes;
+  }
   let attempts = 0;
   let revision = "";
   let awaitingRepair = false;
   const errors = new Set<string>();
+  const passed = new Map<string,string>();
+  const stamp = (changes:Change[])=>JSON.stringify(changes.map(c=>[c.path,c.expected,c.type,c.status])
+    .sort(([a],[b])=>String(a).localeCompare(String(b))));
   let originalChecks: Check[] | undefined;
   return async (ctx: ToolContext, canRetry: boolean, before: () => Promise<void>) => {
     let stage:VerificationState="snapshotError";
@@ -203,9 +236,10 @@ export function createVerifier(config: Verification, baseUrl: string) {
     };
     try {
       if (config.mode === "off" || ctx.mode === "plan" || ctx.signal?.aborted) return;
-      const changed = await config.changed();
-      if (!changed.length && !attempts) return;
-      const next = JSON.stringify(changed.map(c => [c.path, c.expected]));
+      const changed = await snapshot();
+      if (!changed.length && !attempts) { passed.clear(); revision=""; return; }
+      const next = stamp(changed);
+      if (changed.some(c=>c.status!=="ready")) { notify("stale"); return; }
       if (revision === next || !changed.length) {
         if (awaitingRepair) notify("unchanged");
         awaitingRepair = false;
@@ -214,7 +248,8 @@ export function createVerifier(config: Verification, baseUrl: string) {
       revision = next;
       awaitingRepair = false;
       stage="discoveryError";
-      const discovered = await detectChecks(ctx.bridge, ctx.workspacePath, changed.map(c => c.path));
+      const affected = new Set(changed.flatMap(c=>[c.path,...links.get(c.path)??[]]));
+      const discovered = await detectChecks(ctx.bridge, ctx.workspacePath, [...affected]);
       // A repair must not be able to make its failing check disappear.
       const checks = (originalChecks ?? []).filter(check=>!check.syntaxOnly);
       for (const item of discovered) {
@@ -244,13 +279,33 @@ export function createVerifier(config: Verification, baseUrl: string) {
       ctx.signal?.throwIfAborted();
       stage="saveError";
       await before();
+      ctx.signal?.throwIfAborted();
+      stage="snapshotError";
+      // A user may have edited the workspace while the approval dialog was open.
+      if (stamp(await snapshot())!==next) {
+        passed.clear();
+        notify("stale");
+        return;
+      }
       stage="unavailable";
+      let inconclusive: "empty" | "unknown" | undefined;
       for (const check of checks) {
+        const key = JSON.stringify([check.command,check.cwd]);
+        const prefix = check.cwd.replace(/\\/g,"/").slice(ctx.workspacePath.replace(/[\\/]+$/,"").length).replace(/^\/+/, "");
+        const scope = stamp(changed.filter(c=>{
+          const path = c.path.replace(/\\/g,"/");
+          return !prefix || path.startsWith(prefix+"/") || !path.includes("/") ||
+            [...links.get(c.path)??[]].some(target=>target.startsWith(prefix+"/")) ||
+            prefix.startsWith(path.slice(0,path.lastIndexOf("/"))+"/");
+        }));
+        if(passed.get(key)===scope) continue;
+        passed.delete(key);
         const { output, status } = await runCheck(ctx, check);
         if (ctx.signal?.aborted) return;
-        if (status === "passed") continue;
+        if (status === "passed") { passed.set(key,scope); continue; }
+        if (status === "empty" || status === "unknown") { inconclusive = status; continue; }
         if (check.syntaxOnly && status === "failed") { notify("syntaxFailed",0,check.command); return; }
-        const signature = check.command + "\n" + output.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, "");
+        const signature = key + "\n" + output.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, "");
         if (status !== "failed" || !canRetry || attempts >= 2 || errors.has(signature) ||
             config.mode !== "repair" || !loopback(baseUrl)) {
           notify(status,0,check.command);
@@ -266,8 +321,16 @@ export function createVerifier(config: Verification, baseUrl: string) {
           "If unrelated or unsafe to fix, explain the blocker. Checks will run again after edits.\n" +
           JSON.stringify(output);
       }
+      stage="snapshotError";
+      if (stamp(await snapshot())!==next) {
+        passed.clear();
+        notify("stale");
+        return;
+      }
+      if(inconclusive) { notify(inconclusive); return; }
       notify(checks.every(check=>check.syntaxOnly) ? "syntaxPassed" : "passed", checks.length);
     } catch {
+      passed.clear();
       if (!ctx.signal?.aborted) notify(stage);
     }
   };

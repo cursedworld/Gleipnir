@@ -367,7 +367,10 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     expect(bridge.fetch).toHaveBeenCalledOnce();
     expect(vi.mocked(bridge.fsWriteText).mock.calls.every(([p]) => p.startsWith("C:/mock/"))).toBe(true);
     expect(JSON.parse(files.get(path)!).recovery).toBeUndefined();
-    expect(get().activeConversation.messages.slice(-1)[0]?.content).toBe("done");
+    // The unobserved write must not become a confirmed completion on resume.
+    expect(get().activeConversation.messages.slice(-1)[0]?.content).toMatch(/\((?:requirements|требования)\)/);
+    expect(get().activeConversation.uiItems.some(item=>item.kind==="requirements" &&
+      item.report.rows.some(row=>row.state==="unchecked"))).toBe(true);
   });
 
   it("prevents mutations when progress cannot be persisted", async () => {

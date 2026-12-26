@@ -1,3 +1,4 @@
+import { RequirementsCard } from "./RequirementsCard";
 import {RouteCard} from "./Routes";
 import {duration} from "../core/duration";
 import {UsageCard} from "./UsageCard";
@@ -345,6 +346,7 @@ const TimelineItemRow: React.FC<{
   if (item.kind === "subagent") {
     return <SubagentCard item={item} />;
   }
+  if (item.kind === "requirements") return <RequirementsCard report={item.report} />;
   if (item.kind === "review") {
     return <ReviewCard report={item.report} onReview={() => openChanges(item.checkpointId)} />;
   }

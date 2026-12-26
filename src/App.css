@@ -1097,6 +1097,25 @@ body,
 }
 .review-card summary::-webkit-details-marker { display: none; }
 .review-card summary:is(:hover, :focus-visible), .review-card[open] summary { color: var(--text); }
+.requirements-card .requirements-body {
+  padding: 4px 12px 12px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.requirement-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+  margin-top: 6px;
+}
+.requirement-row code { display: block; }
+.requirement-row [data-state] { color: var(--text-muted); }
+.requirement-row [data-state="verified"] { color: #56c99c; }
+.requirement-row [data-state="failed"] { color: #ff9191; }
+.requirement-row [data-state="stale"] { color: var(--warn); }
+.requirement-row [data-state="changed"] { color: #8bb8ff; }
 .review-arrow { font: 18px/1 var(--sans); }
 .review-card[open] .review-arrow { transform: rotate(90deg); }
 .review-body {

@@ -2,35 +2,35 @@
 
 Настольный ИИ-агент для разработки под Windows и Linux. Откройте папку проекта, выберите модель и опишите задачу. Gleipnir может найти нужный код, отредактировать файлы и запустить тесты. В чате можно проверить каждую команду, посмотреть изменения по строкам и откатить правки из снимка.
 
-[**Скачать 0.21.0**](https://github.com/cursedworld/Gleipnir/releases/tag/v0.21.0) · [Системные требования](REQUIREMENTS.md) · [Руководство](docs/GUIDE.md) · [План разработки](ROADMAP.md)
+[**Скачать 0.22.0**](https://github.com/cursedworld/Gleipnir/releases/tag/v0.22.0) · [Системные требования](REQUIREMENTS.md) · [Руководство](docs/GUIDE.md) · [План разработки](ROADMAP.md)
 
 ## Установка
 
 Для работы на процессоре достаточно подходящей модели GGUF и свободной оперативной памяти. В установщики входит CPU-движок llama.cpp. **Веса модели скачиваются отдельно.** Если у вас уже работает совместимый сервер, можно подключить его через профиль API.
 
-| Платформа | Пакет 0.21.0 |
+| Платформа | Пакет 0.22.0 |
 | --- | --- |
-| Windows 10/11 x64 | [MSI для Intel и AMD](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/gleipnir_0.21.0_x64_en-US.msi) |
-| Debian 12/13 и Linux Mint 22 x64 | [DEB для amd64](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/gleipnir_0.21.0_amd64.deb) |
-| Arch Linux x64 | [Пакет для pacman](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/gleipnir-0.21.0-1-x86_64.pkg.tar.zst) |
-| Windows ARM64 | [MSI для ARM64](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/gleipnir_0.21.0_arm64_en-US.msi) · экспериментальный |
-| Debian 13 ARM64 и RISC-V 64 | [DEB для arm64](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/gleipnir_0.21.0_arm64.deb) · [DEB для riscv64](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/gleipnir_0.21.0_riscv64.deb) · экспериментальные |
+| Windows 10/11 x64 | [MSI для Intel и AMD](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/gleipnir_0.22.0_x64_en-US.msi) |
+| Debian 12/13 и Linux Mint 22 x64 | [DEB для amd64](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/gleipnir_0.22.0_amd64.deb) |
+| Arch Linux x64 | [Пакет для pacman](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/gleipnir-0.22.0-1-x86_64.pkg.tar.zst) |
+| Windows ARM64 | [MSI для ARM64](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/gleipnir_0.22.0_arm64_en-US.msi) · экспериментальный |
+| Debian 13 ARM64 и RISC-V 64 | [DEB для arm64](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/gleipnir_0.22.0_arm64.deb) · [DEB для riscv64](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/gleipnir_0.22.0_riscv64.deb) · экспериментальные |
 
-Сверьте пакет с [SHA256SUMS.txt](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/SHA256SUMS.txt). Перед обновлением закройте Gleipnir. На Windows запустите MSI. На Linux для настольного приложения нужен графический сеанс. В каталоге загрузок выполните команду для своей системы.
+Сверьте пакет с [SHA256SUMS.txt](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/SHA256SUMS.txt). Перед обновлением закройте Gleipnir. На Windows запустите MSI. На Linux для настольного приложения нужен графический сеанс. В каталоге загрузок выполните команду для своей системы.
 
 ```bash
 # Debian и Linux Mint на x64
-sudo apt install ./gleipnir_0.21.0_amd64.deb
+sudo apt install ./gleipnir_0.22.0_amd64.deb
 
 # Arch Linux на x64
-sudo pacman -U ./gleipnir-0.21.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./gleipnir-0.22.0-1-x86_64.pkg.tar.zst
 ```
 
-## Что нового в 0.21.0
+## Что нового в 0.22.0
 
-Индекс показывает, где объявлена функция, кто её вызывает и какие тесты стоит проверить. В [инспекторе контекста](docs/GUIDE.md#связи-кода-и-контекст) можно увидеть причину выбора файла и оценку расхода токенов. При сжатии чата Gleipnir отдельно сохраняет требования, план и ссылки на последние проверки.
+У задач в чате появилась сворачиваемая карточка **Требования**. В ней видны правки, связанные проверки и результаты, которые устарели после изменения файлов. Агент отделяет успешную команду от подтверждённого запуска тестов и сверяет итоговый ответ с результатами текущей задачи.
 
-Вкладка **Модель** позволяет проверить подключение к API без генерации. В стандартную папку скиллов добавляются шесть инструкций для разработки, отладки, тестирования, Git, Linux и Windows.
+В режиме автоматического рассуждения Gleipnir учитывает сложность задачи и риск правок. Для локальных профилей доступна независимая проверка изменений с ограниченным числом попыток исправления. [Как читать результаты и настраивать проверки](docs/GUIDE.md#контроль-требований-и-проверок).
 
 ## Первая задача
 
@@ -52,7 +52,7 @@ sudo pacman -U ./gleipnir-0.21.0-1-x86_64.pkg.tar.zst
 
 ### Автовыбор
 
-Gleipnir Cluster распределяет задачи субагентов между независимыми исполнителями. Учитываются разрешения проекта, роль, доступные модели, контекст, память и очередь. На каждом узле нужен [Worker](https://github.com/cursedworld/Gleipnir/releases/download/v0.21.0/gleipnir-worker_0.21.0.zip) и доступ к API модели. При обновлении замените Worker и перезапустите службу, сохранив конфигурацию и ключи.
+Gleipnir Cluster распределяет задачи субагентов между независимыми исполнителями. Учитываются разрешения проекта, роль, доступные модели, контекст, память и очередь. На каждом узле нужен [Worker](https://github.com/cursedworld/Gleipnir/releases/download/v0.22.0/gleipnir-worker_0.22.0.zip) и доступ к API модели. При обновлении замените Worker и перезапустите службу, сохранив конфигурацию и ключи.
 
 [Ручное подключение](docs/GUIDE.md#ручное-подключение-gleipnir-cluster) · [Настройка выбора модели](docs/GUIDE.md#автовыбор)
 

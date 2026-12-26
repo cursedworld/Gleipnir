@@ -187,6 +187,7 @@ export interface RunAgentOptions {
   task?: string;
   continuing?: boolean;
   intelligence?: ThinkingEffort;
+  selfReview?: boolean;
   criticContext?: () => Promise<unknown>;
   dataReview?: { observe: (path: string, text: string) => void; check: () => Promise<DataIssue[]> };
   language?: "ru" | "en";
@@ -387,7 +388,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let approvalSeq = 0;
   let subagentSeq = 0;
   const verify = opts.verification && !opts.isSubagent && opts.mode !== "plan"
-    ? createVerifier(opts.verification, opts.baseUrl) : undefined;
+    ? createVerifier(opts.verification, opts.baseUrl, (changes,links) => intelligence.evidence.sync(changes,links)) : undefined;
   const hooks = projectHooks(opts.bridge, opts.workspacePath, opts.hooks);
   const loopGuard = new ToolLoopGuard();
   const dispatched = new Set<string>();
@@ -863,12 +864,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           await gather();
           continue;
         }
-        if (opts.dataReview && !opts.isSubagent && opts.mode !== "plan" && !dataRetry &&
+        if (opts.dataReview && (!opts.verification || opts.verification.mode==="repair") && !opts.isSubagent && opts.mode !== "plan" && !dataRetry &&
             !refused.size && loopback(opts.baseUrl) && !opts.signal?.aborted &&
             res.finishReason !== "length" && stepsUsed + 1 < maxSteps) {
           const findings = await opts.dataReview.check().catch(() => []);
           if (findings.length && !opts.signal?.aborted) {
             dataRetry = true;
+            intelligence.repaired();
             finalText = "";
             messages[messages.length - 1] = {role:"assistant",content:"[Draft superseded by data review]"};
             messages.push({role:"user",name:"gleipnir_feedback",content:
@@ -891,22 +893,29 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             continue;
           }
         }
-        if (!opts.signal?.aborted && res.finishReason !== "length") {
+        opts.signal?.throwIfAborted();
+        if (res.finishReason !== "length") {
+          if (opts.verification?.mode === "off") await intelligence.refresh();
           const feedback = await intelligence.assess(res.content, stepsUsed + 1 < maxSteps);
           if (feedback && !opts.signal?.aborted) {
+            messages[messages.length-1]={role:"assistant",content:"[Draft superseded by review]"};
             messages.push({role:"user",name:"gleipnir_feedback",content:feedback});
             finalText = "";
             await opts.onCheckpoint?.([...messages]);
             continue;
           }
         }
-        finalText = intelligence.protect(res.content);
+        if (intelligence.didReview || res.finishReason === "length") await intelligence.refresh();
+        opts.signal?.throwIfAborted();
+        finalText = intelligence.protect(res.content,true);
         messages[messages.length-1] = {...assistantMsg,content:finalText};
         present(finalText);
         endedNaturally = true;
         break;
       }
-      present(intelligence.protect(res.content));
+      finalText = intelligence.protect(res.content);
+      messages[messages.length-1] = {...assistantMsg,content:finalText};
+      present(finalText);
 
       // Only independent reads overlap. Settle the whole group before any write.
       // Only the saved copy gets placeholder replies. A resumed chat must never

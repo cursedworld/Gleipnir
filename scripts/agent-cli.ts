@@ -177,7 +177,6 @@ async function main() {
       `[Gleipnir CLI] model=${modelId} mode=${args.mode} workspace=${args.workspace} (sys+skills=${sysTokens} tok, tools=${toolTokens} tok, total=${sysTokens + toolTokens} tok)`,
     );
 
-    let streamedOnLine = false;
     const result = await runAgent({
       bridge,
       llm,
@@ -189,6 +188,7 @@ async function main() {
       mode: args.mode,
       messages: [{ role: "user", content: args.prompt }],
       route,task:args.prompt,maxContext:settings.model.maxContext,
+      intelligence:settings.model.thinkingEffort, selfReview:settings.selfReview, language:settings.language,
       smallModel: settings.model.smallModel,
       autoCompactEnabled: settings.model.autoCompactEnabled,
       autoCompactPercent: settings.model.autoCompactPercent,
@@ -202,15 +202,11 @@ async function main() {
       },
       onEvent: (ev) => {
         switch (ev.type) {
-          case "text-delta":
-            process.stdout.write(ev.delta);
-            streamedOnLine = true;
+          case "assistant-message":
+            // Print the checked answer once, never an invalidated draft.
+            if(ev.content) console.log(ev.content);
             break;
           case "tool-start":
-            if (streamedOnLine) {
-              process.stdout.write("\n");
-              streamedOnLine = false;
-            }
             console.log(`\n[TOOL] ${ev.name}(${ev.argumentsRaw.slice(0, 200)})`);
             break;
           case "tool-result":
@@ -219,10 +215,6 @@ async function main() {
             );
             break;
           case "usage":
-            if (streamedOnLine) {
-              process.stdout.write("\n");
-              streamedOnLine = false;
-            }
             console.log(
               `[METRICS] ${ev.metrics.decodeTps} tok/s | TTFT=${ev.metrics.ttftMs}ms | prompt=${ev.usage.promptTokens} comp=${ev.usage.completionTokens} | ctx~${ev.estimatedContextTokens}`,
             );

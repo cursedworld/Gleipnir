@@ -9,6 +9,7 @@ export interface AssistantTurnMetrics extends Pick<LlmMetrics,
 }
 
 export type AgentEvent =
+  | { type: "requirements"; report: import("./requirements").Checklist }
   | { type: "intelligence"; phase: import("./intelligence").Phase | null }
   | { type: "quality-warning"; reason: "gap" | "unverified" | "unavailable"; detail: string }
   | { type: "verification"; state: import("./verification").VerificationState; count: number; attempts: number; command?:string }
@@ -41,6 +42,8 @@ export type AgentEvent =
       output: string;
       images?: string[];
       imagePaths?: string[];
+      // Host-only result computed before trimming long command output.
+      verificationResult?: { state: "ok" | "unknown" | "failed"; counts?: number[] };
       isError: boolean;
     }
   | { type: "approval-request"; request: ApprovalRequest }

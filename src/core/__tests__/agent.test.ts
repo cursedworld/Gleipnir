@@ -433,7 +433,7 @@ describe("automatic verification", () => {
     let snapshots = 0;
     bridge.shellStatus = async () => ({
       task_id: "x", command: "", cwd: "", running: false, exit_code: shellCalls.length === 1 ? 1 : 0,
-      output: "expected 2\napi_key = 'REDACTME'",
+      output: shellCalls.length === 1 ? "expected 2\napi_key = 'REDACTME'" : "2 passed",
     });
     const { llm, seenCalls } = createScriptedLlm([
       { toolCalls: [{ id: "1", name: "write_file", argumentsRaw: '{"Path":"f.ts","Content":"1"}' }] },

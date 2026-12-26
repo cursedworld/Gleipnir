@@ -22,6 +22,8 @@ export interface QuestionItem {
 }
 
 export interface StepItem {
+  requirement?: number;
+  paths?: string[];
   title: string;
   status: "pending" | "in_progress" | "done" | "skipped" | "failed";
 }

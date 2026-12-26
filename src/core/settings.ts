@@ -572,7 +572,7 @@ export function taskEffort(choice: ThinkingEffort, task: string, planning = fals
     /архитект|миграц|рефактор|оптимиз|безопасн|отлад|исследуй|проанализ|взаимоблок|причин|регресси|debug|architect|refactor|migrat|deadlock|race condition|security|optim[ia]z|root cause/.test(text)) {
     return "high";
   }
-  if (text.length <= 100 && !/исправ|баг|ошиб|реализ|добав|напиши|создай|почини|fix|bug|implement|build|create|write|error/.test(text)) return "off";
+  if (text.length <= 100 && !/исправ|баг|ошиб|реализ|добав|напиши|создай|почини|fix|bug|implement|build|create|write|error|\b(?:edit|update|remove|change|add|test|run)\b|измени|удали|обнови|проверь|собери|запусти/.test(text)) return "off";
   return "low";
 }
 

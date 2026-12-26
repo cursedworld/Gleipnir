@@ -211,7 +211,31 @@
     "requireRead": "Require a read before each direct edit of an existing file",
     "checkSyntax": "Check syntax with Tree-sitter after saving"
   },
+  "requirements": {
+    "title": "Requirements",
+    "attention": "Needs review",
+    "revision": "Task revision r{{revision}} · Follow-ups {{repairs}}",
+    "unchecked": "Unverified",
+    "verified": "Check passed",
+    "changed": "Edited · needs verification",
+    "stale": "Outdated",
+    "pending": "Running",
+    "failed": "Failed",
+    "ok": "Passed",
+    "unknown": "Unconfirmed",
+    "limited": "Partial list. Check the original request.",
+    "hint": "Actions in this task only. A passing command alone cannot establish every acceptance criterion.",
+    "review": {
+      "requested": "Reviewing changes",
+      "gap": "Issue raised",
+      "clear": "No issues reported",
+      "unavailable": "No result"
+    }
+  },
   "verification": {
+    "empty": "No tests ran. The result is unverified.",
+    "unknown": "Command finished without a recognizable test summary.",
+    "stale": "Files changed during verification. Run checks again.",
     "setting": "Automatic verification",
     "off": "Off",
     "check": "Verify only",

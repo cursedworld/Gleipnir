@@ -22,6 +22,17 @@ export function projectIndex(workspace: string, query: string, rebuild = false) 
   return invoke<IndexReport>("project_index", { workspace, query, rebuild });
 }
 
+// Reuse the same bounded path lookup as the Files tab. Never accept a
+// command from the index, only workspace-relative hints for check discovery.
+export async function relatedChecks(workspace:string, path:string) {
+  const report=await projectIndex(workspace,path);
+  const hit=report.hits.find(row=>workspaceFileKey(workspace,row.path)===workspaceFileKey(workspace,path));
+  const links=hit?.links;
+  if (!links) return [];
+  return [...new Set([...links.importedBy,...links.callers??[],...links.tests??[]])]
+    .filter(p=>p.length<=512 && !/(?:^\/|:|\\|(?:^|\/)\.\.?(?:\/|$))/.test(p)).slice(0,24);
+}
+
 export function formatIndex(report: IndexReport, maxChars: number): string {
   const lines: string[] = [];
   let remaining = maxChars;

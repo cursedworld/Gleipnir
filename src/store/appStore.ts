@@ -16,7 +16,7 @@ import { DataReview } from "../core/dataReview";
 import { openExperience } from "../core/experience";
 import { createCodeTools } from "../core/tools/codeTools";
 import { isTauri } from "@tauri-apps/api/core";
-import { createMapTool, createIndexTool, formatIndex, projectIndex } from "../core/projectIndex";
+import { createMapTool, createIndexTool, formatIndex, projectIndex, relatedChecks } from "../core/projectIndex";
 import { selfReview } from "../core/selfReview";
 import { trackEdits, type TurnActivity } from "../core/activity";
 import { checkpoints } from "../core/checkpoints";
@@ -1451,6 +1451,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         case "intelligence":
           set({phase:ev.phase,streamingText:"",liveTps:0,liveGeneratedTokens:0});
           break;
+        case "requirements": {
+          const id = "requirements-"+userItem.id;
+          set(({activeConversation:chat}) => {
+            const item = {kind:"requirements" as const,id,report:ev.report};
+            const uiItems = chat.uiItems.some(x=>x.id===id)
+              ? chat.uiItems.map(x=>x.id===id ? item : x) : [...chat.uiItems,item];
+            return {activeConversation:{...chat,uiItems}};
+          });
+          break;
+        }
         case "quality-warning":
           if (ev.reason === "unverified") break; // already shown with the answer
           set(({activeConversation:chat}) => ({
@@ -1465,7 +1475,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             activeConversation: { ...chat, uiItems: [...chat.uiItems, {
               kind: "notice", id: makeId("verification"),
               text: i18n.t(`verification.${ev.state}`, { n: ev.count, attempt: ev.attempts, command: ev.command ?? "" }),
-              isError: ["failed", "syntaxFailed", "timeout", "unchanged", "discoveryError", "snapshotError", "saveError", "missingTool", "unavailable"].includes(ev.state),
+              isError: ["failed", "syntaxFailed", "timeout", "unchanged", "discoveryError", "snapshotError", "saveError", "missingTool", "unavailable", "empty", "unknown", "stale"].includes(ev.state),
             }] },
           }));
           break;
@@ -1596,6 +1606,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         hooks: settings.hooks,
         continuing: continuation || !!planItemId,
         intelligence: settings.model.thinkingEffort,
+        selfReview: settings.selfReview,
         dataReview: data && history ? {
           observe: (path, text) => observeInput(data, path, text),
           check: async () => checkpointId ? reviewData(history, checkpointId, data, controller.signal) : [],
@@ -1641,8 +1652,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : settings.model.visionEnabled,
         visionTokensPerImage: settings.model.visionMaxTokens || 512,
         signal: controller.signal,
-        verification: history && settings.verification !== "off" ? {
+        verification: history ? {
           mode: settings.verification,
+          related: settings.smartContext ? path=>relatedChecks(convUpdated.workspacePath,path) : undefined,
           changed: async () => checkpointId ? history.changes(checkpointId) : [],
         } : undefined,
         beforeFirstMutation: async () => {

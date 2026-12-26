@@ -64,7 +64,7 @@ export function createAgentTools(): AgentTool[] {
 
   const updateStepsTool: AgentTool = {
     name: "update_steps",
-    description: "Show a live checklist of 3-12 steps to the user. Always send the full ordered list.",
+    description: "Show a live checklist of 3-12 steps to the user. Send the full list. Associate an original requirement number and relative paths when applicable.",
     readOnly: true,
     planAllowed: true,
     parameters: {
@@ -75,6 +75,8 @@ export function createAgentTools(): AgentTool[] {
           items: {
             type: "object",
             properties: {
+              requirement: { type: "integer", minimum: 1, maximum: 24 },
+              paths: { type: "array", items: { type: "string" }, maxItems: 12 },
               title: { type: "string" },
               status: {
                 type: "string",

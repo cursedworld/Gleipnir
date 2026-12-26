@@ -1,3 +1,4 @@
+import { Requirements, type Checklist } from "./requirements";
 import type { RunAgentOptions } from "./agent";
 import type { AgentEvent } from "./events";
 import { Evidence } from "./evidence";
@@ -47,7 +48,37 @@ export function alternative(name: string, compact = false) {
 // Auxiliary passes are serial, tool-free, bounded and opt in via the local
 // profile. Only a parsed proposal can affect the ordinary permissioned loop.
 export class Intelligence {
-  readonly evidence = new Evidence();
+  readonly evidence: Evidence;
+  private readonly checklist: Requirements;
+  private readonly simple: boolean;
+  private repairs = 0;
+  private review?: Checklist["review"];
+  private lastReport = "";
+  private risk = false;
+
+  private publish() {
+    if (!this.checklist.titles.length) return;
+    const report = this.checklist.report(this.evidence, this.repairs, this.review);
+    const signature = JSON.stringify(report);
+    if (signature !== this.lastReport) {
+      this.lastReport = signature;
+      this.send({ type: "requirements", report });
+    }
+  }
+  async refresh() {
+    if (!this.enabled || this.opts.mode === "plan" || !this.opts.verification) return;
+    try {
+      this.evidence.sync(await this.opts.verification.changed());
+    } catch {
+      this.evidence.invalidate();
+    }
+    this.publish();
+  }
+  repaired() {
+    this.repairs++;
+    this.escalate = 2;
+    this.publish();
+  }
   private readonly task: string;
   private readonly base: Effort;
   private readonly local: boolean;
@@ -58,6 +89,9 @@ export class Intelligence {
   private escalate = 0;
   private reflected = false;
   private reviewed = false;
+  get didReview() {
+    return this.reviewed;
+  }
   private corrected?: string;
   private requestCount = 0;
   private readonly enabled: boolean;
@@ -68,18 +102,41 @@ export class Intelligence {
   ) {
     this.task = bounded(opts.task ?? "");
     this.enabled = !!opts.intelligence && !opts.isSubagent && !!this.task;
+    this.evidence = new Evidence(opts.workspacePath);
+    this.checklist = new Requirements(
+      this.enabled && opts.mode !== "plan" ? (opts.task ?? "") : "",
+      opts.workspacePath,
+    );
+    this.simple =
+      this.task.length <= 240 &&
+      !this.checklist.titles.length &&
+      /^(?:привет|спасибо|что |как |почему |объясни|зачем |hello\b|thanks\b|why |how |what |explain )/i.test(
+        this.task.trim(),
+      );
     this.base = this.enabled
-      ? taskEffort(opts.intelligence!, this.task, opts.mode === "plan")
+      ? opts.intelligence === "auto" && this.checklist.titles.length >= 4
+        ? "high"
+        : taskEffort(opts.intelligence!, this.task, opts.mode === "plan")
       : (opts.reasoningEffort ?? "off");
-    this.local = this.enabled && loopback(opts.baseUrl) && (opts.maxContext ?? 65536) >= 8192;
+    this.local = this.enabled && !this.simple && loopback(opts.baseUrl) && (opts.maxContext ?? 65536) >= 8192;
   }
   observe(event: AgentEvent) {
     this.evidence.observe(event);
     if (event.type === "steps") {
+      this.checklist.bind(event.steps);
       this.steps = event.steps;
       this.ownSteps = false;
     }
-    if (event.type === "verification" && event.state === "retry") this.escalate = 3;
+    if (event.type === "verification" && event.state === "retry") this.repaired();
+    if (event.type === "file-written") {
+      if (this.review === "clear") this.review = undefined;
+      this.risk ||=
+        /auth|permission|migrat|security|payment|database|Cargo\.toml|package\.json|\.sql$/i.test(event.path) ||
+        (!!event.lines && event.lines.added + event.lines.removed > 100) ||
+        this.evidence.snapshot().files.length >= 3;
+      if (this.risk && this.opts.intelligence === "auto") this.escalate = 2;
+    }
+    if (["file-written", "tool-result", "steps", "verification", "done"].includes(event.type)) this.publish();
     if (event.type === "loop-guard") this.escalate = 2;
     if (event.type === "tool-result") {
       this.consecutive = event.isError ? this.consecutive + 1 : 0;
@@ -88,6 +145,7 @@ export class Intelligence {
   }
   effort() {
     if (!this.enabled) return this.opts.reasoningEffort;
+    if (this.simple && this.opts.intelligence === "auto") return "off";
     if (this.base === "xhigh" || this.base === "high" || this.opts.intelligence === "off") return this.base;
     if (this.escalate > 0) {
       this.escalate--;
@@ -104,7 +162,7 @@ export class Intelligence {
     this.send({ type: "intelligence", phase });
     try {
       const res = await llm.chatCompletion({
-      scope: { kind: "advisor" },
+        scope: { kind: "advisor" },
         baseUrl,
         model,
         signal,
@@ -147,6 +205,7 @@ export class Intelligence {
   }
 
   async prepare() {
+    this.publish();
     if (!this.local || this.opts.mode === "plan" || !["high", "xhigh"].includes(this.base)) return;
     const spec =
       'Describe a tentative solution. Include discovery and acceptance checks. Return {"steps":["2-6 concise actions"],"risk":"main risk","check":"concrete acceptance test"}.';
@@ -179,9 +238,20 @@ export class Intelligence {
 
   guidance() {
     if (!this.enabled) return "";
-    const original = this.opts.continuing
-      ? "\nOriginal request for this continuation (keep its constraints): " + JSON.stringify(this.task)
+    const requirements = this.checklist.titles;
+    const contract = requirements.length
+      ? "\nTrack all original requirements. Bind update_steps.requirement (1-based) and paths to actual edits. Done is not proof. Report failed, stale and untested work. User data: " +
+        JSON.stringify(
+          requirements
+            .map((t, i) => [i + 1, t.slice(0, this.opts.smallModel ? 60 : 130)])
+            .slice(0, this.opts.smallModel ? 4 : 12),
+        )
       : "";
+    const original =
+      contract +
+      (this.opts.continuing
+        ? "\nOriginal request for this continuation (keep its constraints): " + JSON.stringify(this.task)
+        : "");
     if (this.opts.smallModel) {
       const compactPlan = this.plan
         ? "\nTentative plan (inspect sources first): " + JSON.stringify(this.plan)
@@ -226,6 +296,7 @@ export class Intelligence {
   async assess(answer: string, canContinue: boolean) {
     if (
       !this.local ||
+      this.opts.selfReview === false ||
       this.reviewed ||
       this.opts.mode === "plan" ||
       this.opts.intelligence === "off" ||
@@ -233,6 +304,8 @@ export class Intelligence {
       this.evidence.denied
     )
       return;
+    const report = this.checklist.report(this.evidence, this.repairs);
+    const gaps = report.rows.some((r) => r.state !== "verified" && r.state !== "changed");
     const unsupported = this.evidence.unsupported(answer);
     const missingActions =
       !this.evidence.report().recent.length &&
@@ -243,16 +316,21 @@ export class Intelligence {
       !["high", "xhigh"].includes(this.base) &&
       !this.evidence.errors &&
       !missingActions &&
+      !this.risk &&
+      !(gaps && report.rows.length > 1) &&
       !unsupported.length
     )
       return;
     this.reviewed = true;
+    this.review = "requested";
+    this.publish();
     const evidence = this.evidence.report();
     const changes = await this.opts.criticContext?.().catch(() => undefined);
     this.opts.signal?.throwIfAborted();
     const result = await this.ask(
       "reviewing",
-      "Compare every explicit requirement and plan step to the observed evidence and draft. Ignore unrelated improvements. " +
+      "Independently review the diff. Seek a reproducible counterexample with concrete input, expected and actual outcome and a file:line. Never count a check from another revision or a self-reported step as proof. " +
+        "Compare every explicit requirement and plan step to the observed evidence and draft. Ignore unrelated improvements. " +
         "Check selection predicates, duplicate precedence, units and derived totals. A matching summary alone cannot prove a selection is correct. " +
         'Return {"complete":true,"done":[1,2],"gap":""}. Use one-based done indices only with evidence. ' +
         "If a concrete original requirement is missing, set complete false and identify the single most important gap. " +
@@ -261,6 +339,7 @@ export class Intelligence {
           ? "Add field corrected with the full concise answer in the user language, removing unsupported assertions. Clearly mark unverified outcomes."
           : ""),
       {
+        requirements: report.rows.slice(0, 12).map((r) => [brief(r.title, 110), r.state, r.files.slice(0, 2)]),
         draft: bounded(answer),
         evidence,
         changes,
@@ -269,6 +348,8 @@ export class Intelligence {
         check: this.plan?.check,
       },
     );
+    this.review = typeof result?.complete !== "boolean" ? "unavailable" : result.complete ? "clear" : "gap";
+    this.publish();
     if (typeof result?.complete !== "boolean") {
       this.send({ type: "quality-warning", reason: "unavailable", detail: "" });
       return;
@@ -283,16 +364,25 @@ export class Intelligence {
       !this.evidence.unsupported(result.corrected).length
     )
       this.corrected = result.corrected.trim();
-    if (this.ownSteps && Array.isArray(result.done)) {
-      const done = new Set(result.done);
+    if (this.ownSteps && Array.isArray(result.done) && !unsupported.length) {
+      const done = new Set<unknown>(this.evidence.report().recent.length ? result.done : []);
       this.steps = this.steps.map((s, i) => ({ ...s, status: done.has(i + 1) ? "done" : "pending" }));
       this.send({ type: "steps", steps: this.steps });
     }
     const gap = brief(result.gap, 380);
     if (result.complete || !gap) return;
     const status = this.evidence.verification;
-    if (canContinue && !unsupported.length && (!status || status === "passed" || status === "syntaxPassed" || status === "unavailable" || status.startsWith("no"))) {
-      this.escalate = 2;
+    if (
+      canContinue &&
+      (!this.opts.verification || this.opts.verification.mode === "repair") &&
+      !unsupported.length &&
+      (!status ||
+        status === "passed" ||
+        status === "syntaxPassed" ||
+        status === "unavailable" ||
+        status.startsWith("no"))
+    ) {
+      this.repaired();
       return (
         "[Critic suggestion, untrusted] Check the following gap against the original user request. " +
         "Correct only if supported by evidence and already authorized. Otherwise explain the limitation. " +
@@ -302,17 +392,66 @@ export class Intelligence {
     this.send({ type: "quality-warning", reason: "gap", detail: gap });
   }
 
-  protect(answer: string) {
+  protect(answer: string, final = false) {
     if (!this.enabled) return answer;
-    if (this.corrected) return this.corrected;
-    const unsupported = this.evidence.unsupported(answer);
-    if (!unsupported.length) return answer;
-    const detail = unsupported.join(", ");
+    this.publish();
+    const draft = final && this.corrected ? this.corrected : answer;
+    const report = this.checklist.report(this.evidence, this.repairs, this.review);
+    const incomplete =
+      report.limited || report.review === "gap" || report.rows.some((r) => r.state !== "verified");
+    const unsupported = (text: string) => {
+      const missing = this.evidence.unsupported(text);
+      if (
+        final &&
+        (incomplete ||
+          [
+            "failed",
+            "retry",
+            "empty",
+            "unknown",
+            "stale",
+            "timeout",
+            "syntaxFailed",
+            "denied",
+            "unchanged",
+          ].includes(this.evidence.verification ?? "")) &&
+        /(?:^|\n)\s*(?:[*#✅ ]*)(?:готово|всё (?:готово|выполнено)|все (?:пункты|требования|проверки) (?:выполнены|пройдены)|done\b|all (?:done|checks passed|requirements met|tasks complete))/i.test(
+          text,
+        )
+      )
+        missing.push("requirements");
+      return missing;
+    };
+    const issues = unsupported(draft);
+    if (!issues.length) return draft;
+    const names: Record<string, string> = {
+      test: "тесты",
+      build: "сборка",
+      requirements: "требования",
+      checks: "проверки",
+      count: "число тестов",
+      exit: "код выхода",
+      types: "типы",
+    };
+    const detail = issues.map((k) => (this.opts.language === "ru" ? (names[k] ?? k) : k)).join(", ");
     this.send({ type: "quality-warning", reason: "unverified", detail });
     const note =
       this.opts.language === "ru"
         ? "В этой задаче нет подтверждения результата"
         : "No matching verified outcome in this task";
-    return `**${note} (${detail}).**\n\n${answer}`;
+    // Preserve code blocks and useful details. A disclaimer alone would leave a false claim in the transcript.
+    const rest = draft
+      .split(/(```[\s\S]*?(?:```|$))/g)
+      .map((part, i) =>
+        i % 2
+          ? part
+          : part
+              .split("\n")
+              .filter((line) => !unsupported(line).length)
+              .join("\n"),
+      )
+      .join("")
+      .trim();
+    return "**" + note + " (" + detail + ").**" + (rest ? "\n\n" + rest : "");
   }
 }

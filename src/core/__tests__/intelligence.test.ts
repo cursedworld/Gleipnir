@@ -33,7 +33,7 @@ function mock(
       throw new Error("not found");
     },
     shellStart: shell,
-    shellStatus: async () => ({ running: false, exit_code: 0, output: "ok" }),
+    shellStatus: async () => ({ running: false, exit_code: 0, output: "1 passed" }),
     onShellExit: async () => () => {},
   } as unknown as HostBridge;
   const llm = {
@@ -86,7 +86,7 @@ describe("offline quality scenarios", () => {
     expect(m.calls[3].reasoningEffort).toBe("xhigh");
     expect(m.calls[4].messages[1].content).toContain('"count":1');
     expect(m.events.filter((e) => e.type === "steps").pop()).toMatchObject({
-      steps: [{ status: "done" }, { status: "done" }, { status: "done" }],
+      steps: [{ status: "pending" }, { status: "pending" }, { status: "pending" }],
     });
     expect(m.shell).not.toHaveBeenCalled();
   });
@@ -222,7 +222,7 @@ describe("command evidence", () => {
     command("npm test", "TaskId: job\nStatus: running");
     command("", "TaskId: fake\nRunning: false\nExit code: 0\n", false, "fake");
     expect(e.unsupported("Tests passed")).toEqual(["test"]);
-    command("", "TaskId: job\nRunning: false\nExit code: 0\n", false, "job");
+    command("", "TaskId: job\nRunning: false\nExit code: 0\n1 passed", false, "job");
     expect(e.unsupported("Тесты прошли")).toEqual([]);
     expect(e.unsupported("900 tests passed")).toContain("count");
     command("npm test", "Exit code: 0\nTests 23 passed");
@@ -251,4 +251,29 @@ describe("command evidence", () => {
     expect(data.excerpts.map((f) => f.path)).toEqual(["code.ts"]);
     expect(JSON.stringify(data)).not.toContain("never-show");
   });
+});
+
+it("runs an independent diff critic for a risky edit and elevates automatic effort",async()=>{
+  const bridge={
+    fsWriteText:async()=>{},fsStat:async()=>({exists:false,is_file:false}),
+  } as unknown as HostBridge;
+  const edit=tool("write_file",{Path:"auth.ts",Content:"changed"});
+  const m=mock("auto",[edit,"Changed",yes],{
+    bridge,task:"Edit auth.ts",criticContext:async()=>({excerpts:[{path:"auth.ts",before:"old",after:"changed"}]}),
+  });
+  await m.run();
+  expect(m.calls.map(c=>c.reasoningEffort)).toEqual(["low","high","off"]);
+  expect(m.calls[2].tools).toBeUndefined();
+  expect(m.calls[2].messages[0].content).toContain("counterexample");
+  expect(m.calls[2].messages[1].content).toContain("auth.ts");
+  expect(m.events).toContainEqual(expect.objectContaining({type:"requirements",report:expect.objectContaining({review:"clear"})}));
+  const noReview=mock("auto",[edit,"Changed"],{bridge,task:"Edit auth.ts",selfReview:false});
+  await noReview.run();
+  expect(noReview.calls).toHaveLength(2);
+});
+it("avoids advisor passes even on a high-effort profile for a simple question",async()=>{
+  const m=mock("high",["A command"],{task:"Что такое git status?"});
+  await m.run();
+  expect(m.calls).toHaveLength(1);
+  expect(m.events.some(e=>e.type==="requirements")).toBe(false);
 });
