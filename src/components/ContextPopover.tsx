@@ -132,7 +132,15 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
       </div>
 
       {selection && (selection.files > 0 || selection.saved > 0) && (
-        <div className="notice-bar">{t("context.selection", selection)}</div>
+        <div className="notice-bar">
+          {t("context.selection", selection)}
+          {selection.fragments?.map((row, i) => (
+            <details key={i} style={{ marginTop: 6, overflowWrap: "anywhere" }}>
+              <summary style={{ cursor: "pointer" }}>≈{row.tokens} · {row.text.split(" — ")[0].replace(/\[(path|symbol|hub|name|test|caller|import)\]$/, (_, reason) => "· " + t("context.indexReason." + reason))}</summary>
+              <code>{row.text}</code>
+            </details>
+          ))}
+        </div>
       )}
       <div className="ctx-pop-summary">
         <span className="ctx-pop-used">{Math.round(breakdown.usedPct)}% {t("context.used")}</span>

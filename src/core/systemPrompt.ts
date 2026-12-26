@@ -119,5 +119,6 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
     );
   }
 
+  sections.push("Verify paths and symbols from files, dependencies from manifests. Check callers and tests via project_search or search_text before API edits. Never claim unrun checks.");
   return sections.join("\n\n");
 }

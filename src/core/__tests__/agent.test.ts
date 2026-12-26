@@ -1202,3 +1202,27 @@ it("preserves final-step answer when a detached job exits mid-stream and keeps r
   expect(res.finalText).toBe("parent done");
   expect(seenEvents).toContain("subagent-start");
 });
+
+it("preserves requirements, pending steps and check references across two lossy summaries", async () => {
+  const {llm} = createScriptedLlm([{content:"short"},{content:"short again"}]);
+  const terms = ["Keep the public API", "No new dependencies", "Check Windows and Linux"];
+  let history:ChatMessage[] = [
+    {role:"system",content:"test"},
+    {role:"user",content:terms.join(". ")},
+    {role:"assistant",content:"",tool_calls:[
+      {id:"p",type:"function",function:{name:"update_steps",arguments:'{"pending":"check docs"}'}},
+      {id:"test17",type:"function",function:{name:"run_command",arguments:"{}"}},
+    ]},
+    {role:"tool",tool_call_id:"p",content:"ok"},
+    {role:"tool",tool_call_id:"test17",content:"failed"},
+  ];
+  for (let i=0;i<2;i++) {
+    history.push({role:"user",content:"extra"}, {role:"assistant",content:"working"},
+      {role:"user",content:"continue"}, {role:"assistant",content:"ok"});
+    const result = await compactMessagesIfNeeded(history,{llm,model:"fake",baseUrl:"http://fake",
+      maxContext:8192,force:true,keepTail:2});
+    expect(result.compacted).toBe(true);
+    history=result.messages;
+    for(const requirement of [...terms,"check docs","test17","failed"]) expect(history[1].content).toContain(requirement);
+  }
+});

@@ -689,7 +689,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         estimatedContextTokens: preStepTokens,
       });
 
+      const reserve = Math.min(4096, Math.floor(maxContext / 6));
+      const tight = preStepTokens >= maxContext - reserve;
       const compacted = await compactMessagesIfNeeded(messages, {
+        force: tight && opts.autoCompactEnabled !== false,
         usageWorker: opts.usageWorker,
         maxContext,
         baseUrl: opts.baseUrl,
@@ -701,7 +704,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         currentTokensOverride: preStepTokens,
         // A few large tool calls can exhaust a small context before its
         // default eight-message tail is eligible for compaction.
-        keepTail: preStepTokens >= maxContext - 1024 ? 2 : opts.smallModel ? 4 : undefined,
+        keepTail: tight || preStepTokens >= maxContext - 1024 ? 2 : opts.smallModel ? 4 : undefined,
         toolSchemaTokens,
         visionTokensPerImage,
         onBeforeCompact: (beforeTokens) =>
@@ -730,7 +733,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
       const request = compacted.compacted ? select(messages) : projected;
       const heuristicBeforeCall = request.used;
-      emit({ type: "context-selection", saved: request.saved, files: request.files });
+      emit({ type: "context-selection", saved: request.saved, files: request.files,
+        fragments: opts.projectContext?.split("\n").slice(0, request.files)
+          .map(text => ({ text, tokens: estimateTokens(text) })) });
       const baseContextTokens = getCalibratedContextTokens(messages, request.used);
       const hardReserve = Math.min(768, Math.floor(maxContext * 0.12));
       if ((maxContext >= 8192 || opts.smallModel) && baseContextTokens >= maxContext - hardReserve) {
@@ -995,7 +1000,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
                 ((tc.name === "background_task" && normalizedArgs.Action === "status") ||
                  (tc.name === "manage_task" && ["status", "list"].includes(String(normalizedArgs.Action))));
               const norm = normalizeToolOutput(rawResult);
-              output = truncateToolResult(norm.text, toolResultCap);
+              const room = Math.max(800, Math.floor((maxContext - baseContextTokens - reserve) * 2 / Math.max(1, res.toolCalls.length)));
+              output = truncateToolResult(norm.text, Math.min(toolResultCap, room));
               toolImages = norm.images;
               // These tools also report failures as plain text rather than exceptions.
               if (tc.name === "manage_task") {

@@ -87,7 +87,7 @@ export interface ConversationData {
   recovery?: { pendingTool?: string; checkpointId?: string };
   lastCompactedAt?: number;
   lastContextTokens?: number;
-  selection?: { saved: number; files: number };
+  selection?: { saved: number; files: number; fragments?: { text: string; tokens: number }[] };
   pinnedMemory?: string;
   messages: ChatMessage[];
   uiItems: UiTimelineItem[];

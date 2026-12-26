@@ -263,10 +263,10 @@ const WorkspaceFiles: React.FC<{ workspacePath: string }> = ({ workspacePath }) 
             {mapOpen ? index?.hits.length ? index.hits.map(hit => (
               <div key={hit.path} className="map-entry">
                 <button onClick={() => void openFile(resolveWorkspacePath(workspacePath, hit.path))}>{hit.path}</button>
-                {(["imports", "importedBy"] as const).map(kind => hit.links?.[kind].length ? (
+                {(["callers", "tests", "calls", "imports", "importedBy"] as const).map(kind => hit.links?.[kind]?.length ? (
                   <details key={kind} open={!!query.trim()}>
-                    <summary>{t(`files.${kind}`)} · {hit.links[kind].length}</summary>
-                    {hit.links[kind].map(path => <button key={path} title={path} onClick={() => setQuery(path)}>{path}</button>)}
+                    <summary>{t(`files.${kind}`)} · {hit.links[kind]!.length}</summary>
+                    {hit.links[kind]!.map(path => <button key={path} title={path} onClick={() => setQuery(path)}>{path}</button>)}
                   </details>
                 ) : null)}
               </div>

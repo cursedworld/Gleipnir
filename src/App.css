@@ -1261,6 +1261,8 @@ body,
   bottom: calc(100% + 10px);
   right: 0;
   width: 344px;
+  max-height: min(65vh, 640px);
+  overflow-y: auto;
   max-width: calc(100vw - 32px);
   background: #1c1c20;
   border: 1px solid #303038;

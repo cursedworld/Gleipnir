@@ -1,3 +1,4 @@
+import { ModelDiagnostics } from "./ModelDiagnostics";
 import { CpuFields, CpuPerformance } from "./CpuPerformance";
 import { linux } from "../core/platform";
 import { cpuThreadLimit, cpuLabel, cpuThreads, type CpuInfo, type CpuOptions } from "../core/cpu";
@@ -289,6 +290,7 @@ export const ModelTab: React.FC = () => {
             onClick={() => void runAction("switch", () => switchEngine(alternate.id))}>
             {t(modelStatus.state === "ready" ? "basalt.restartWith" : "basalt.switch")} → {alternate.name}
           </button>}
+        <ModelDiagnostics key={[activeModelId, modelSettings.baseUrl, modelSettings.maxContext, modelSettings.modelIdOverride].join("|")} />
         {!linux && <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />}
         {modelSettings.provider==="cpu" && <div className="muted" style={{overflowWrap:"anywhere"}}>
           {hardware && <>{t("cpu.hardware",{...hardware})} · {cpuLabel(hardware)}<br/></>}

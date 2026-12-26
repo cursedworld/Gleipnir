@@ -13,9 +13,9 @@ function resolveCleanPath(workspacePath: string, rawPath: string): string {
   return workspacePath.includes("\\") ? clean.replace(/\//g, "\\") : clean;
 }
 
-async function writeTracked(ctx: ToolContext, path: string, content: string, overwrite: boolean, append: boolean) {
+async function writeTracked(ctx: ToolContext, path: string, content: string, overwrite: boolean, append: boolean, expected?: string) {
   let lines: LineStats | undefined;
-  await ctx.bridge.fsWriteText(path, content, overwrite, append, overwrite && !append, stats => { lines = stats; });
+  await ctx.bridge.fsWriteText(path, content, overwrite, append, overwrite && !append, stats => { lines = stats; }, expected);
   ctx.emitEvent?.({ type: "file-written", path, lines });
 }
 
@@ -176,7 +176,16 @@ export function createFsTools(): AgentTool[] {
       }
       const start = typeof args.StartLine === "number" ? args.StartLine : 1;
       const end = typeof args.EndLine === "number" ? args.EndLine : undefined;
-      const res = start===1 && end===undefined ? await ctx.bridge.fsReadText(fullPath) : await ctx.bridge.fsReadText(fullPath, start, end);
+      const res = await (start === 1 && end === undefined
+        ? ctx.bridge.fsReadText(fullPath) : ctx.bridge.fsReadText(fullPath, start, end)).catch(async error => {
+        const name = fullPath.split(/[\\/]/).pop() ?? "";
+        if (ctx.workspacePath && /^[\p{L}\d_. -]{1,150}$/u.test(name) && !/^\.+$/.test(name) &&
+            /not found|no such file|cannot find|os error [23]\b|ENOENT|не удается найти/i.test(String(error))) {
+          const files = await ctx.bridge.findFiles(ctx.workspacePath, "**/" + name, 5).catch(() => []);
+          if (files.length) throw Error(String(error) + "\nPossible paths (verify before use): " + JSON.stringify(files));
+        }
+        throw error;
+      });
       if (start === 1 && end === undefined) ctx.observeRead?.(fullPath, res.content, res.has_bom);
       const lines = res.content ? res.content.split("\n") : [];
       const numbered = lines.map((l, i) => `${start + i}: ${l}`).join("\n");
@@ -286,7 +295,7 @@ export function createFsTools(): AgentTool[] {
         return `Error editing ${fullPath}: ${applied.error}`;
       }
 
-      await writeTracked(ctx, fullPath, (has_bom ? "\uFEFF" : "") + applied.content, true, false);
+      await writeTracked(ctx, fullPath, (has_bom ? "\uFEFF" : "") + applied.content, true, false, (has_bom ? "\uFEFF" : "") + original);
       return `Applied ${applied.count} edit(s) to ${fullPath}.`;
     },
   };

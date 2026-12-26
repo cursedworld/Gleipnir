@@ -2,7 +2,7 @@ use ignore::WalkBuilder;
 use regex::Regex;
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -26,6 +26,7 @@ struct Symbol {
 
 struct Entry {
     seen: bool,
+    calls: BTreeSet<String>,
     lower_path: String,
     modified: Option<SystemTime>,
     size: u64,
@@ -39,6 +40,10 @@ struct Index {
     root: PathBuf,
     files: BTreeMap<String, Entry>,
     graph: BTreeMap<String, Links>,
+    definitions: BTreeMap<String, BTreeSet<String>>,
+    references: BTreeMap<String, BTreeSet<String>>,
+    #[cfg(test)]
+    baseline: bool,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -46,6 +51,9 @@ struct Index {
 struct Links {
     imports: Vec<String>,
     imported_by: Vec<String>,
+    callers: Vec<String>,
+    calls: Vec<String>,
+    tests: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -60,6 +68,7 @@ pub struct Report {
 
 #[derive(Serialize)]
 struct Hit {
+    reason: &'static str,
     path: String,
     links: Links,
     symbols: Vec<Symbol>,
@@ -239,6 +248,76 @@ fn package_hints(text: &str) -> Option<PackageHints> {
     })
 }
 
+static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\w$]+)\s*\(").unwrap());
+
+fn call_names(text: &str, symbols: &[Symbol]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.len() > 2048
+            || ["//", "#", "/*"]
+                .iter()
+                .any(|s| line.trim_start().starts_with(s))
+        {
+            continue;
+        }
+        for m in CALL.captures_iter(line) {
+            let n = &m[1];
+            if n.len() > 120
+                || matches!(
+                    n,
+                    "if" | "while"
+                        | "for"
+                        | "catch"
+                        | "function"
+                        | "switch"
+                        | "return"
+                        | "match"
+                        | "assert"
+                        | "test"
+                        | "it"
+                )
+                || symbols.iter().any(|s| s.line == i + 1 && s.name == n)
+            {
+                continue;
+            }
+            names.insert(n.to_lowercase());
+            if names.len() > 128 {
+                return names;
+            }
+        }
+    }
+    names
+}
+
+fn is_test(path: &str) -> bool {
+    let p = path.to_lowercase();
+    p.split('/').any(|s| {
+        matches!(s, "tests" | "test" | "__tests__")
+            || s.starts_with("test_")
+            || [".spec.", ".test.", "_test.", "tests.", "test.java"]
+                .iter()
+                .any(|part| s.contains(part))
+    })
+}
+
+fn update_names(
+    map: &mut BTreeMap<String, BTreeSet<String>>,
+    names: impl Iterator<Item = String>,
+    file: &str,
+    add: bool,
+) {
+    for name in names {
+        if add {
+            map.entry(name).or_default().insert(file.to_owned());
+        } else if let Some(paths) = map.get_mut(&name) {
+            paths.remove(file);
+            if paths.is_empty() {
+                map.remove(&name);
+            }
+        }
+    }
+}
+
 impl Index {
     fn environment(&self) -> Vec<String> {
         let mut hints = Vec::new();
@@ -385,20 +464,69 @@ impl Index {
         None
     }
 
-    fn refresh_links(&mut self) {
-        let mut graph = BTreeMap::<String, Links>::new();
-        for (path, entry) in &self.files {
+    fn index_names(&mut self, path: &str, add: bool) {
+        if let Some(file) = self.files.get(path) {
+            update_names(
+                &mut self.definitions,
+                file.symbols
+                    .iter()
+                    .filter(|s| !s.dependency)
+                    .map(|s| s.name.to_lowercase()),
+                path,
+                add,
+            );
+            update_names(&mut self.references, file.calls.iter().cloned(), path, add);
+        }
+    }
+
+    fn refresh_links(&mut self, mut changed: BTreeSet<String>, topology: &BTreeSet<String>) {
+        // A new or removed module may change resolution of unchanged imports.
+        // Re-evaluate those specifiers, including directory indexes and Rust parents.
+        if !topology.is_empty() {
+            let names: BTreeSet<_> = topology
+                .iter()
+                .flat_map(|p| p.split('/'))
+                .flat_map(|p| p.split('.'))
+                .collect();
+            for (path, entry) in &self.files {
+                if !changed.contains(path)
+                    && entry.symbols.iter().any(|s| {
+                        s.dependency
+                            && s.name
+                                .split(['/', ':', '.'])
+                                .any(|n| !n.is_empty() && names.contains(n))
+                    })
+                {
+                    changed.insert(path.clone());
+                }
+            }
+        }
+        for path in changed {
+            let previous = self
+                .graph
+                .get_mut(&path)
+                .map(|l| std::mem::take(&mut l.imports))
+                .unwrap_or_default();
+            for dest in previous {
+                if let Some(l) = self.graph.get_mut(&dest) {
+                    l.imported_by.retain(|p| p != &path);
+                }
+            }
+            let Some(entry) = self.files.get(&path) else {
+                self.graph.remove(&path);
+                continue;
+            };
             for import in entry.symbols.iter().filter(|s| s.dependency).take(48) {
-                let Some(target) = self.dependency(path, &import.name) else {
+                let Some(target) = self.dependency(&path, &import.name) else {
                     continue;
                 };
-                if target == *path {
+                if target == path {
                     continue;
                 }
-                let imports = &mut graph.entry(path.clone()).or_default().imports;
+                let imports = &mut self.graph.entry(path.clone()).or_default().imports;
                 if !imports.contains(&target) {
                     imports.push(target.clone());
-                    graph
+                    self.graph
                         .entry(target)
                         .or_default()
                         .imported_by
@@ -406,7 +534,60 @@ impl Index {
                 }
             }
         }
-        self.graph = graph;
+        self.graph
+            .retain(|_, v| !v.imports.is_empty() || !v.imported_by.is_empty());
+    }
+
+    fn impact(&self, path: &str, file: &Entry) -> Links {
+        let mut links = Links::default();
+        if let Some(base) = self.graph.get(path) {
+            links.imports.extend(base.imports.iter().take(24).cloned());
+            links
+                .imported_by
+                .extend(base.imported_by.iter().take(24).cloned());
+        }
+        // Only resolve ambiguous names when the caller actually imports the module.
+        for symbol in file.symbols.iter().filter(|s| !s.dependency) {
+            let name = symbol.name.to_lowercase();
+            let unique = self.definitions.get(&name).is_some_and(|p| p.len() == 1);
+            for p in self.references.get(&name).into_iter().flatten().take(256) {
+                if p != path
+                    && (unique
+                        || self
+                            .graph
+                            .get(p)
+                            .is_some_and(|l| l.imports.iter().any(|d| d == path)))
+                    && !links.callers.contains(p)
+                    && links.callers.len() < 24
+                {
+                    links.callers.push(p.clone());
+                }
+            }
+        }
+        for name in &file.calls {
+            if let Some(defs) = self.definitions.get(name) {
+                for p in defs.iter().take(64) {
+                    if p != path
+                        && (defs.len() == 1 || links.imports.contains(p))
+                        && links.calls.len() < 24
+                        && !links.calls.contains(p)
+                    {
+                        links.calls.push(p.clone());
+                    }
+                }
+            }
+        }
+        links.tests = links
+            .callers
+            .iter()
+            .chain(&links.imported_by)
+            .filter(|p| is_test(p))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(12)
+            .collect();
+        links
     }
 
     fn query(&mut self, workspace: &Path, query: &str, rebuild: bool) -> Result<Report, String> {
@@ -417,6 +598,8 @@ impl Index {
         if rebuild || self.root != root {
             self.files.clear();
             self.graph.clear();
+            self.references.clear();
+            self.definitions.clear();
             self.root = root.clone();
         }
         // Keep the tree and normalized search keys across queries. Always walk
@@ -424,6 +607,8 @@ impl Index {
         for entry in self.files.values_mut() {
             entry.seen = false;
         }
+        let mut changed = BTreeSet::new();
+        let mut topology = BTreeSet::new();
         let mut visible = 0;
         let mut bytes = 0;
         let mut scanned = 0;
@@ -519,7 +704,16 @@ impl Index {
             }
             scanned += 1;
             let mut symbols = extract(text.trim_start_matches('\u{feff}'));
-            let truncated = symbols.len() > SYMBOL_LIMIT;
+            let mut calls = call_names(&text, &symbols);
+            let truncated = symbols.len() > SYMBOL_LIMIT || calls.len() > 128;
+            if calls.len() > 128 {
+                calls.pop_last();
+            }
+            changed.insert(path.clone());
+            if !self.files.contains_key(&path) {
+                topology.insert(path.clone());
+            }
+            self.index_names(&path, false);
             symbols.truncate(SYMBOL_LIMIT);
             let package = if path == "package.json" {
                 package_hints(&text)
@@ -532,6 +726,7 @@ impl Index {
                 path,
                 Entry {
                     seen: true,
+                    calls,
                     lower_path,
                     package,
                     truncated,
@@ -541,10 +736,23 @@ impl Index {
                 },
             );
         }
-        let previous = self.files.len();
-        self.files.retain(|_, file| file.seen);
-        if scanned > 0 || previous != self.files.len() {
-            self.refresh_links();
+        for path in &changed {
+            self.index_names(path, true);
+        }
+        for path in self
+            .files
+            .iter()
+            .filter(|(_, f)| !f.seen)
+            .map(|(p, _)| p.clone())
+            .collect::<Vec<_>>()
+        {
+            self.index_names(&path, false);
+            self.files.remove(&path);
+            topology.insert(path.clone());
+            changed.insert(path);
+        }
+        if !changed.is_empty() {
+            self.refresh_links(changed, &topology);
         }
         let mut terms = Vec::new();
         let input = query
@@ -629,6 +837,20 @@ impl Index {
                 terms.push(alias);
             }
         }
+        // Resolve the target set once. Avoid scanning every imported file's
+        // declarations again for each consumer.
+        let mut targets: BTreeSet<&String> = terms
+            .iter()
+            .filter_map(|term| self.definitions.get(*term))
+            .flatten()
+            .collect();
+        let mut path_callers = BTreeSet::new();
+        for (path, entry) in &self.files {
+            if entry.lower_path == input {
+                targets.insert(path);
+                path_callers.extend(self.impact(path, entry).callers);
+            }
+        }
         let mut ranked = Vec::new();
         let mut symbols = 0;
         for (path, file) in &self.files {
@@ -637,7 +859,11 @@ impl Index {
             let links = self.graph.get(path);
             let lower = &file.lower_path;
             // A literal path can consist entirely of ignored terms (src/a.ts).
-            if terms.is_empty() && lower != input && (!input.is_empty() || links.is_none()) {
+            if terms.is_empty()
+                && lower != input
+                && targets.is_empty()
+                && (!input.is_empty() || links.is_none())
+            {
                 continue;
             }
             let stem = Path::new(lower)
@@ -685,6 +911,41 @@ impl Index {
             }
             matches.sort_by_key(|(w, _)| std::cmp::Reverse(*w));
             score += matches.iter().take(3).map(|(w, _)| *w).sum::<i32>();
+            let mut reason = if lower == input {
+                "path"
+            } else if !matches.is_empty() {
+                "symbol"
+            } else if input.is_empty() {
+                "hub"
+            } else {
+                "name"
+            };
+            #[cfg(test)]
+            let baseline = self.baseline;
+            #[cfg(not(test))]
+            let baseline = false;
+            if !baseline && !input.is_empty() {
+                let caller =
+                    path_callers.contains(path) || terms.iter().any(|t| file.calls.contains(*t));
+                let imports = links.is_some_and(|l| l.imports.iter().any(|p| targets.contains(p)));
+                if (caller || imports) && lower != input {
+                    let test = is_test(path);
+                    score += if test {
+                        38
+                    } else if caller {
+                        32
+                    } else {
+                        20
+                    };
+                    reason = if test {
+                        "test"
+                    } else if caller {
+                        "caller"
+                    } else {
+                        "import"
+                    };
+                }
+            }
             if score == 0 {
                 continue;
             }
@@ -702,6 +963,7 @@ impl Index {
             ranked.push((
                 score,
                 Hit {
+                    reason,
                     path: path.clone(),
                     links: Links::default(),
                     symbols: selected,
@@ -719,10 +981,7 @@ impl Index {
                 .into_iter()
                 .take(20)
                 .map(|(_, mut h)| {
-                    if let Some(links) = self.graph.get(&h.path) {
-                        h.links.imports = links.imports.iter().take(24).cloned().collect();
-                        h.links.imported_by = links.imported_by.iter().take(24).cloned().collect();
-                    }
+                    h.links = self.impact(&h.path, &self.files[&h.path]);
                     h
                 })
                 .collect(),
@@ -749,6 +1008,106 @@ pub async fn project_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn benchmark_30_api_changes_at_equal_path_budget() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        for dir in ["src", "tests", "client"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let mut cases = Vec::new();
+        for i in 10..40 {
+            let name = format!("calculate{i}");
+            let (ext, decl, call) = match i % 3 {
+                0 => (
+                    "ts",
+                    format!("export function {name}() {{ return 1; }}"),
+                    format!("const value = {name}();"),
+                ),
+                1 => (
+                    "py",
+                    format!("def {name}():\n    return 1"),
+                    format!("value = {name}()"),
+                ),
+                _ => (
+                    "rs",
+                    format!("pub fn {name}() -> i32 {{ 1 }}"),
+                    format!("fn run() {{ let _ = {name}(); }}"),
+                ),
+            };
+            let paths = [
+                format!("src/unit{i}.{ext}"),
+                format!("client/user{i}.{ext}"),
+                format!("tests/check{i}.{ext}"),
+            ];
+            for (path, text) in paths.iter().zip([&decl, &call, &call]) {
+                fs::write(root.join(path), text).unwrap();
+            }
+            cases.push((name, paths));
+        }
+        let mut index = Index::default();
+        let mut scores = [0, 0];
+        for (score, baseline) in scores.iter_mut().zip([true, false]) {
+            index.baseline = baseline;
+            for (query, labels) in &cases {
+                let report = index.query(&root, query, false).unwrap();
+                let mut bytes = 256;
+                for hit in report.hits.iter().take(8) {
+                    let cost = hit.path.len() + 1;
+                    if cost > bytes {
+                        break;
+                    }
+                    bytes -= cost;
+                    *score += usize::from(labels.contains(&hit.path));
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+        println!(
+            "Top 8 with 256 bytes of paths: 0.16 ranking {}/90, current {}/90",
+            scores[0], scores[1]
+        );
+        assert!(scores[1] > scores[0]);
+        assert_eq!(scores[1], 90);
+    }
+
+    #[test]
+    fn callers_follow_rename_and_revert() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("api.ts"), "export function fetchItems() {}").unwrap();
+        let file = root.join("user.ts");
+        let moved = root.join("new.ts");
+        fs::write(&file, "const rows = fetchItems();").unwrap();
+        let mut index = Index::default();
+        assert!(
+            index
+                .query(&root, "api.ts", false)
+                .unwrap()
+                .hits
+                .iter()
+                .any(|hit| hit.path == "user.ts" && hit.reason == "caller")
+        );
+        let mut callers = || {
+            index
+                .query(&root, "fetchItems", false)
+                .unwrap()
+                .hits
+                .into_iter()
+                .find(|h| h.path == "api.ts")
+                .unwrap()
+                .links
+                .callers
+        };
+        assert_eq!(callers(), ["user.ts"]);
+        fs::rename(file, &moved).unwrap();
+        assert_eq!(callers(), ["new.ts"]);
+        fs::write(&moved, "const rows = [];").unwrap();
+        assert!(callers().is_empty());
+        fs::write(&moved, "const rows = fetchItems();").unwrap();
+        assert_eq!(callers(), ["new.ts"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn incremental_search_respects_boundaries_and_invalidates_changes() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

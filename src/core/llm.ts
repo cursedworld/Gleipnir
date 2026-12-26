@@ -3,6 +3,21 @@ import type { HostBridge } from "./bridge";
 import type { ThinkingEffort } from "./settings";
 import { extractFallbackToolCalls, type ParsedToolCall } from "./toolParse";
 
+export function retryDelay(value:string|null, status:number):number|null {
+  if (!value) return status===429 ? 1500 : 500;
+  const ms=/^\d+$/.test(value) ? Number(value)*1000 : Date.parse(value)-Date.now();
+  return Number.isFinite(ms) && ms<=15000 ? Math.max(0,ms) : null;
+}
+
+function waitForRetry(ms:number, signal?:AbortSignal) {
+  return new Promise<void>((resolve,reject)=>{
+    signal?.throwIfAborted();
+    const abort=()=>{ clearTimeout(timer); reject(signal?.reason); };
+    const timer=setTimeout(()=>{ signal?.removeEventListener("abort",abort); resolve(); },ms);
+    signal?.addEventListener("abort",abort,{once:true});
+  });
+}
+
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
 export type ChatContentPart =
@@ -141,6 +156,7 @@ export function requestHistory(messages: ChatMessage[]): ChatMessage[] {
     }
 
     const normalized: ChatMessage = { ...m, content: m.content ?? "" };
+    if (normalized.name === "gleipnir_summary") delete normalized.name;
     const prev = out[out.length - 1];
     if (normalized.role === "user" && prev?.role === "user") {
       out[out.length - 1] = {
@@ -434,7 +450,7 @@ export function processSseDataLine(
         idx = tc.id && currentAtIdx?.explicitId && currentAtIdx.id !== tc.id ? nextFree() : tc.index;
       } else if (tc.id) {
         idx = acc.toolCallsByIndex.has(position) ? nextFree() : position;
-      } else if (position === 0 && acc.lastToolIndex !== undefined && acc.toolCallsByIndex.has(acc.lastToolIndex)) {
+      } else if (delta.tool_calls.length === 1 && position === 0 && acc.lastToolIndex !== undefined && acc.toolCallsByIndex.has(acc.lastToolIndex)) {
         idx = acc.lastToolIndex;
       } else {
         idx = position;
@@ -499,6 +515,7 @@ export class LlmClient {
     isVisionRetry: boolean,
     report?: (response:LlmResponse) => void,
     requestUsage = this.includeUsage,
+    retries = 1,
   ): Promise<LlmResponse> {
     const url = `${opts.baseUrl.replace(/\/+$/, "")}/chat/completions`;
     const body: Record<string, unknown> = {
@@ -529,6 +546,7 @@ export class LlmClient {
     }
 
     const startedAt = Date.now();
+    const routing = this.cpuWorker;
     const res = await this.bridge.fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -538,15 +556,37 @@ export class LlmClient {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
+      if (routing !== this.cpuWorker) throw Error("CPU worker configuration changed");
       if (requestUsage && (res.status === 400 || res.status === 422) && /stream_options|include_usage/i.test(errText))
-        return this.chatCompletionUnlocked(opts, isVisionRetry, report, false);
+        return this.chatCompletionUnlocked(opts, isVisionRetry, report, false, retries);
+      // Only retry a rejected HTTP request. Never replay a stream or tool execution.
+      if (retries > 0 && (res.status === 400 || res.status === 422) &&
+          /unsupported|unknown|not (?:allowed|permitted|supported)|unexpected|extra inputs/i.test(errText)) {
+        const next = { ...opts };
+        let removed = false;
+        for (const [field, key] of [["top_k","topK"],["min_p","minP"],["top_p","topP"],
+          ["reasoning_effort","reasoningEffort"],["chat_template_kwargs","reasoningEffort"],
+          ["thinking_budget_tokens","reasoningBudgetTokens"]] as const) {
+          if (field in body && errText.includes(field)) { delete next[key]; removed = true; }
+        }
+        if (removed) return this.chatCompletionUnlocked(next,isVisionRetry,report,requestUsage,0);
+      }
+      if (retries > 0 && [429,500,503].includes(res.status) &&
+          !/out of memory|\boom\b|context (?:length|window|size)|too (?:many tokens|long)|parse error|invalid (?:json|arguments)|template error/i.test(errText)) {
+        const delay = retryDelay(res.headers?.get("retry-after"),res.status);
+        if (delay !== null) {
+          await waitForRetry(delay,opts.signal);
+          if (routing !== this.cpuWorker) throw Error("CPU worker configuration changed");
+          return this.chatCompletionUnlocked(opts,isVisionRetry,report,requestUsage,0);
+        }
+      }
       if (!isVisionRetry && (res.status === 400 || res.status === 422) && hasImageParts(opts.messages)) {
         return this.chatCompletionUnlocked(
           {
             ...opts,
             messages: stripImagePartsForFallback(opts.messages),
           },
-          true, report, requestUsage,
+          true, report, requestUsage, retries,
         );
       }
       throw new Error(`LLM HTTP ${res.status}: ${errText.slice(0, 500)}`);

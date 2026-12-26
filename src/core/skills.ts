@@ -14,6 +14,41 @@ export interface SkillEntry {
   enabled: boolean;
 }
 
+const guides = {
+  coding: ["Implement or refactor code, реализация и рефакторинг API",
+    "Find the symbol and read its implementation, callers and nearby tests. Identify the contract and edge cases. Check the manifest before importing a library. Change the smallest coherent unit, update affected callers, then run its focused test and type check."],
+  debugging: ["Debug errors, trace exceptions, исправить ошибку",
+    "Capture the exact failure and smallest reproducer without private data. Trace inputs backwards from the first failing frame. Test one hypothesis at a time. Add a regression case that distinguishes the failing behavior from the fix, then repeat the original check."],
+  tests: ["Write regression tests, тесты и проверки",
+    "Identify the runner in the manifest and read a neighboring test. Cover normal behavior, boundary values and one error. Isolate network, clock and disk. Check observable output and side effects. Report the command, result and skipped cases."],
+  git: ["Git status, diff, commit, коммит и проверка изменений",
+    "Inspect status, staged and unstaged diffs separately. Preserve unrelated work. Stage only requested paths, inspect the staged diff and run git diff --cached --check. Obtain authorization for publishing or history changes. Report the resulting revision."],
+  linux: ["Linux Bash, Debian, Arch, Mint, терминал Linux",
+    "Inspect the distribution and shell before choosing commands. Check availability with command -v and quote paths. Respect case-sensitive names. Inspect exit codes and permissions. Prefer project-local tools. Ask before privileged or system-wide changes."],
+  windows: ["Windows PowerShell, пути и команды Windows",
+    "Check PSVersionTable and command availability. Use Get-ChildItem and Get-Content with -LiteralPath. Quote paths, check LASTEXITCODE for native programs and avoid && on PowerShell 5.1. Keep file operations in one shell and verify encoding."],
+};
+
+// Seed only the configured application directory. Existing files and trust decisions belong to the user.
+export async function ensureBundledSkills(bridge: HostBridge, roots: string[]) {
+  const home = await bridge.getAppDataDir();
+  if (!home) return;
+  const sep = home.includes("\\") ? "\\" : "/";
+  const base = home.replace(/[\\/]+$/, "") + sep + "skills";
+  const key = (p:string) => pathKey(p.replace(/\\/g, "/").replace(/\/+$/, ""));
+  if (!roots.some(root => key(root) === key(base))) return;
+  for (const [topic, [description, body]] of Object.entries(guides)) {
+    const name = "gleipnir-" + topic;
+    const path = [base, name, "SKILL.md"].join(sep);
+    try {
+      if ((await bridge.fsStat(path)).exists) continue;
+      if (bridge.insideWorkspace && !await bridge.insideWorkspace(home, path)) continue;
+      await bridge.fsWriteText(path, ["---", "name: " + name, "description: " + JSON.stringify(description),
+        "---", "", body, ""].join("\n"), false, false);
+    } catch { /* Read-only profiles still support installed skills. */ }
+  }
+}
+
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",

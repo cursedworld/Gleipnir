@@ -14,6 +14,11 @@ export function pathKey(root: string, path: string) {
 // restricted, link-free loader. Rule text never becomes executable hooks.
 export function projectHooks(bridge: HostBridge, root: string, options?: Hooks) {
   const seen = new Set<string>();
+  const revisions = new Map<string, string>();
+  const revision = async (file: string) => {
+    const stat = await bridge.fsStat(file);
+    return stat.is_file ? stat.size + ":" + stat.modified_ms : "missing";
+  };
   const delivered = new Map<string, string>();
   const base = normalizedPath(root);
   return async (name: string, path: unknown, phase: "before" | "after") => {
@@ -23,6 +28,10 @@ export function projectHooks(bridge: HostBridge, root: string, options?: Hooks) 
     const relative = full.slice(base.length + 1).replace(/^(?:\.\/)+/, "");
     const key = pathKey(root, path);
     const read = reading.has(name);
+    if (read && phase === "after") {
+      const stamp = await revision(full).catch(() => undefined);
+      if (stamp) revisions.set(key, stamp);
+    }
     if (read === (phase === "after") && bridge.projectRules && relative.includes("/")) {
       const rules = await bridge.projectRules(root, relative);
       const fresh = rules.filter(([file, text]) => delivered.get(file) !== text);
@@ -42,10 +51,14 @@ export function projectHooks(bridge: HostBridge, root: string, options?: Hooks) 
     if (read) {
       if (phase === "after") seen.add(key);
     } else if (phase === "before") {
+      if (revisions.has(key) && await revision(full) !== revisions.get(key)) {
+        throw new Error("File changed after the last read. Read it again before editing.");
+      }
       if (options?.requireRead && !seen.has(key) && (await bridge.fsStat(full)).is_file)
         throw new Error("Read this existing file with read_file or inspect_symbol before editing it.");
     } else {
       seen.delete(key);
+      revisions.delete(key);
       if (
         options?.checkSyntax &&
         bridge.syntaxIssue &&

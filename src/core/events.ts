@@ -24,7 +24,7 @@ export type AgentEvent =
       ttftMs: number | null;
       liveContextTokens: number;
     }
-  | { type: "context-selection"; saved: number; files: number }
+  | { type: "context-selection"; saved: number; files: number; fragments?: { text: string; tokens: number }[] }
   | { type: "context-update"; estimatedContextTokens: number }
   | {
       type: "assistant-message";

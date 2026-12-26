@@ -81,6 +81,7 @@ import {
   type UiLanguage,
 } from "../core/settings";
 import {
+  ensureBundledSkills,
   getSkillRootsForWorkspace,
   loadSkills,
   skillRootRevision,
@@ -662,6 +663,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     }
 
+    await ensureBundledSkills(bridge, mergedSettings.skills.roots);
     const roots = getSkillRootsForWorkspace(mergedSettings.skills.roots, activeConv.workspacePath);
     skillRevision = await skillRootRevision(bridge, roots);
     const skills = await loadSkills(
@@ -1182,7 +1184,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           break;
         case "context-selection":
           set(({ activeConversation }) => ({
-            activeConversation: { ...activeConversation, selection: { files: ev.files, saved: ev.saved } },
+            activeConversation: { ...activeConversation, selection: { files: ev.files, saved: ev.saved, fragments: ev.fragments } },
           }));
           break;
         case "context-update":

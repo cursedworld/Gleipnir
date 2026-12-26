@@ -4,7 +4,8 @@ import type { AgentTool } from "./tools/types";
 
 export interface IndexHit {
   path: string;
-  links?: { imports: string[]; importedBy: string[] };
+  reason?: string;
+  links?: { imports: string[]; importedBy: string[]; calls?: string[]; callers?: string[]; tests?: string[] };
   symbols: Array<{ name: string; line: number; dependency: boolean }>;
 }
 
@@ -28,10 +29,14 @@ export function formatIndex(report: IndexReport, maxChars: number): string {
     const refs = hit.symbols.map((s) => `${s.dependency ? "import " : ""}${s.name}:${s.line}`);
     const links = hit.links;
     const edges = links ? [
+      links.tests?.length ? " tests " + JSON.stringify(links.tests.slice(0, 2)) : "",
+      links.callers?.length ? " callers " + JSON.stringify(links.callers.slice(0, 3)) : "",
+      links.calls?.length ? " calls " + JSON.stringify(links.calls.slice(0, 2)) : "",
       links.imports.length ? " imports " + JSON.stringify(links.imports.slice(0, 3)) : "",
       links.importedBy.length ? " used by " + JSON.stringify(links.importedBy.slice(0, 3)) : "",
     ].join("") : "";
-    const line = JSON.stringify(hit.path) + (refs.length ? ` — ${refs.join(", ")}` : "") + edges;
+    let line = JSON.stringify(hit.path) + " [" + (hit.reason ?? "name") + "]" + (refs.length ? ` — ${refs.join(", ")}` : "") + edges;
+    if (line.length + 1 > remaining) line = JSON.stringify(hit.path) + " [" + (hit.reason ?? "name") + "] " + (refs[0] ?? "");
     if (line.length + 1 > remaining) continue;
     lines.push(line);
     remaining -= line.length + 1;
@@ -42,15 +47,24 @@ export function formatIndex(report: IndexReport, maxChars: number): string {
 export function createIndexTool(): AgentTool {
   return {
     name: "project_search",
-    description: "Look up project files, declarations and imports by keyword before reading code. Names and line numbers are hints. Verify using read_file.",
+    description: "Find declarations, callers and tests before an API edit. Verify related files and checks. Names and line numbers are hints. Verify using read_file.",
     readOnly: true,
     planAllowed: true,
     parameters: { type: "object", properties: { Query: { type: "string" } }, required: ["Query"] },
     async execute(args, ctx) {
       const query = String(args.Query ?? "").trim();
       if (!query) return "Error: Query is required.";
-      const report = await projectIndex(ctx.workspacePath, query);
+      const report = await projectIndex(ctx.workspacePath, query)
+        .catch((): IndexReport => ({ files: 0, symbols: 0, scanned: 0, partial: true, hits: [] }));
       const rows = formatIndex(report, 5000);
+      if (report.partial || !rows) {
+        const token = query.match(/[\p{L}_][\p{L}\d_]{2,}/u)?.[0];
+        if (token) {
+          const matches = await ctx.bridge.searchText(ctx.workspacePath, token, false, undefined, 8).catch(() => []);
+          return rows + "\nIncomplete index. Literal search for " + JSON.stringify(token) + ": " +
+            (matches.length ? JSON.stringify(matches.map(m => [m.path, m.line])) : "no results available. Try search_text.");
+        }
+      }
       return `${report.files} files indexed${report.partial ? " (partial)" : ""}\n${rows || "No matching names. Try search_text."}`;
     },
   };

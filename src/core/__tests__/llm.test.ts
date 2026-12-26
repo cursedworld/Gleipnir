@@ -302,3 +302,47 @@ describe("LlmClient SSE parsing", () => {
     expect(parsed.content).toContain("Done.");
   });
 });
+
+describe("endpoint compatibility", () => {
+  it("assembles parallel argument deltas without indices in order", () => {
+    const acc = createSseAccumulator();
+    for (const calls of [
+      ["a","b"].map(id => ({ id, function:{ name:"read_file", arguments:'{"Path":"' } })),
+      ["one","two"].map(name => ({ function:{ arguments:name+'"}' } })),
+    ]) processSseDataLine(acc, "data: " + JSON.stringify({choices:[{delta:{tool_calls:calls}}]}), 1);
+    expect([...acc.toolCallsByIndex.values()].map(c=>c.argumentsRaw)).toEqual(['{"Path":"one"}','{"Path":"two"}']);
+  });
+
+  it.each([400,429,500,503])("retries rejected request once on HTTP %i",async status=>{
+    const bodies: Record<string, unknown>[] = [];
+    const client = new LlmClient(makeFakeBridge(async (_,init)=>{
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length===1) return new Response("unsupported top_k",{status,headers:{"Retry-After":"0"}});
+      return sseResponse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',"data: [DONE]"]);
+    }));
+    await client.chatCompletion({model:"fake",baseUrl:"http://fake",messages:[],topK:4,topP:.5});
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].top_k).toBe(status === 400 ? undefined : 4);
+    expect(bodies[1].top_p).toBe(.5);
+  });
+
+  it("does not retry deterministic failures", async()=>{
+    let count=0;
+    const client=new LlmClient(makeFakeBridge(async()=>{count++;return new Response("out of memory",{status:500});}));
+    await expect(client.chatCompletion({model:"fake",baseUrl:"http://fake",messages:[]})).rejects.toThrow("500");
+    expect(count).toBe(1);
+  });
+});
+
+it("cancels a pending HTTP retry without sending another request",async()=>{
+  const controller=new AbortController();
+  let count=0;
+  const client=new LlmClient(makeFakeBridge(async()=>{
+    count++;
+    setTimeout(()=>controller.abort(),5);
+    return new Response("busy",{status:429,headers:{"Retry-After":"2"}});
+  }));
+  await expect(client.chatCompletion({model:"fake",baseUrl:"http://fake",messages:[],signal:controller.signal}))
+    .rejects.toMatchObject({name:"AbortError"});
+  expect(count).toBe(1);
+});

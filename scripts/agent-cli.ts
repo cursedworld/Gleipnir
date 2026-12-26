@@ -14,6 +14,7 @@ import { buildSystemPrompt, type AgentMode } from "../src/core/systemPrompt";
 import { loadSettings } from "../src/core/settings";
 import {
   formatSkillsForPrompt,
+  ensureBundledSkills,
   getSkillRootsForWorkspace,
   loadSkills,
 } from "../src/core/skills";
@@ -102,6 +103,7 @@ async function main() {
   const args = parseCliArgs(process.argv.slice(2));
   const bridge = new NodeBridge();
   const settings = await loadSettings(bridge);
+  await ensureBundledSkills(bridge, settings.skills.roots);
   const skillRoots = getSkillRootsForWorkspace(settings.skills.roots, args.workspace);
   const skills = await loadSkills(
     bridge,

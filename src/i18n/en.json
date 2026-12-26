@@ -142,6 +142,7 @@
     "scrollToBottom": "Bottom"
   },
   "context": {
+    "indexReason": {"path": "Exact path", "symbol": "Symbol or import", "hub": "Hub", "name": "File name", "test": "Related test", "caller": "Caller", "import": "Import"},
     "selection": "Last request · {{files}} indexed files · {{saved}} tokens saved",
     "title": "Context",
     "used": "used",
@@ -347,6 +348,9 @@
     "map": "Repository map",
     "tree": "File tree",
     "imports": "Imports",
+    "callers": "Callers",
+    "tests": "Related tests",
+    "calls": "Calls",
     "importedBy": "Used by",
     "search": "File or symbol",
     "rebuild": "Refresh tree and rebuild index",
