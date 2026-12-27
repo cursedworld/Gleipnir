@@ -734,6 +734,7 @@
     "subtitle": "Persistent memory is always injected in the system prompt and is never lost during compaction.",
     "tabProject": "Project (GLEIPNIR.md)",
     "tabChat": "This chat",
+    "removedMatch": "Removed entries matching “{{match}}”",
     "tabLessons": "Lessons",
     "tabGlobal": "Global",
     "saved": "Memory saved",

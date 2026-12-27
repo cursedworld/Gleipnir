@@ -57,6 +57,39 @@ export function commandSummary(item:Extract<ActionGroup["items"][number],{kind:"
   return {verb:"used",label:clean(item.name)};
 }
 
+const memoryScopes = new Map([
+  ["project", "memory.tabProject"], ["global", "memory.tabGlobal"], ["chat", "memory.tabChat"],
+  ["lesson_project", "memory.projectLessons"], ["lesson_global", "memory.globalLessons"], ["fact", "notes.title"],
+]);
+
+export function MemoryUpdate({ item }: { item: Extract<ActionGroup["items"][number], { kind: "tool" }> }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const parsed = parseToolArguments(item.argumentsRaw);
+  const args = parsed.ok ? parsed.value : {};
+  const field = (key: string) => {
+    const value = args[key] ?? args[key.toLowerCase()];
+    return typeof value === "string" ? value : "";
+  };
+  const scope = memoryScopes.get(field("Scope").trim().toLowerCase());
+  const removed = item.name === "remove_memory";
+  return <div className="activity-row">
+    <button type="button" className="activity-toggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+        <path d="M2 12.5V4a2 2 0 0 1 2-2h9v12H4a1.5 1.5 0 1 1 0-3h9M5 2v9"/>
+      </svg>
+      Updated memory
+      <svg className="activity-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+        <path d="m4.5 3 3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5"/>
+      </svg>
+    </button>
+    {open && <div className="tool-card-body">
+      <div className="tool-sublabel">{[scope && t(scope), field("Topic"), field("Source")].filter(Boolean).join(" · ")}</div>
+      <div className="activity-label">{removed ? t("memory.removedMatch", { match: field("Match") }) : field("Entry")}</div>
+    </div>}
+  </div>;
+}
+
 interface Props {
   group: ActionGroup;
   onReview: (id: string,path?:string) => void;

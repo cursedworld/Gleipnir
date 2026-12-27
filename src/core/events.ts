@@ -37,6 +37,7 @@ export type AgentEvent =
   | { type: "tool-start"; callId: string; name: string; argumentsRaw: string }
   | {
       type: "tool-result";
+      memoryUpdated?: boolean;
       callId: string;
       name: string;
       output: string;

@@ -43,6 +43,7 @@ export type UiTimelineItem =
   | {
       id: string;
       kind: "tool";
+      memoryUpdated?: boolean;
       action?: TurnActivity;
       callId: string;
       name: string;

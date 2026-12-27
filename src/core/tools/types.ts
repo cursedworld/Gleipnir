@@ -69,6 +69,8 @@ export interface ToolImageAttachment {
 export interface ToolExecutionResult {
   /** Set by built-in status tools from live task state, never from command output. */
   pendingPoll?: boolean;
+  /** Only set by a memory tool after committing a change. */
+  memoryUpdated?: boolean;
   text: string;
   images?: ToolImageAttachment[];
 }

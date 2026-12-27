@@ -1,3 +1,4 @@
+import { groupTimeline } from "../activity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../store/appStore";
 import { createEmptyConversation, saveConversation, recordShellExit, loadConversation } from "../conversations";
@@ -629,4 +630,111 @@ it("requires per-change memory consent even in Turbo",async()=>{
   await run;
  }
  expect(get().activeConversation.pinnedMemory??"").toBe("");
+ expect(get().activeConversation.uiItems.some(i=>i.kind==="tool" && i.memoryUpdated)).toBe(false);
+});
+
+it.each([false, true])("offers memory on ordinary tasks and keeps approved changes visible after reload (compact %s)",async smallModel=>{
+ const settings=get().settings;
+ useAppStore.setState({settings:{...settings,smartContext:true,model:{...settings.model,smallModel,maxContext:8192}}});
+ const entry="Run renderer tests with the local fixture";
+ const args={Scope:"lesson_project",Entry:entry,Topic:"renderer"};
+ vi.mocked(bridge.fetch)
+  .mockResolvedValueOnce(sse(call("save_memory",args)))
+  .mockResolvedValueOnce(sse("done"));
+ const run=get().sendMessage("Fix the renderer");
+ try {
+  await vi.waitFor(()=>expect(get().pendingApproval?.request.kind).toBe("memory"));
+  const body=JSON.parse(String(vi.mocked(bridge.fetch).mock.calls[0][1]?.body));
+  expect(body.tools.some((t:{function:{name:string}})=>t.function.name==="save_memory")).toBe(true);
+  expect(body.messages[0].content).toContain("lesson_project");
+  expect(files.has("C:/ws/.gleipnir/lessons.md")).toBe(false);
+ } finally {
+  get().resolveApproval("allow");
+  await run;
+ }
+ const path="C:/ws/.gleipnir/lessons.md";
+ expect(files.get(path)).toContain(entry);
+ expect(get().memoryBundle?.projectLessons[0].text).toContain(entry);
+ const restored=await loadConversation(bridge,get().activeConversation.id);
+ const rows=groupTimeline(restored!.uiItems);
+ expect(rows.filter(i=>i.kind==="tool" && i.memoryUpdated)).toHaveLength(1);
+ expect(JSON.stringify(restored!.messages)).not.toContain("Updated memory");
+});
+
+it("leaves duplicates and zero removals unmarked",async()=>{
+ const path="C:/ws/GLEIPNIR.md";
+ files.set(path,"- Local test fixture\n");
+ vi.mocked(bridge.fetch)
+   .mockResolvedValueOnce(sse(call("save_memory",{Scope:"project",Entry:"Local test fixture"})))
+   .mockResolvedValueOnce(sse(call("remove_memory",{Scope:"project",Match:"absent"})))
+   .mockResolvedValueOnce(sse("done"));
+ await get().sendMessage("Review memory");
+ const items=get().activeConversation.uiItems.filter(i=>i.kind==="tool");
+ expect(items).toHaveLength(2);
+ expect(items.every(i=>i.done&&!i.isError&&!i.memoryUpdated)).toBe(true);
+ expect(files.get(path)).toBe("- Local test fixture\n");
+});
+
+it("persists an approved project fact after reading its source and uses it next turn",async()=>{
+ vi.stubGlobal("isTauri",true);
+ const text="Use the renderer fixture";
+ const content="fixture=renderer";
+ files.set("C:/ws/config.txt",content);
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(content))),
+   n=>n.toString(16).padStart(2,"0")).join("");
+ let data=JSON.stringify({schema:1,enabled:true,notes:[]});
+ const invoke=vi.fn(async (command:string,{action}:{action:{kind:string;data:string}})=>{
+  if(command==="project_notes"){
+   if(action.kind==="check")return [hash];
+   if(action.kind==="store") data=action.data;
+   return {revision:"r",data};
+  }
+  if(command==="checkpoint")return {id:"fake",count:0,skipped:0};
+  return {hits:[]};
+ });
+ vi.stubGlobal("window",{__TAURI_INTERNALS__:{invoke}});
+ const settings=get().settings;
+ useAppStore.setState({settings:{...settings,model:{...settings.model,baseUrl:"http://127.0.0.1:8000/v1"}}});
+ vi.mocked(bridge.fetch)
+  .mockResolvedValueOnce(sse(call("read_file",{Path:"config.txt"})))
+  .mockResolvedValueOnce(sse(call("save_memory",{Scope:"fact",Entry:text,Topic:"renderer",Source:"config.txt"})))
+  .mockResolvedValueOnce(sse("done"));
+ try {
+  const run=get().sendMessage("Inspect renderer");
+  try {
+   await vi.waitFor(()=>expect(get().pendingApproval?.request.kind).toBe("memory"));
+   expect(JSON.parse(data).notes).toHaveLength(0);
+  } finally {
+   get().resolveApproval("allow");
+   await run;
+  }
+  expect(JSON.parse(data).notes[0]).toMatchObject({text,author:"agent",digest:hash});
+  const rows=groupTimeline(get().activeConversation.uiItems);
+  expect(rows.some(i=>i.kind==="tool" && i.memoryUpdated)).toBe(true);
+  await get().sendMessage("Inspect renderer again");
+  const body=JSON.parse(String(vi.mocked(bridge.fetch).mock.lastCall?.[1]?.body));
+  expect(body.messages[0].content).toContain(text);
+ } finally {vi.unstubAllGlobals();}
+});
+
+it("never marks a failed write as Updated memory", async () => {
+ const write = bridge.fsWriteText;
+ const original = vi.mocked(write).getMockImplementation()!;
+ vi.mocked(write).mockImplementation(async (file, ...args) => {
+   if (file === "C:/ws/GLEIPNIR.md") throw Error("Disk full");
+   return original(file, ...args);
+ });
+ vi.mocked(bridge.fetch)
+  .mockResolvedValueOnce(sse(call("save_memory",{Scope:"project",Entry:"Check the renderer"})))
+  .mockResolvedValueOnce(sse("done"));
+ const run=get().sendMessage("Remember our rule");
+ try {
+  await vi.waitFor(()=>expect(get().pendingApproval?.request.kind).toBe("memory"));
+ } finally {
+  get().resolveApproval("allow");
+  await run;
+ }
+ const item=get().activeConversation.uiItems.find(i=>i.kind==="tool");
+ expect(item).toMatchObject({done:true,isError:true,output:expect.stringContaining("Disk full")});
+ expect(item?.memoryUpdated).toBeFalsy();
 });

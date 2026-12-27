@@ -405,6 +405,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       memorySection: memSection,
       smallModel: opts.smallModel,
       autoLearnEnabled: opts.autoLearnEnabled,
+      projectFacts: !!opts.getProjectNotes && opts.autoLearnEnabled === true,
     }) + intelligence.guidance() + (showQueuePrompt ?
       "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. Set NeedsWorkspaceTools=true for jobs that must search or read the live workspace. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "") +
     (opts.trees?"\nDelegate independent single-file edits as background_task Role=patch with NeedsWorkspaceTools=true. Local patch workers use separate Git worktrees when available. Compare proposals, apply chosen IDs only after review. Coordinate shared resources separately.":"") +
@@ -1023,6 +1024,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let toolImages: ToolImageAttachment[] = [];
         let isError = false;
         let pendingPoll = false;
+        let memoryUpdated = false;
 
         if (!tool) {
           output = deferredToolNames(catalog).has(tc.name)
@@ -1061,6 +1063,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
               toolImages = norm.images;
               // These tools also report failures as plain text rather than exceptions.
               if(tc.name==="save_memory"||tc.name==="remove_memory"){
+                memoryUpdated = typeof rawResult !== "string" && rawResult.memoryUpdated === true;
                 isError=/^(?:Error:|User denied |Auto-learning is disabled)/.test(output);
               } else if (tc.name === "manage_task") {
                 isError = /^Error:/.test(output) || /^TaskId: [^\n]+\nRunning: false\nExit code: (?!0\b)/.test(output);
@@ -1164,6 +1167,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
         emit({
           type: "tool-result",
+          ...(memoryUpdated && !isError ? { memoryUpdated: true } : {}),
           callId: tc.id,
           name: tc.name,
           output,
@@ -1195,7 +1199,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
 
         if (index + 1 < calls.length && !batch.has(calls[index + 1].id)) await saveProgress(index + 1);
 
-        if (!isError && (tc.name === "save_memory" || tc.name === "remove_memory")) {
+        if (memoryUpdated && !isError) {
           if (opts.getMemorySection && !opts.systemPromptOverride) {
             try {
               const refreshedMem = await opts.getMemorySection();

@@ -38,7 +38,6 @@ const optional: Record<string, RegExp> = {
   read_url: /https?:|url|web|документ|сайт|ссылк|интернет/i,
   write_artifact: /report|artifact|plan|document|план|отч[её]т|документ|артефакт/i,
   remove_memory: /memory|forget|памят|забуд|удали/i,
-  save_memory: /memory|remember|памят|запомни|всегда|always/i,
   lsp: /lsp|type|diagnos|reference|symbol|ошиб|диагност|ссылк|тип|рефактор|баг|fix|bug/i,
   inspect_symbol: /code|fix|bug|change|class|method|function|код|исправ|функц|метод|класс|рефактор|добав/i,
   edit_symbol: /code|fix|bug|change|class|method|function|код|исправ|функц|метод|класс|рефактор|добав/i,
@@ -48,7 +47,7 @@ const optional: Record<string, RegExp> = {
 // registry. Resolving a schema never invokes its tool or changes permissions.
 const compactTools = new Set([
   "list_dir", "read_file", "search_text", "edit_file", "write_file", "run_command",
-  "ask_question", "exit_plan_mode", "propose_patch",
+  "ask_question", "exit_plan_mode", "propose_patch", "save_memory",
 ]);
 
 const catalogPending = new WeakMap<AgentTool[], Map<string, AgentTool>>();
@@ -140,8 +139,10 @@ export function toolCatalog(tools: AgentTool[], task?: string, compact = false) 
   const pending = new Map<string, AgentTool>();
   const visible = tools.filter((t) => {
     const match = Object.prototype.hasOwnProperty.call(optional, t.name) && optional[t.name];
-    if (compact ? compactTools.has(t.name) || task?.includes(t.name)
-      : !task || !match || match.test(task) || task.includes(t.name)) return true;
+    if (task?.includes(t.name)) return true;
+    if (compact) {
+      if (compactTools.has(t.name) || (t.name === "remove_memory" && task && optional.remove_memory.test(task))) return true;
+    } else if (!task || !match || match.test(task)) return true;
     pending.set(t.name, t);
     return false;
   });

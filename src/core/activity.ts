@@ -118,6 +118,11 @@ export function groupTimeline(items: UiTimelineItem[]): (UiTimelineItem | Action
       finish();
       turn = item;
     }
+    // Keep a committed memory change visible even between two collapsed tool batches.
+    if (item.kind === "tool" && item.memoryUpdated && item.done && !item.isError) {
+      rows.push(item);
+      continue;
+    }
     if (turn?.activity && (item.kind === "tool" || item.kind === "subagent")) {
       const prev = rows[rows.length - 1];
       if (prev?.kind === "activity") prev.items.push(item);

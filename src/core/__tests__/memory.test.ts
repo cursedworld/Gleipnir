@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { NodeBridge } from "../../../scripts/nodeBridge";
 import { openExperience } from "../experience";
 import { projectHooks } from "../hooks";
 import { describe, expect, it, vi } from "vitest";
@@ -405,4 +409,31 @@ it("reports unsuccessful clearing and allows forgetting individual recoveries",a
  bridge.fsRemoveFile=async()=>{throw Error("cannot remove");};
  await expect(saved.clear()).rejects.toThrow("cannot remove");
  expect(files.size).toBe(1);
+});
+
+it("creates, replaces and removes a project rule on disk, marking only committed changes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gleipnir-memory-"));
+  const data = path.join(dir, "data");
+  const filename = path.join(dir, "GLEIPNIR.md");
+  const approval = vi.fn(async () => "allow" as const);
+  const [save, remove] = createMemoryTools({
+    getChatPinned: () => "", setChatPinned: vi.fn(), autoLearnEnabled: true, onMemoryChanged: vi.fn(),
+  });
+  const ctx = { bridge: new NodeBridge(data), workspacePath: dir, mode: "auto", requestApproval: approval } as unknown as ToolContext;
+  try {
+    const first = { Scope: "project", Entry: "Use test command A" };
+    const next = { Scope: "project", Entry: "Use test command B", ReplaceMatch: "command A" };
+    await expect(save.execute(first, ctx)).resolves.toMatchObject({ memoryUpdated: true });
+    expect(fs.readFileSync(filename, "utf8")).toContain(first.Entry);
+    await expect(save.execute(next, ctx)).resolves.toMatchObject({ memoryUpdated: true });
+    const reopened = await loadMemoryBundle(new NodeBridge(data), dir);
+    expect(reopened.projectContent).toContain(next.Entry);
+    expect(reopened.projectContent).not.toContain(first.Entry);
+    await expect(save.execute({ ...next, ReplaceMatch: "command B" }, ctx)).resolves.toBe("Memory unchanged.");
+    await expect(remove.execute({ Scope: "project", Match: "command B" }, ctx)).resolves.toMatchObject({ memoryUpdated: true });
+    expect(fs.readFileSync(filename, "utf8")).not.toContain(next.Entry);
+    expect(approval).toHaveBeenCalledTimes(3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

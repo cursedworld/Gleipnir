@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ReviewCard } from "../../components/ReviewCard";
 import { EditSummary } from "../../components/EditSummary";
-import { ActivityRow, ScriptPreview, commandSummary } from "../../components/ActivityRow";
+import { ActivityRow, MemoryUpdate, ScriptPreview, commandSummary } from "../../components/ActivityRow";
 import i18n from "../../i18n";
 import { editReport, groupTimeline, trackEdits, type ActionGroup } from "../activity";
 import type { UiTimelineItem } from "../conversations";
@@ -194,4 +194,15 @@ it("renders escaped checklist details with scope and revision, collapsed by defa
   expect(html).toContain("&lt;unsafe&gt;");
   expect(html).not.toContain(" open=");
   expect(html).not.toContain("requirements.title");
+});
+
+it("keeps Updated memory visible between collapsed actions without exposing the entry",()=>{
+  const item={ ...tool, id:"memory", name:"save_memory", memoryUpdated:true,
+    argumentsRaw: JSON.stringify({Scope:"chat", Entry:"example private text"}) };
+  const rows=groupTimeline([{kind:"user",id:"user",createdAt:1,content:"task",activity},tool,item,{...tool,id:"next"}]);
+  expect(rows.map(r=>r.kind)).toEqual(["user","activity","tool","activity"]);
+  const html=renderToStaticMarkup(<MemoryUpdate item={item}/>);
+  expect(html).toContain("Updated memory");
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).not.toContain("example private text");
 });

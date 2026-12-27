@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import gleipnirIcon from "../assets/gleipnir-icon.png";
 import { groupTimeline } from "../core/activity";
 import { EditSummary } from "./EditSummary";
-import { ActivityRow, ScriptPreview, commandSummary } from "./ActivityRow";
+import { ActivityRow, MemoryUpdate, ScriptPreview, commandSummary } from "./ActivityRow";
 import { ReviewCard } from "./ReviewCard";
 import { findSafeCompactionSplit } from "../core/context";
 import { computeContextBreakdown, liveBreakdown } from "../core/contextBreakdown";
@@ -341,6 +341,7 @@ const TimelineItemRow: React.FC<{
     );
   }
   if (item.kind === "tool") {
+    if (item.memoryUpdated && item.done && !item.isError) return <MemoryUpdate item={item} />;
     return <ToolCard item={item} />;
   }
   if (item.kind === "subagent") {
@@ -466,6 +467,7 @@ const ContextControl: React.FC = () => {
   });
   const mcpTools = useAppStore((s) => s.mcpTools);
   const mcpPromptSection = useAppStore((s) => s.mcpPromptSection);
+  const autoLearnEnabled = useAppStore((s) => s.settings.memory.autoLearnEnabled);
   const webSearchEnabled = useAppStore((s) => s.settings.webSearchEnabled);
   const maxContext = useAppStore((s) => s.settings.model.maxContext);
   const autoCompactEnabled = useAppStore((s) => s.settings.model.autoCompactEnabled);
@@ -497,6 +499,7 @@ const ContextControl: React.FC = () => {
         mcpSection: mcpPromptSection,
         mcpTools,
         webSearchEnabled,
+        autoLearnEnabled,
         maxContext,
         autoCompactEnabled,
         autoCompactPercent,
@@ -519,6 +522,7 @@ const ContextControl: React.FC = () => {
       mcpPromptSection,
       mcpTools,
       webSearchEnabled,
+      autoLearnEnabled,
       maxContext,
       autoCompactEnabled,
       autoCompactPercent,

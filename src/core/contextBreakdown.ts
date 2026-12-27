@@ -26,6 +26,7 @@ export interface ContextBreakdownInput {
   route?: import("./routing").RouteTrace;
   smartContext?: boolean;
   smallModel?: boolean;
+  autoLearnEnabled?: boolean;
   task?: string;
   mcpSection: string;
   mcpTools: McpEntry[];
@@ -84,6 +85,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     artifactsDir: input.artifactsDir || "(artifacts)",
     mode: input.mode,
     smallModel: input.smallModel,
+    autoLearnEnabled: input.autoLearnEnabled,
   });
   const systemPromptTokens = estimateTokens(basePrompt);
 
@@ -102,7 +104,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
 
   const extraSystemTools: AgentTool[] = [createSkillSearchTool(() => input.skills)];
   extraSystemTools.push(...createMemoryTools({
-    getChatPinned: () => "", setChatPinned: () => {}, autoLearnEnabled: false, onMemoryChanged: async () => {},
+    getChatPinned: () => "", setChatPinned: () => {}, autoLearnEnabled: input.autoLearnEnabled !== false, onMemoryChanged: async () => {},
   }));
   if (input.workspacePath) extraSystemTools.push(createIndexTool(), createMapTool(), ...createCodeTools());
   if (input.webSearchEnabled) {

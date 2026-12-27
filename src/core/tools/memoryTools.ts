@@ -50,7 +50,8 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       if (!(await ctx.bridge.insideWorkspace(base, path))) throw Error("Memory path outside its root");
     }
   }
-  async function apply(ctx: ToolContext, scope: string, path: string, old: string, next: string) {
+  async function apply(ctx: ToolContext, scope: string, path: string, old: string, next: string, text: string) {
+    if (old.trim() === next.trim()) return "Memory unchanged.";
     // Preview actual lines, including every removal caused by a broad match or the file cap.
     const a = old.split(/\r?\n/),
       b = next.split(/\r?\n/);
@@ -76,14 +77,11 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       opts.setChatPinned(next);
     }
     await opts.onMemoryChanged();
+    return { text, memoryUpdated: true };
   }
   const saveMemoryTool: AgentTool = {
     name: "save_memory",
-    description:
-      "Propose a durable rule or verified lesson. Each change needs user approval. Never store secrets or logs. " +
-      (opts.notes
-        ? "For a project fact prefer Scope=fact with Source (relative path of the supporting text file). Read the file first with read_file, without a line range. This stores a local note outside Git."
-        : ""),
+    description: "Propose a durable rule or verified lesson for approval. Never store secrets or logs.",
     readOnly: false,
     planAllowed: false,
     parameters: {
@@ -91,12 +89,13 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       properties: {
         Scope: {
           type: "string",
-          enum: opts.notes ? [...VALID_SCOPES, "fact"] : VALID_SCOPES,
-          description:
-            "'project' (GLEIPNIR.md), 'global' (MEMORY.md), 'chat' (current chat pinned note), 'lesson_project' (project mistake->fix), or 'lesson_global' (cross-project mistake->fix).",
+          enum: opts.autoLearnEnabled
+            ? (opts.notes ? [...VALID_SCOPES, "fact"] : VALID_SCOPES)
+            : ["project", "global", "chat"],
+          description: "project = GLEIPNIR.md, global = MEMORY.md, chat = pinned note.",
         },
-        ...(opts.notes
-          ? { Source: { type: "string", description: "Relative project path. Required for fact." } }
+        ...(opts.notes && opts.autoLearnEnabled
+          ? { Source: { type: "string", description: "Required for fact. Relative path just read in full via read_file." } }
           : {}),
         Entry: {
           type: "string",
@@ -104,7 +103,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
         },
         Topic: {
           type: "string",
-          description: "Optional short topic tag for lessons, e.g. 'blender', 'python', 'powershell'.",
+          description: "Optional short topic tag.",
         },
         ReplaceMatch: {
           type: "string",
@@ -114,7 +113,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       required: ["Scope", "Entry"],
     },
     async execute(args, ctx) {
-      if (String(args.Scope).toLowerCase() === "fact" && opts.notes) {
+      if (String(args.Scope).toLowerCase() === "fact" && opts.notes && opts.autoLearnEnabled) {
         const book = await opts.notes.load();
         const note = await prepare(
           opts.notes,
@@ -136,7 +135,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
           [note.topic, note.text, note.source].join("\n"),
         );
         await commitNote(opts.notes, book, note);
-        return "Project note saved with approval.";
+        return { text: "Project note saved with approval.", memoryUpdated: true };
       }
       const scope = parseScope(args.Scope);
       if (!scope) {
@@ -161,10 +160,8 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       if (scope === "chat") {
         const pinned = opts.getChatPinned();
         const res = upsertMarkdownBullet(pinned, entry, replaceMatch);
-        if (res.action !== "duplicate") {
-          await apply(ctx, scope, "", pinned, res.content);
-        }
-        return `Memory (${scope}) ${res.action}.`;
+        const text = `Memory (${scope}) ${res.action}.`;
+        return res.action !== "duplicate" ? apply(ctx, scope, "", pinned, res.content, text) : text;
       }
 
       if (scope === "project" || scope === "global") {
@@ -173,10 +170,8 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
         await checked(ctx, targetPath);
         const existing = await readMemoryText(ctx.bridge, targetPath);
         const res = upsertMarkdownBullet(existing, entry, replaceMatch);
-        if (res.action !== "duplicate") {
-          await apply(ctx, scope, targetPath, existing, res.content);
-        }
-        return `Memory (${scope} -> ${targetPath}) ${res.action}.`;
+        const text = `Memory (${scope} -> ${targetPath}) ${res.action}.`;
+        return res.action !== "duplicate" ? apply(ctx, scope, targetPath, existing, res.content, text) : text;
       }
 
       // lesson_project or lesson_global
@@ -188,10 +183,8 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       const existingRaw = await readMemoryText(ctx.bridge, targetPath);
       const existingEntries = parseLessonsMarkdown(existingRaw, lessonScope);
       const res = upsertLessonEntries(existingEntries, entry, lessonScope, topic, replaceMatch);
-      if (res.action !== "duplicate") {
-        await apply(ctx, scope, targetPath, existingRaw, reviseLessons(existingRaw, res.entries, lessonScope));
-      }
-      return `Lesson (${scope}) ${res.action}: ${res.savedLine}`;
+      const text = `Lesson (${scope}) ${res.action}: ${res.savedLine}`;
+      return res.action !== "duplicate" ? apply(ctx, scope, targetPath, existingRaw, reviseLessons(existingRaw, res.entries, lessonScope), text) : text;
     },
   };
 
@@ -231,10 +224,8 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       if (scope === "chat") {
         const pinned = opts.getChatPinned();
         const res = removeMatchingLines(pinned, match);
-        if (res.removedCount > 0) {
-          await apply(ctx, scope, "", pinned, res.content);
-        }
-        return `Removed ${res.removedCount} line(s) from chat memory.`;
+        const text = `Removed ${res.removedCount} line(s) from chat memory.`;
+        return res.removedCount > 0 ? apply(ctx, scope, "", pinned, res.content, text) : text;
       }
 
       const targetPath =
@@ -261,17 +252,13 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
           (l) => !l.text.toLowerCase().includes(needle) && !l.rawLine.toLowerCase().includes(needle),
         );
         const removedCount = parsed.length - kept.length;
-        if (removedCount > 0) {
-          await apply(ctx, scope, targetPath, existing, reviseLessons(existing, kept, lessonScope));
-        }
-        return `Removed ${removedCount} lesson(s) from ${scope}.`;
+        const text = `Removed ${removedCount} lesson(s) from ${scope}.`;
+        return removedCount > 0 ? apply(ctx, scope, targetPath, existing, reviseLessons(existing, kept, lessonScope), text) : text;
       }
 
       const res = removeMatchingLines(existing, match);
-      if (res.removedCount > 0) {
-        await apply(ctx, scope, targetPath, existing, res.content);
-      }
-      return `Removed ${res.removedCount} line(s) from ${scope}.`;
+      const text = `Removed ${res.removedCount} line(s) from ${scope}.`;
+      return res.removedCount > 0 ? apply(ctx, scope, targetPath, existing, res.content, text) : text;
     },
   };
 

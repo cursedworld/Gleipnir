@@ -1333,6 +1333,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   ? {
                       ...item,
                       output: ev.output,
+                      ...(ev.memoryUpdated ? { memoryUpdated: true } : {}),
                       ...(ev.images ? { images: ev.images } : {}),
                       ...(ev.imagePaths ? { imagePaths: ev.imagePaths } : {}),
                       isError: ev.isError,
