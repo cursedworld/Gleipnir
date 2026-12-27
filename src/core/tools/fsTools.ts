@@ -14,6 +14,13 @@ function resolveCleanPath(workspacePath: string, rawPath: string): string {
   return workspacePath.includes("\\") ? clean.replace(/\//g, "\\") : clean;
 }
 
+async function checkMemoryRoot(ctx: ToolContext, fullPath: string, appDataDir: string) {
+  const root = isProtectedMemoryPath(fullPath, "", appDataDir) ? appDataDir : ctx.workspacePath;
+  if (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(root, fullPath)) {
+    throw new Error("Memory path outside its root");
+  }
+}
+
 async function writeTracked(ctx: ToolContext, path: string, content: string, overwrite: boolean, append: boolean, expected?: string) {
   let lines: LineStats | undefined;
   await ctx.bridge.fsWriteText(path, content, overwrite, append, overwrite && !append, stats => { lines = stats; }, expected);
@@ -237,6 +244,7 @@ export function createFsTools(): AgentTool[] {
         if (decision === "deny") {
           return `User denied modifying memory file: ${fullPath}`;
         }
+        await checkMemoryRoot(ctx, fullPath, appDataDir);
       } else if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
           (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(ctx.workspacePath, fullPath))) {
         const decision = await ctx.requestApproval({
@@ -308,6 +316,7 @@ export function createFsTools(): AgentTool[] {
         if (decision === "deny") {
           return `User denied editing memory file: ${fullPath}`;
         }
+        await checkMemoryRoot(ctx, fullPath, appDataDir);
       } else if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
           (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(ctx.workspacePath, fullPath))) {
         const decision = await ctx.requestApproval({

@@ -96,7 +96,7 @@ it("does not allow duplicate notes, invalid paths or unknown schema versions", a
 });
 it("makes agent notes conditional on source and explicit approval", async () => {
   const { io, initial } = fixture();
-  const [save] = createMemoryTools({
+  const [save, remove] = createMemoryTools({
     notes: io,
     getChatPinned: () => "",
     setChatPinned: vi.fn(),
@@ -105,6 +105,7 @@ it("makes agent notes conditional on source and explicit approval", async () => 
   });
   const ctx = { mode: "auto", requestApproval: async () => "deny" } as unknown as ToolContext;
   const args = { Scope: "fact", Entry: input.text, Topic: input.topic, Source: input.source };
+  await expect(remove.execute({ Scope: "fact", Match: "text" }, ctx)).resolves.not.toContain(", fact");
   await expect(save.execute({ ...args, Source: "" }, ctx)).rejects.toThrow("source");
   await expect(save.execute(args, ctx)).rejects.toThrow("Read the current source");
   ctx.noteRevision = async () => "a".repeat(64);

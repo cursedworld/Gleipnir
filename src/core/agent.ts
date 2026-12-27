@@ -1083,7 +1083,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
               } else if (tc.name === "run_command") {
                 isError = /^(?:Exit code: (?!0\b)|Error:|User denied )/.test(output);
               } else if (tc.name === "write_file" || tc.name === "edit_file") {
-                isError = /^(?:Error editing |User denied )/.test(output);
+                isError = /^(?:Error:|Error editing |User denied )/.test(output);
               } else if (tc.name === "call_mcp_tool" || tc.name.startsWith("mcp__")) {
                 isError = output.startsWith("MCP tool error:");
               } else if (!tool.readOnly || tc.name === "ask_question") {

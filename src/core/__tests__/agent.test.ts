@@ -1226,3 +1226,23 @@ it("preserves requirements, pending steps and check references across two lossy 
     for(const requirement of [...terms,"check docs","test17","failed"]) expect(history[1].content).toContain(requirement);
   }
 });
+
+it.each(["write_file", "edit_file"])("reports a blocked %s on memory as a tool failure", async name => {
+  const { bridge, files } = createMemoryBridge();
+  const { llm } = createScriptedLlm([
+    { toolCalls: [{ id: "blocked", name, argumentsRaw: JSON.stringify({
+      Path: "GLEIPNIR.md", ...(name === "write_file" ? { Content: "change" } : { Target: "a", Replacement: "b" }),
+    }) }] },
+    { content: "done" },
+  ]);
+  const onEvent = vi.fn();
+  await runAgent({
+    bridge, llm, isSubagent: true, onEvent, mode: "execute", model: "fake", intelligence: "off",
+    workspacePath: "E:/ws", artifactsDir: "E:/tmp", baseUrl: "http://127.0.0.1:8092/v1",
+    conversationId: "test", messages: [{ role: "user", content: "change settings" }],
+  });
+  expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+    type: "tool-result", name, isError: true, output: expect.stringContaining("Subagents cannot modify"),
+  }));
+  expect(files.size).toBe(0);
+});

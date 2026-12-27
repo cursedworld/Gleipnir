@@ -1,7 +1,7 @@
 import {createIndexTool} from "../projectIndex";
 import {compactMessagesIfNeeded} from "../context";
 import type {LlmClient} from "../llm";
-import {it, expect} from "vitest";
+import {it, expect, vi} from "vitest";
 import type {HostBridge} from "../bridge";
 import {inspectEndpoint} from "../diagnostics";
 import {ensureBundledSkills} from "../skills";
@@ -170,4 +170,22 @@ it("preserves prior prose summary across multi-compaction even when Task memory 
   );
   expect(second.compacted).toBe(true);
   expect(seenPrompts[1]).toContain("PROSE_MARKER_42");
+});
+
+it("rechecks the memory root after approving a file change", async () => {
+  const write = vi.fn();
+  const ctx = {
+    workspacePath: "/project",
+    bridge: {
+      getAppDataDir: async () => "/appdata",
+      insideWorkspace: async () => false,
+      fsWriteText: write,
+    },
+    requestApproval: async () => "allow",
+  } as unknown as ToolContext;
+  for (const tool of createFsTools().filter(t => ["write_file", "edit_file"].includes(t.name))) {
+    await expect(tool.execute({Path:"GLEIPNIR.md", Content:"new", Target:"old", Replacement:"new"},ctx))
+      .rejects.toThrow("Memory path outside its root");
+  }
+  expect(write).not.toHaveBeenCalled();
 });
