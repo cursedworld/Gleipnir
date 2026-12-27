@@ -319,6 +319,7 @@ export interface AppSettings {
   webSearchEnabled: boolean;
   smartContext: boolean;
   hooks: import("./hooks").Hooks;
+  worktrees: boolean;
   selfReview: boolean;
   verification: import("./verification").VerificationMode;
   lastWorkspace: string;
@@ -550,6 +551,7 @@ export function getDefaultSettings(appDataDir: string, home = homeFromAppData(ap
     webSearchEnabled: true,
     smartContext: true,
     hooks: { requireRead: true, checkSyntax: true },
+    worktrees: false,
     selfReview: true,
     verification: "repair",
     lastWorkspace: workspace,
@@ -917,6 +919,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
         requireRead: parsed.hooks?.requireRead !== false,
         checkSyntax: parsed.hooks?.checkSyntax !== false,
       },
+      worktrees: parsed.worktrees === true,
       verification: parsed.verification === "off" || parsed.verification === "check" ? parsed.verification : defaults.verification,
       requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
       model: { ...mergedModel, slotMode: validSlotMode(mergedModel.slotMode) },

@@ -1006,6 +1006,12 @@ export const SettingsModal: React.FC = () => {
                 />
                 <span>{t("review.setting")}</span>
               </label>
+              <label className="checkbox-row">
+                <input type="checkbox" checked={draft.worktrees}
+                  onChange={e=>setDraft({...draft,worktrees:e.target.checked})}/>
+                <span>{t("trees.setting")}</span>
+              </label>
+              <small className="muted">{t("trees.help")}</small>
               <div className="settings-group-title">{t("hooks.title")}</div>
               {(["requireRead", "checkSyntax"] as const).map(key => (
                 <label className="checkbox-row" key={key}>

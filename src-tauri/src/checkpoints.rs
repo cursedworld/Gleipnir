@@ -652,6 +652,24 @@ fn changed(before: &Files, after: &Files) -> BTreeSet<String> {
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) fn test_worker_checkpoint(root: &Path, app: &Path) -> String {
+    Store::open(root, app).unwrap().run(Action::Create {label:"test".into(),automatic:true}).unwrap()["id"].as_str().unwrap().into()
+}
+
+// The coordinator can only install a reviewed patch under an open task
+// checkpoint which actually retained the original file for rollback.
+pub(crate) fn install_patch(root:&Path,app:&Path,id:&str,path:&str,old:&str,new:&str)->Result<()> {
+    let _guard=LOCK.lock().map_err(|e|e.to_string())?;
+    let store=Store::open(root,app)?;
+    let item=store.load(id)?;
+    if item.kind!="agent" || item.after.is_some() || !item.before.get(path).is_some_and(|s|!s.is_empty()) {
+        return Err("A restorable checkpoint is required for this file".into());
+    }
+    store.blob(item.before.get(path))?.ok_or("Missing checkpoint content")?;
+    crate::fs::write_revision(&store.target(path)?,new.as_bytes(),Some(old))
+}
+
 #[tauri::command]
 pub async fn checkpoint(app: AppHandle, workspace: String, action: Action) -> Result<Value> {
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;

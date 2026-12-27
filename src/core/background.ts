@@ -1,3 +1,4 @@
+import type { TreeService, WorkerTree } from "./worktrees";
 import { PlacementMiss } from "./cluster";
 import type {Assignment} from "./cluster";
 import { assignedName, nameParameter } from "./workerInfo";
@@ -12,6 +13,8 @@ export interface TaskRow {
   id:string;
   turn:string;
   role:WorkerRole;
+  tree?:WorkerTree;
+  treeError?:string;
   remote?:Assignment;
   routing?:string;
   waiting?:boolean;
@@ -48,7 +51,8 @@ export class TaskQueue {
     private signal?:AbortSignal,private timeout=180000,private defaultSteps=10,
     private assign?:(role:WorkerRole,name?:string)=>Assignment|undefined,
     private localSlots:()=>number=()=>2,readonly capacity=6,
-    private place?:(job:import("./placement").Demand)=>import("./placement").Placement){
+    private place?:(job:import("./placement").Demand)=>import("./placement").Placement,
+    private trees?:TreeService){
     if(signal?.aborted)this.closed=true;
     else signal?.addEventListener("abort",this.close,{once:true});
   }
@@ -245,6 +249,7 @@ export class TaskQueue {
     return list.map(({row,patch,applied})=>{
       if(!pendingTask(row))this.delivered.add(row.id);
       return {id:row.id,name:row.name,role:row.role,state:row.state,report:row.report,
+        tree:row.tree?.base, fallback:row.treeError,
         proposal:patch && row.state==="complete"?{path:patch.path,applied:!!applied}:undefined};
     });
   }
@@ -257,8 +262,24 @@ export class TaskQueue {
     if(!p || job.row.state!=="complete" || job.applied || ctx.mode==="plan")throw Error("No applicable proposal");
     if(!ctx.bridge.insideWorkspace || !await ctx.bridge.insideWorkspace(ctx.workspacePath,p.path))
       throw Error("Patch outside workspace");
+    const tree=job.row.tree;
+    if(tree && this.trees){
+      const view=await this.trees.preview(tree.id);
+      if(!view.token)throw Error(view.conflict||"Patch conflict");
+      const rivals=view.peers.map(peer=>peer.name+" L"+peer.start+"–"+peer.end+(peer.conflict?" (conflict)":""));
+      const decision=await ctx.requestApproval({kind:"patch",untrusted:true,title:"Apply · "+tree.name,
+        detail:[p.path+" · "+tree.base.slice(0,10),...rivals,view.diff,
+          view.working ? "Workspace changes (preserved)\n"+view.working : ""].filter(Boolean).join("\n")});
+      if(decision==="deny") throw Error("Patch denied");
+      ctx.signal?.throwIfAborted();
+      job.row.tree=await this.trees.apply(tree.id,view.token);
+      job.applied=true;
+      this.notify();
+      ctx.emitEvent?.({type:"file-written",path:p.path});
+      return "Updated "+p.path;
+    }
     const preview=(text:string)=>job.row.remote?text:text.slice(0,2500);
-    const decision=await ctx.requestApproval({kind:"patch",untrusted:!!job.row.remote,title:"Apply proposed patch",detail:p.path+"\n− "+preview(p.before??p.original)+"\n+ "+preview(p.after??p.content)+"\n"+job.row.report});
+    const decision=await ctx.requestApproval({kind:"patch",untrusted:true,title:"Apply proposed patch",detail:p.path+"\n− "+preview(p.before??p.original)+"\n+ "+preview(p.after??p.content)+"\n"+job.row.report});
     if(decision==="deny")throw Error("Patch denied");
     ctx.signal?.throwIfAborted();
     const current=await ctx.bridge.fsReadText(p.path);
@@ -313,7 +334,7 @@ export function queueTools(queue:TaskQueue):AgentTool[]{
   }];
 }
 
-export function proposalTool(root:string,reads:Map<string,string>,propose:(p:Proposal)=>void):AgentTool{
+export function proposalTool(root:string,reads:Map<string,string>,propose:(p:Proposal)=>void|Promise<void>):AgentTool{
   return {
     name:"propose_patch",readOnly:true,planAllowed:true,
     description:"Propose one exact replacement in a fully read project file. Does not write.",
@@ -326,7 +347,7 @@ export function proposalTool(root:string,reads:Map<string,string>,propose:(p:Pro
       const edit=applyAtomicEdits(original,[{Target:args.Target,Replacement:args.Replacement}]);
       if(!edit.ok)throw Error(edit.error);
       if(edit.content===original)throw Error("No change");
-      propose({path,original,content:edit.content,before:args.Target,after:args.Replacement});
+      await propose({path,original,content:edit.content,before:args.Target,after:args.Replacement});
       return "Proposed change for coordinator review: "+path;
     }
   };

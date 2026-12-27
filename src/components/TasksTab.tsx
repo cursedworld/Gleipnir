@@ -1,3 +1,4 @@
+import {WorktreesPanel} from "./WorktreesPanel";
 import { useWorkers, WorkersPanel, isActive } from "./WorkersPanel";
 import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,6 +8,7 @@ export const TasksTab: React.FC = () => {
   const { t } = useTranslation();
   const jobs = useAppStore(s=>s.activeConversation.shellJobs)??[];
   const workers = useWorkers();
+  const workspace = useAppStore(s => s.activeConversation.workspacePath);
   const chatId = useAppStore(s => s.activeConversation.id);
   const focus = useAppStore(s => s.workerFocus);
   const show = useAppStore(s => s.showWorker);
@@ -21,6 +23,7 @@ export const TasksTab: React.FC = () => {
         {t("workers.processes")} {jobs.some(j => j.state === "running") && <b>{jobs.filter(j => j.state === "running").length}</b>}
       </button>
     </div>}
+    <WorktreesPanel key={chatId + workspace}/>
     {selected ? <WorkersPanel workers={workers} selected={focus.key} /> : <Processes />}
   </>;
 };

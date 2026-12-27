@@ -1,3 +1,4 @@
+mod worktrees;
 mod data_migration;
 mod cluster;
 mod fleet;
@@ -56,6 +57,7 @@ pub fn run() {
             basalt::basalt_draft_status,
             project_index::project_index,
             checkpoints::checkpoint,
+            worktrees::worktree,
             code::code_symbol,
             code::project_rules,
             code::syntax_issue,

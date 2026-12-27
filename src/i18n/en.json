@@ -211,6 +211,26 @@
     "requireRead": "Require a read before each direct edit of an existing file",
     "checkSyntax": "Check syntax with Tree-sitter after saving"
   },
+  "trees": {
+    "setting": "Isolate local patch workers in Git worktrees",
+    "help": "Background patch tasks receive individual copies of tracked text files. Requires Git. Review and clean up under Tasks.",
+    "files": "files",
+    "skipped": "skipped",
+    "fallback": "Using standard proposal without worktree",
+    "noEdit": "No edits",
+    "remove": "Remove copy",
+    "preview": "Compare",
+    "apply": "Apply",
+    "confirm": "Confirm",
+    "applyConfirm": "Create a checkpoint and apply this edit to the project?",
+    "removeConfirm": "Permanently remove this working copy and its proposal?",
+    "conflict": "Line conflict",
+    "other": "Other region",
+    "current": "Workspace changes",
+    "installed": "Edit applied",
+    "wait": "Apply or remove after task completion",
+    "limit": "Tracked text up to 128 KiB per file. Size excludes metadata."
+  },
   "requirements": {
     "title": "Requirements",
     "attention": "Needs review",

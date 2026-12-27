@@ -195,14 +195,26 @@ it("counts legacy output once and does not double count cached input",()=>{
   expect(summarizeUsage(sessions,"2026-12-18").total).toBe(105);
 });
 
-it("runs the full patch handoff through the coordinator with BOM, approval and one checkpoint", async()=>{
+it.each(["classic","isolated","denied","fallback"])("routes the %s patch through approval and one checkpoint", async scenario=>{
+  const tree={id:"copy",name:"Editor",root:"C:/isolated",base:"abcdef",bytes:5,files:1,skipped:0,applied:false};
+  const reads:string[]=[];
+  const service:import("../worktrees").TreeService={
+    create:async()=>{if(scenario==="fallback")throw Error("No Git");return tree;},
+    list:async()=>[tree], paths:async()=>["a.ts"],remove:async()=>{},
+    stage:async(id,path,p)=>{
+      changes.push([id,path,p.original,p.content].join("|"));
+      return {...tree,path};
+    },
+    preview:async()=>({start:1,end:1,diff:"+new",working:"",token:"revision",peers:[]}),
+    apply:async(id,token)=>{changes.push(id+" "+token);return {...tree,applied:true};},
+  };
   let main=0,child=0;
   const changes:string[]=[];
   const call=(name:string,args:object)=>stream("",[{index:0,id:"c"+main+child,type:"function",
     function:{name,arguments:JSON.stringify(args)}}]);
   const bridge={
     insideWorkspace:async()=>true,
-    fsReadText:async()=>({content:"old\r\n",has_bom:true,total_lines:1}),
+    fsReadText:async(path:string)=>{reads.push(path);return {content:"old\r\n",has_bom:true,total_lines:1};},
     fsWriteText:async(_:string,text:string,_o:boolean,_a:boolean,_t:boolean,_s:unknown,expected:string)=>{
       changes.push("write "+JSON.stringify([text,expected]));
     },
@@ -224,8 +236,15 @@ it("runs the full patch handoff through the coordinator with BOM, approval and o
   await runAgent({bridge,llm:new LlmClient(bridge),baseUrl:opts.baseUrl,model:"fake",workspacePath:"C:/fixture",
     artifactsDir:"C:/temp",conversationId:"test",mode:"auto",intelligence:"off",maxSteps:6,
     beforeFirstMutation:async()=>{changes.push("checkpoint");},
-    onApprovalRequest:async req=>{changes.push(req.kind);return "allow";},
+    trees:scenario==="classic"?undefined:service,executionPolicy:"turbo",
+    onApprovalRequest:async req=>{changes.push(req.kind);return scenario==="denied"?"deny":"allow";},
     messages:[{role:"user",content:"Patch"}]});
+  if(scenario==="isolated" || scenario==="denied"){
+    expect(reads.map(p=>p.replace(/\\/g,"/"))).toEqual(["C:/isolated/a.ts"]);
+    expect(changes).toEqual(["copy|a.ts|\uFEFFold\r\n|\uFEFFnew\r\n","checkpoint","patch",
+      ...(scenario==="isolated"?["copy revision"]:[])]);
+    return;
+  }
   expect(changes).toEqual(["checkpoint","patch","write "+JSON.stringify(["\uFEFFnew\r\n","\uFEFFold\r\n"])]);
 });
 
@@ -259,4 +278,12 @@ it("serializes local background workers on a 1-slot model and passes patch propo
   expect(peak).toBe(1);
   expect(receivedPatches).toHaveLength(1);
   q.close();
+});
+
+it("blocks hidden and outside paths before worker tools run",async()=>{
+  const {relativeFile}=await import("../worktrees");
+  expect(relativeFile("/work/copy",".")).toBe("");
+  expect(relativeFile("/work/copy","src/file")).toBe("src/file");
+  for(const path of ["/work/other/a","../project/key","src/../.git/config","x/.env"])
+    expect(()=>relativeFile("/work/copy",path)).toThrow();
 });

@@ -107,3 +107,23 @@
 .agent-deps { margin-top: 6px; flex-wrap: wrap; }
 .agent-call { padding: 6px 0; border-bottom: 1px solid var(--border); }
 .agent-call code { font: 12px var(--mono); }
+
+.tree-panel {
+  flex: none;
+  margin: 8px 10px;
+  padding: 9px 11px;
+  font-size: 12px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  max-height: 58vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.tree-panel summary { cursor:pointer; color:var(--text); }
+.tree-panel small { color:var(--text-muted); display:block; }
+.tree-row { margin-top:8px; border-top:1px solid var(--border); padding:8px 0; }
+.tree-row pre { background:#131316; border-radius:6px; padding:8px; max-height:25vh; overflow:auto; }
+.tree-buttons { display:flex; flex-wrap:wrap; gap:6px; margin-block:8px; align-items:center; }
+.tree-add {color:#63d292}
+.tree-del,.tree-panel [role=alert] {color:#ff9393}

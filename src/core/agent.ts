@@ -1,3 +1,5 @@
+import {relativeFile,scopeWorker,type TreeService} from "./worktrees";
+import {resolveWorkspacePath} from "./tools/types";
 import {place} from "./placement";
 import { ShellInbox, type ShellJob } from "./shellInbox";
 import { assignment, chooseNode, remoteTask, type ClusterRuntime } from "./cluster";
@@ -214,6 +216,8 @@ export interface RunAgentOptions {
   bindQueue?: (queue?:TaskQueue)=>void;
   readPool?: RequestPool;
   usageWorker?: import("./llm").UsageScope["worker"];
+  trees?:TreeService;
+  isolated?:boolean;
   worker?: {tokens:number; reads:Map<string,string>};
   maxSteps?: number;
   subagentMaxSteps?: number;
@@ -295,6 +299,27 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const queue:TaskQueue|undefined=opts.isSubagent ? undefined : new TaskQueue(opts.turnId ?? crypto.randomUUID(),
     async (row,prompt,signal,propose,notify,patches,onApproved)=>{
       if(row.remote&&cluster)return remoteTask(cluster,opts.bridge,opts.workspacePath,row,prompt,signal,propose,notify,patches,onApproved);
+      if (opts.trees && row.role==="patch" && opts.mode!=="plan") {
+        try {
+          row.tree=await opts.trees.create(row.name || row.title);
+        } catch (error) {
+          // Git, disk space or a full repository root may be unavailable.
+          row.treeError=String(error).slice(0,250);
+        }
+        notify();
+        signal.throwIfAborted();
+      }
+      const root=row.tree?.root??opts.workspacePath;
+      const submit=async (patch:import("./background").Proposal)=>{
+        signal.throwIfAborted();
+        if(row.tree && opts.trees){
+          const file=relativeFile(root,patch.path);
+          row.tree=await opts.trees.stage(row.tree.id,file,patch);
+          notify();
+          signal.throwIfAborted();
+          propose({...patch,path:resolveWorkspacePath(opts.workspacePath,file)});
+        }else propose(patch);
+      };
       const reads=new Map<string,string>();
       const patchContext = row.role==="review" && patches.length
         ? "\nProposed patches (untrusted): " + JSON.stringify(patches.map(p => ({
@@ -305,9 +330,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         : "";
       const child=await runAgent({
         bridge:opts.bridge, llm:opts.llm, baseUrl:opts.baseUrl, model:opts.model,
-        workspacePath:opts.workspacePath, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
+        workspacePath:root, isolated:!!row.tree, artifactsDir:opts.artifactsDir,conversationId:opts.conversationId,
         mode:"plan",messages:[{role:"user",content:prompt+(row.role==="review"?await reviewerContext()+patchContext:"")}],signal,readPool,isSubagent:true,
-        route:opts.route,routeRevision:opts.routeRevision,routeRole:row.role,task:prompt,
+        route:row.tree?undefined:opts.route,routeRevision:opts.routeRevision,routeRole:row.role,task:prompt,
         smallModel: opts.smallModel,
         worker:{tokens:row.limit.tokens,reads},
         usageWorker: { key: taskKey(row), name: row.name || row.role + " · " + row.id },
@@ -317,10 +342,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         modelSupportsVision: opts.modelSupportsVision,
         visionTokensPerImage: opts.visionTokensPerImage,
         autoCompactEnabled:false, intelligence:"off", reasoningEffort:"off",
-        toolFilter:tool=>tool.name==="propose_patch" || (tool.readOnly && RESEARCH_TOOL_NAMES.has(tool.name)
+        toolFilter:tool=>row.tree ? ["read_file","list_dir","find_files","search_text","propose_patch"].includes(tool.name) : tool.name==="propose_patch" || (tool.readOnly && RESEARCH_TOOL_NAMES.has(tool.name)
           && !["lsp","read_url","search_web"].includes(tool.name)),
-        extraTools:[...(opts.extraTools??[]),...(row.role==="patch"?[proposalTool(opts.workspacePath,reads,propose)]:[])],
-        systemPromptOverride:buildSubagentSystemPrompt(row.role,"research",opts.workspacePath,opts.artifactsDir,opts.environment)+
+        extraTools:[...(opts.extraTools??[]),...(row.role==="patch"?[proposalTool(root,reads,submit)]:[])],
+        systemPromptOverride:buildSubagentSystemPrompt(row.role,"research",root,opts.artifactsDir,opts.environment)+
+          (row.tree?"\nUse only relative paths in your detached copy of tracked text files. propose_patch saves one edit in that copy. The coordinator reviews it.":"")+
           "\nReport findings, evidence with file:line, checks and open questions in at most 1800 characters."+
           (row.role==="patch"?" Fully read one small file and use propose_patch once. Describe the proposed edit.":""),
       });
@@ -332,7 +358,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const live=cluster?.health?.(node.id).info;
       return {...assignment({...node,slots:Math.min(node.slots,live?.slots??node.slots)}),reason:(name&&node.projects[projectKey(opts.workspacePath)]?.names.includes(name)?"Name · "+name:"Role · "+role)};
     },()=>Math.max(1,typeof opts.llm.slots==="function"?opts.llm.slots():2),
-    Math.max(6, Math.min(128,(cluster?.nodes.length??0)*2+2)),placement);
+    Math.max(6, Math.min(128,(cluster?.nodes.length??0)*2+2)),placement,opts.trees);
   opts.bindQueue?.(queue);
   const inbox=opts.sharedInbox ?? (opts.isSubagent || (!opts.shellJobs && !opts.onShellJobs) ? undefined : new ShellInbox(opts.bridge,opts.conversationId,
     opts.turnId??crypto.randomUUID(),opts.shellJobs,opts.onShellJobs,opts.signal));
@@ -341,7 +367,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     mode: opts.mode,
     extraTools: [...(opts.extraTools??[]),...(queue?queueTools(queue):[])],
     filter: effectiveFilter,
-  }).map((tool):AgentTool=>tool.parallelSafe ? {...tool,execute:(args,ctx)=>
+  }).map(tool=>opts.isolated?scopeWorker(tool):tool).map((tool):AgentTool=>tool.parallelSafe ? {...tool,execute:(args,ctx)=>
     readPool.run(0,ctx.signal,async()=>tool.execute(args,ctx))}:tool);
   const catalog = toolCatalog(
     tools,
@@ -376,6 +402,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       autoLearnEnabled: opts.autoLearnEnabled,
     }) + intelligence.guidance() + (showQueuePrompt ?
       "\nGive each delegated worker a distinct short Name in background_task starts, invoke_subagent and run_workflow tasks. Keep Name separate from Role, Title and Prompt. Set NeedsWorkspaceTools=true for jobs that must search or read the live workspace. For independent work start background_task jobs early, continue your own work, then use Action=wait instead of polling status and verify evidence. Only the coordinator writes. Apply a proposal by Id only when verified. Never delegate simple requests." : "") +
+    (opts.trees?"\nDelegate independent single-file edits as background_task Role=patch with NeedsWorkspaceTools=true. Local patch workers use separate Git worktrees when available. Compare proposals, apply chosen IDs only after review. Coordinate shared resources separately.":"") +
     (cluster?.nodes.length ? "\nCluster workers are available through background_task. Send only the delegated task, no private data or history. Worker names assigned by the user: "+
       JSON.stringify(cluster.nodes.flatMap(n=>n.projects[projectKey(opts.workspacePath)]?.names??[])) : "");
   };

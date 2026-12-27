@@ -23,7 +23,7 @@ jobs:
           node-version: 22
       - run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf openssl libssl-dev libgomp1 libxdo-dev
+          apt-get install -y --no-install-recommends git libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf openssl libssl-dev libgomp1 libxdo-dev
           npm ci
           python3 scripts/pack_cpu.py
           (cd src-tauri && python3 -m unittest test_basalt_draft)

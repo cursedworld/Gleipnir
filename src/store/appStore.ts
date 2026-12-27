@@ -1,3 +1,5 @@
+import {createVerifier} from "../core/verification";
+import {worktrees} from "../core/worktrees";
 import { ShellInbox, consumeJobs, reconcileJobs } from "../core/shellInbox";
 import {recordShellExit} from "../core/conversations";
 import { resourceStatus, probeNode } from "../core/fleet";
@@ -287,6 +289,7 @@ interface AppStoreState {
   checkpointRevision: number;
   checkpointPath?: string;
   showCheckpoint: (id: string, path?: string) => void;
+  applyWorkerTree:(workspace:string,id:string,token:string)=>Promise<void>;
   resources: Resources | null;
   guardAlert: string | null;
   refreshResources: () => Promise<void>;
@@ -499,6 +502,42 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   checkpointBusy: false,
   checkpointId: null,
   checkpointRevision: 0,
+  applyWorkerTree:(workspace,id,token)=>withRunLock(get,set,async controller=>{
+    const chat=get().activeConversation;
+    if(!isTauri() || chat.workspacePath!==workspace || chat.mode==="plan") throw Error("Check project and mode");
+    const history=checkpoints(workspace);
+    const point=await history.create("Git worktree · "+id.slice(0,8),true);
+    const notice=(text:string,isError=false,checkpointId?:string)=>{
+      set(({activeConversation:c})=>({activeConversation:{...c,uiItems:[...c.uiItems,
+        {id:makeId("wt"),kind:"notice",text,isError,checkpointId}]}}));
+    };
+    try {
+      controller.signal.throwIfAborted();
+      const tree=await worktrees(workspace).apply(id,token,point.id);
+      const verify=createVerifier({mode:get().settings.verification==="off"?"off":"check",
+        changed:()=>history.changes(point.id),related:get().settings.smartContext?p=>relatedChecks(workspace,p):undefined},
+        get().settings.model.baseUrl);
+      await verify({
+        mode:"auto",workspacePath:workspace,conversationId:chat.id,artifactsDir:"",bridge,signal:controller.signal,
+        requestApproval:req=>new Promise(resolve=>{
+          if(controller.signal.aborted) return resolve("deny");
+          set({pendingApproval:{request:{...req,id:makeId("wt-check")},resolve}});
+        }),
+        emitEvent:ev=>{
+          if(ev.type==="verification")notice(i18n.t("verification."+ev.state,{n:ev.count,command:ev.command??""}),
+            !["passed","syntaxPassed"].includes(ev.state));
+        },
+        askQuestion:async()=>"",onSteps:()=>{},onPlan:()=>{},onArtifact:()=>{},signalStopAfterTool:()=>{},
+      },false,async()=>{});
+      if(tree.path)notice(i18n.t("trees.installed")+" · "+tree.path,false,point.id);
+    } catch(e) {
+      notice(String(e),true);
+    } finally {
+      const result=await history.finish(point.id);
+      if(result.count) set(s=>({checkpointId:point.id,checkpointRevision:s.checkpointRevision+1}));
+      await saveConversation(bridge,get().activeConversation,true);
+    }
+  }),
   showCheckpoint: (id, checkpointPath) => set((s) => ({
     checkpointPath,
     rightPanelOpen: true, rightTab: "changes", checkpointId: id,
@@ -1607,6 +1646,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         continuing: continuation || !!planItemId,
         intelligence: settings.model.thinkingEffort,
         selfReview: settings.selfReview,
+        trees:settings.worktrees && history && effectiveMode!=="plan" ?
+          worktrees(convUpdated.workspacePath,()=>checkpointId) : undefined,
         dataReview: data && history ? {
           observe: (path, text) => observeInput(data, path, text),
           check: async () => checkpointId ? reviewData(history, checkpointId, data, controller.signal) : [],

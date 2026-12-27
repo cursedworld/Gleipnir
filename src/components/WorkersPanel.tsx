@@ -133,6 +133,10 @@ function WorkerDetails({ worker, workers }: { worker: WorkerInfo; workers: Worke
         </button>)}
     </div>}
     <WorkerRoute owner={worker.key}/>
+    {job?.tree && <><h3>Git worktree · {job.tree.base.slice(0,10)}</h3>
+      <p>{job.tree.root}</p><small>{job.tree.files} {t("trees.files")} · {(job.tree.bytes/1048576).toFixed(2)} MiB</small>
+      {job.tree.path && <p>{job.tree.path}</p>}</>}
+    {job?.treeError && <p>{t("trees.fallback")} · {job.treeError}</p>}
     <h3>{t("workers.assignment")}</h3>
     <p>{worker.prompt}</p>
     {!!trace?.calls.length && <>

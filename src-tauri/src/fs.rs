@@ -103,7 +103,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_revision(path, bytes, None)
 }
 
-fn write_revision(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<(), String> {
+pub(crate) fn write_revision(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
