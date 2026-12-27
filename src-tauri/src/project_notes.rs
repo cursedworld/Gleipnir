@@ -32,13 +32,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 fn real(p: &Path) -> Result<fs::Metadata> {
     let m = fs::symlink_metadata(p).map_err(err)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
-            return Err("Linked path".into());
-        }
-    }
+    // Reject symlinks and NTFS junctions, while allowing OneDrive/CompactOS reparse points.
     if m.is_symlink() {
         return Err("Linked path".into());
     }
@@ -77,12 +71,15 @@ fn source(root: &Path, relative: &str) -> Result<String> {
             || [
                 "secret",
                 "credential",
+                "password",
                 "id_rsa",
                 "id_ed25519",
                 ".pem",
                 ".key",
                 ".p12",
                 ".pfx",
+                ".env",
+                ".jks",
                 ".log",
             ]
             .iter()
@@ -108,7 +105,9 @@ fn store_path(app: &Path, root: &Path) -> Result<PathBuf> {
         }
         builder.create(&dir).map_err(err)?;
     }
-    real(&dir)?;
+    if !real(&dir)?.is_dir() {
+        return Err("Invalid project notes directory".into());
+    }
     Ok(dir.join(format!("{}.json", hash(name.as_bytes()))))
 }
 fn run(app: &Path, workspace: &Path, action: Action) -> Result<Value> {
@@ -116,7 +115,7 @@ fn run(app: &Path, workspace: &Path, action: Action) -> Result<Value> {
         return Err("Select project".into());
     }
     let root = dunce::canonicalize(workspace).map_err(err)?;
-    if !root.is_dir() {
+    if !root.is_dir() || root.parent().is_none() {
         return Err("Select project directory".into());
     }
     if let Action::Check { paths } = action {
@@ -151,7 +150,13 @@ fn run(app: &Path, workspace: &Path, action: Action) -> Result<Value> {
             {
                 return Err("Invalid project notes".into());
             }
-            crate::fs::write_revision(&file, s.as_bytes(), current.as_deref())?;
+            crate::fs::write_revision(&file, s.as_bytes(), current.as_deref()).map_err(|e| {
+                if e.contains("Patch conflict") {
+                    "STALE".into()
+                } else {
+                    e
+                }
+            })?;
             return Ok(json!({"revision":hash(s.as_bytes()),"data":s}));
         }
         if current.is_some() {

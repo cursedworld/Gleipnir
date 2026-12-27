@@ -164,6 +164,7 @@ async function main() {
       skillsSection: initial.skills,
       mcpSection: initial.mcp,
       smallModel: settings.model.smallModel,
+      memoryToolsEnabled: false,
     });
     const baseTools = buildToolList({ mode: args.mode, extraTools: [...extraTools, ...initial.tools] });
     const toolDefs = toolCatalog(
@@ -189,7 +190,11 @@ async function main() {
       messages: [{ role: "user", content: args.prompt }],
       route,task:args.prompt,maxContext:settings.model.maxContext,
       intelligence:settings.model.thinkingEffort, selfReview:settings.selfReview, language:settings.language,
+      verification: settings.verification === "off" || settings.verification === "check"
+        ? { mode: settings.verification, changed: async () => [] }
+        : undefined,
       smallModel: settings.model.smallModel,
+      autoLearnEnabled: false,
       autoCompactEnabled: settings.model.autoCompactEnabled,
       autoCompactPercent: settings.model.autoCompactPercent,
       extraTools,
@@ -227,6 +232,9 @@ async function main() {
             break;
           case "loop-guard":
             console.warn(`[LOOP ${ev.action}] ${ev.name}`);
+            break;
+          case "quality-warning":
+            console.warn(`[QUALITY ${ev.reason}] ${ev.detail}`);
             break;
           case "done":
             console.log(`\n[DONE] steps=${ev.stepsUsed} stoppedForPlan=${ev.stoppedForPlan}`);

@@ -136,7 +136,7 @@ export const ContextPopover: React.FC<ContextPopoverProps> = ({
           {t("context.selection", selection)}
           {selection.fragments?.map((row, i) => (
             <details key={i} style={{ marginTop: 6, overflowWrap: "anywhere" }}>
-              <summary style={{ cursor: "pointer" }}>≈{row.tokens} · {row.text.split(" — ")[0].replace(/\[(path|symbol|hub|name|test|caller|import)\]$/, (_, reason) => "· " + t("context.indexReason." + reason))}</summary>
+              <summary style={{ cursor: "pointer" }}>≈{row.tokens} · {row.text.split(" — ")[0].replace(/\s*\[(path|symbol|hub|name|test|caller|import)\](?:\s+.*)?$/, (_, reason) => " · " + t("context.indexReason." + reason))}</summary>
               <code>{row.text}</code>
             </details>
           ))}

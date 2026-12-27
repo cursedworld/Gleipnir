@@ -483,8 +483,15 @@ const ContextControl: React.FC = () => {
   const compactActiveChat = useAppStore((s) => s.compactActiveChat);
   const restartModel = useAppStore((s) => s.restartModel);
   const openSettings = useAppStore((s) => s.openSettings);
+  const convId = useAppStore((s) => s.activeConversation.id);
+  const noteSelection = useAppStore((s) => s.noteSelection);
 
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
+
+  const activeNotes =
+    noteSelection && noteSelection.chat === convId && noteSelection.workspace === workspacePath && !noteSelection.error
+      ? noteSelection
+      : undefined;
 
   const baseBreakdown = useMemo(
     () =>
@@ -500,6 +507,8 @@ const ContextControl: React.FC = () => {
         mcpTools,
         webSearchEnabled,
         autoLearnEnabled,
+        projectFacts: !!activeNotes,
+        projectNotesTokens: activeNotes?.tokens ?? 0,
         maxContext,
         autoCompactEnabled,
         autoCompactPercent,
@@ -523,6 +532,7 @@ const ContextControl: React.FC = () => {
       mcpTools,
       webSearchEnabled,
       autoLearnEnabled,
+      activeNotes,
       maxContext,
       autoCompactEnabled,
       autoCompactPercent,

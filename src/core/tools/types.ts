@@ -43,6 +43,7 @@ export interface ToolContext {
   artifactsDir: string;
   conversationId: string;
   mode: AgentMode;
+  isSubagent?: boolean;
   signal?: AbortSignal;
   requestApproval: (req: Omit<ApprovalRequest, "id">) => Promise<ApprovalDecision>;
   askQuestion: (questions: QuestionItem[]) => Promise<string>;

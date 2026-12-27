@@ -20,7 +20,7 @@ type Job = { scope: string; command: string; task?: string; original?: string; r
 const claims: [Kind, RegExp][] = [
   [
     "test",
-    /(?:\btests?\s+(?:(?:all|have|are|were|have been)\s+)*(?:passed|passing|green|successful)|\b\d+\s+(?:tests? )?passed\b|тест[а-яё]*\s+(?:(?:все|были)\s+)?(?:успеш|пройд|прош|зел[её]н)|(?:прошл[ои]|пройдены|прошло успешно)\s+(?:все\s+)?(?:\d+\s+)?тест)/i,
+    /(?:\btests?\s+(?:(?:all|have|are|were|have been)\s+)*(?:passed|passing|green|successful)|\b[1-9]\d*\s+(?:tests? )?passed\b|тест[а-яё]*\s+(?:(?:все|были)\s+)?(?:успеш|пройд|прош|зел[её]н)|(?:прошл[ои]|пройдены|прошло успешно)\s+(?:все\s+)?(?:[1-9]\d*\s+)?тест)/i,
   ],
   [
     "build",
@@ -130,9 +130,14 @@ export class Evidence {
   verification?: VerificationState;
   denied = false;
   errors = 0;
+  backgroundKind(id: string): Kind | undefined {
+    const bg = this.background.get(id);
+    return bg ? category(bg.command) : undefined;
+  }
   observe(e: AgentEvent) {
     if (e.type === "subagent-event") {
-      // A worker may have inspected another workspace or revision.
+      // Live self-subagents edit the parent workspace directly; worktree/research workers never emit file-written.
+      if (e.event.type === "file-written") this.observe(e.event);
       return;
     }
     if (e.type === "file-written") {
@@ -186,15 +191,16 @@ export class Evidence {
       this.outcomes.set(original, { command, kind, scope: job.scope, state: "pending", revision });
       return;
     }
-    const status = /^TaskId: ([^\n]+)\nRunning: false\nExit code: (-?\d+)\n/.exec(e.output);
-    const code = task
+    const status = /^TaskId: ([^\n]+)\nRunning: false\nExit code: (null|-?\d+)\n/.exec(e.output);
+    const rawCode = task
       ? status?.[1] === task
         ? status[2]
         : undefined
-      : /^Exit code: (-?\d+)(?:\n|$)/.exec(e.output)?.[1];
-    if (task && code === undefined) return;
+      : /^Exit code: (null|-?\d+)(?:\n|$)/.exec(e.output)?.[1];
+    if (task && rawCode === undefined) return;
     if (task) this.background.delete(task);
     if (job.original) this.outcomes.delete(job.original);
+    const code = rawCode === "null" ? undefined : rawCode;
     const result = kind === "test" ? testResult(e.output) : undefined;
     this.outcomes.set(String(++this.serial), {
       command,
@@ -221,7 +227,7 @@ export class Evidence {
     const bg = this.background.get(job.id);
     if (!bg) return;
     const callId = "shell:" + job.id;
-    if (job.state === "unknown" || job.exit === undefined) {
+    if (job.state === "unknown" || job.exit == null) {
       this.background.delete(job.id);
       if (bg.original) this.outcomes.delete(bg.original);
       this.outcomes.set(callId, {
@@ -268,23 +274,29 @@ export class Evidence {
     const kinds = new Set<string>();
     const checks = this.snapshot().checks;
     const latest = checks.filter((o) => o.current);
+    // A passing current check of the same kind and scope supersedes an older command string (e.g. npm test -> npm run test).
+    const activeChecks = checks.filter(
+      (o) => o.current || !latest.some((n) => n.kind === o.kind && n.scope === o.scope && n.state === "ok"),
+    );
 
     const plain = text
       .replace(/```[\s\S]*?(?:```|$)/g, "")
       .replace(/[*_`]/g, "")
       .replace(/(?:не\s+|не удалось\s+)(?:запушил|закоммитил|собрал|прошли|пройдены)/gi, "")
+      .replace(/(?:not|never|didn't|did not|failed to)\s+(?:pass|passed|build|built|push|pushed|commit|committed)\b/gi, "")
+      .replace(/\b\d+\s+(?:tests?\s+)?passed\s*[,;]\s*[1-9]\d*\s+failed\b/gi, "")
       .replace(/(?:^|[.!?\n])[^.!?\n]*\?/g, "");
     for (const [kind, pattern] of claims) {
       if (!pattern.test(plain)) continue;
       if (
         !latest.some((o) => o.kind === kind) ||
-        checks.some((o) => o.kind === kind && (!o.current || o.state !== "ok")) ||
+        activeChecks.some((o) => o.kind === kind && (!o.current || o.state !== "ok")) ||
         [...this.background.values()].some((job) => category(job.command) === kind)
       )
         kinds.add(kind);
     }
     for (const match of plain.matchAll(
-      /\b(\d+)\s+(?:тест[а-яё]*\s+(?:прош|пройд)|(?:tests?\s+)?passed\b)|(?:прошл[ио]|пройдены)\s+(?:все\s+)?(\d+)\s+тест/gi,
+      /\b([1-9]\d*)\s+(?:тест[а-яё]*\s+(?:прош|пройд)|(?:tests?\s+)?passed\b)|(?:прошл[ио]|пройдены)\s+(?:все\s+)?([1-9]\d*)\s+тест/gi,
     )) {
       if (
         !latest.some(

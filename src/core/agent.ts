@@ -1,4 +1,5 @@
 import {relativeFile,scopeWorker,type TreeService} from "./worktrees";
+import { category, testResult } from "./checks";
 import {resolveWorkspacePath} from "./tools/types";
 import {place} from "./placement";
 import { ShellInbox, type ShellJob } from "./shellInbox";
@@ -310,6 +311,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           // Git, disk space or a full repository root may be unavailable.
           row.treeError=String(error).slice(0,250);
         }
+        if (signal.aborted && row.tree) {
+          void opts.trees.remove(row.tree.id).catch(() => {});
+          row.tree = undefined;
+        }
         notify();
         signal.throwIfAborted();
       }
@@ -455,6 +460,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     artifactsDir: opts.artifactsDir,
     conversationId: opts.conversationId,
     mode: opts.mode,
+    isSubagent: opts.isSubagent,
     signal: opts.signal,
     emitEvent: emit,
     runSubagent: opts.isSubagent
@@ -527,7 +533,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             executionPolicy: opts.executionPolicy,
             commandPolicy: opts.commandPolicy,
             outsideWorkspaceWritePolicy: opts.outsideWorkspaceWritePolicy,
-            onApprovalRequest: opts.onApprovalRequest,
+            onApprovalRequest: opts.onApprovalRequest
+              ? async (req) => {
+                  const decision = await opts.onApprovalRequest!(req);
+                  if (decision === "deny") intelligence.evidence.denied = true;
+                  return decision;
+                }
+              : undefined,
             onQuestion: async () => "Subagents cannot ask the user; make a reasonable assumption.",
             usageWorker: { key: subId, name: name || role },
             measureTools:opts.measureTools,
@@ -1025,6 +1037,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let isError = false;
         let pendingPoll = false;
         let memoryUpdated = false;
+        let verificationResult: { state: "ok" | "failed" | "unknown"; counts: number[] } | undefined;
 
         if (!tool) {
           output = deferredToolNames(catalog).has(tc.name)
@@ -1075,6 +1088,17 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
                 isError = output.startsWith("MCP tool error:");
               } else if (!tool.readOnly || tc.name === "ask_question") {
                 isError = /^(?:Error:|Auto-learning is disabled)/.test(output);
+              }
+              // Parse test summaries on raw output before tail truncation drops the runner footer.
+              if (!isError && tc.name === "run_command" && typeof normalizedArgs.CommandLine === "string" &&
+                  category(normalizedArgs.CommandLine) === "test" && /^Exit code: 0(?:\n|$)/.test(norm.text)) {
+                const parsed = testResult(norm.text);
+                verificationResult = { state: parsed.state === "empty" ? "unknown" : parsed.state, counts: parsed.counts };
+              } else if (!isError && tc.name === "manage_task" &&
+                  intelligence.evidence.backgroundKind(String(normalizedArgs.TaskId ?? "")) === "test" &&
+                  /^TaskId: [^\n]+\nRunning: false\nExit code: 0\n/.test(norm.text)) {
+                const parsed = testResult(norm.text);
+                verificationResult = { state: parsed.state === "empty" ? "unknown" : parsed.state, counts: parsed.counts };
               }
               if (!isError) {
                 const hookTool = tc.name === "apply_proposal" ? "write_file" : tc.name;
@@ -1168,6 +1192,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         emit({
           type: "tool-result",
           ...(memoryUpdated && !isError ? { memoryUpdated: true } : {}),
+          ...(verificationResult ? { verificationResult } : {}),
           callId: tc.id,
           name: tc.name,
           output,
@@ -1175,6 +1200,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           ...(savedPaths.length > 0 ? { imagePaths: savedPaths } : {}),
           isError,
         });
+        if (opts.verification && !isError && !opts.isSubagent &&
+            (tc.name === "run_command" || tc.name === "call_mcp_tool" || tc.name.startsWith("mcp__"))) {
+          await intelligence.refresh();
+        }
 
         if (opts.intelligence && (warn || isError) && typeof toolMsgContent === "string") {
           const strategy = denied
@@ -1200,7 +1229,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         if (index + 1 < calls.length && !batch.has(calls[index + 1].id)) await saveProgress(index + 1);
 
         if (memoryUpdated && !isError) {
-          if (opts.getMemorySection && !opts.systemPromptOverride) {
+          const isFact = tc.name === "save_memory" && String(normalizedArgs.Scope ?? "").trim().toLowerCase() === "fact";
+          if (!isFact && opts.getMemorySection && !opts.systemPromptOverride) {
             try {
               const refreshedMem = await opts.getMemorySection();
               currentMemory = refreshedMem;

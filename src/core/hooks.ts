@@ -20,7 +20,7 @@ export function projectHooks(bridge: HostBridge, root: string, options?: Hooks) 
     return stat.is_file ? stat.size + ":" + stat.modified_ms : "missing";
   };
   const delivered = new Map<string, string>();
-  const base = normalizedPath(root);
+  const base = normalizedPath(root).replace(/\/+$/, "");
   return async (name: string, path: unknown, phase: "before" | "after") => {
     if (!root || typeof path !== "string" || !(reading.has(name) || writing.has(name))) return "";
     const full = normalizedPath(resolveWorkspacePath(root, path));
@@ -51,8 +51,16 @@ export function projectHooks(bridge: HostBridge, root: string, options?: Hooks) 
     if (read) {
       if (phase === "after") seen.add(key);
     } else if (phase === "before") {
-      if (revisions.has(key) && await revision(full) !== revisions.get(key)) {
-        throw new Error("File changed after the last read. Read it again before editing.");
+      if (revisions.has(key)) {
+        const current = await revision(full);
+        if (current !== revisions.get(key)) {
+          if (current === "missing") {
+            revisions.delete(key);
+            seen.delete(key);
+          } else {
+            throw new Error("File changed after the last read. Read it again before editing.");
+          }
+        }
       }
       if (options?.requireRead && !seen.has(key) && (await bridge.fsStat(full)).is_file)
         throw new Error("Read this existing file with read_file or inspect_symbol before editing it.");

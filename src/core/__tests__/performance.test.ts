@@ -396,3 +396,32 @@ it("does not use remote, resumed, or mismatched profiles for automatic mode", as
   expect(restored.limit(2, "auto")).toBe(2);
   expect(lab.snapshot().rows).toHaveLength(0);
 });
+
+it("counts worker loop-guard, flags unchanged verification, handles empty/all-error summaries and rejects malformed example types", async () => {
+  const m = new Measurement(blank("a", "b", "parallel", 2), 8192, 768);
+  m.tool({ type: "loop-guard", action: "warn", name: "read_file" }, "worker-1");
+  m.event({ type: "verification", state: "unchanged", count: 0, attempts: 1 });
+  const finished = m.finish(true);
+  expect(finished.loops).toBe(1);
+  expect(finished.checkFailed).toBe(true);
+
+  expect(summary([]).ram).toBe(0);
+  expect(summary([]).vram).toBe(0);
+  const allErrors = Array.from({ length: 5 }, () => ({ ...blank("a", "b", "parallel", 1), grade: "error" as const }));
+  expect(regression(allErrors, allErrors)).toBe("risk");
+
+  const badStorage = new PerformanceLab(() => ({
+    getItem: () => JSON.stringify([{ ...blank("a".repeat(64), "b".repeat(64), "parallel", 1), example: ["b".repeat(64)] }]),
+    setItem: () => {},
+    removeItem: () => {},
+  }));
+  expect(badStorage.snapshot().error).toBe(true);
+
+  const disk = store(),
+    lab = disk.load(),
+    c = context();
+  lab.arm({ chat: c.chat, model: c.settings.activeModelId, slots: 1 });
+  await lab.begin({ ...c, resources: null }, 2);
+  expect(lab.current).toBeUndefined();
+  expect(lab.snapshot().rows).toHaveLength(0);
+});

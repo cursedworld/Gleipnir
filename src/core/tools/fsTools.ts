@@ -1,4 +1,5 @@
 import type { LineStats } from "../checkpoints";
+import { isProtectedMemoryPath } from "../memory";
 import {
   isPathInsideWorkspace,
   normalizedPath,
@@ -219,7 +220,24 @@ export function createFsTools(): AgentTool[] {
         throw new Error("Overwrite and Append must be booleans.");
       }
 
-      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
+      const appDataDir = typeof ctx.bridge.getAppDataDir === "function"
+        ? await ctx.bridge.getAppDataDir().catch(() => "")
+        : "";
+      if (isProtectedMemoryPath(fullPath, ctx.workspacePath, appDataDir)) {
+        if (ctx.isSubagent) {
+          return `Error: Subagents cannot modify persistent memory files (${fullPath}).`;
+        }
+        const decision = await ctx.requestApproval({
+          kind: "memory",
+          untrusted: true,
+          title: `Modify memory file`,
+          detail: `${fullPath}\n${content.slice(0, 2000)}`,
+        });
+        ctx.signal?.throwIfAborted();
+        if (decision === "deny") {
+          return `User denied modifying memory file: ${fullPath}`;
+        }
+      } else if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
           (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(ctx.workspacePath, fullPath))) {
         const decision = await ctx.requestApproval({
           kind: "write-outside",
@@ -268,7 +286,29 @@ export function createFsTools(): AgentTool[] {
       if (!rawPath) throw new Error("Missing required parameter 'Path'.");
       const fullPath = resolveCleanPath(ctx.workspacePath, rawPath);
 
-      if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
+      const appDataDir = typeof ctx.bridge.getAppDataDir === "function"
+        ? await ctx.bridge.getAppDataDir().catch(() => "")
+        : "";
+      const isMemoryTarget = isProtectedMemoryPath(fullPath, ctx.workspacePath, appDataDir);
+      if (isMemoryTarget) {
+        if (ctx.isSubagent) {
+          return `Error: Subagents cannot modify persistent memory files (${fullPath}).`;
+        }
+        const preview = (Array.isArray(args.Edits) ? args.Edits : [args])
+          .map((e: any) => `− ${String(e?.Target ?? "").slice(0, 400)}\n+ ${String(e?.Replacement ?? "").slice(0, 400)}`)
+          .join("\n")
+          .slice(0, 2000);
+        const decision = await ctx.requestApproval({
+          kind: "memory",
+          untrusted: true,
+          title: `Edit memory file`,
+          detail: `${fullPath}\n${preview}`,
+        });
+        ctx.signal?.throwIfAborted();
+        if (decision === "deny") {
+          return `User denied editing memory file: ${fullPath}`;
+        }
+      } else if (!isPathInsideWorkspace(ctx.workspacePath, fullPath) ||
           (ctx.bridge.insideWorkspace && !await ctx.bridge.insideWorkspace(ctx.workspacePath, fullPath))) {
         const decision = await ctx.requestApproval({
           kind: "write-outside",

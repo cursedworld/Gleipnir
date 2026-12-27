@@ -1,5 +1,8 @@
 import type { HostBridge } from "./bridge";
 import { estimateTokens, extractTextFromContent, type ChatMessage, type LlmClient } from "./llm";
+import { pathKey } from "./platform";
+import { safeEntry } from "./projectNotes";
+import { normalizedPath } from "./tools/types";
 
 export const MAX_GLOBAL_MEMORY_CHARS = 3000;
 export const MAX_PROJECT_MEMORY_CHARS = 4500;
@@ -78,6 +81,33 @@ export function getMemoryPaths(appDataDir: string, workspacePath: string): {
     projectLessonsPath: cleanWs ? joinPath(cleanWs, ".gleipnir", "lessons.md") : "",
     compatCandidates: cleanWs ? [joinPath(cleanWs, "CLAUDE.md"), joinPath(cleanWs, "AGENTS.md")] : [],
   };
+}
+
+export function isProtectedMemoryPath(
+  targetPath: string,
+  workspacePath: string,
+  appDataDir: string,
+): boolean {
+  const key = pathKey(normalizedPath(targetPath));
+  if (workspacePath.trim()) {
+    const ws = getMemoryPaths("", workspacePath);
+    const protectedWs = [ws.projectPath, ws.projectLessonsPath, ...ws.compatCandidates]
+      .filter(Boolean)
+      .map((p) => pathKey(normalizedPath(p)));
+    if (protectedWs.includes(key)) return true;
+  }
+  if (appDataDir.trim()) {
+    const appBase = pathKey(normalizedPath(appDataDir)).replace(/\/+$/, "");
+    if (
+      key === `${appBase}/memory` ||
+      key.startsWith(`${appBase}/memory/`) ||
+      key === `${appBase}/project-notes` ||
+      key.startsWith(`${appBase}/project-notes/`)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function truncateWithMarker(text: string, maxChars: number): string {
@@ -627,6 +657,7 @@ export async function distillLessonsFromConversation(opts: {
       const scope: "project" | "global" = item.scope === "global" ? "global" : "project";
       const norm = normalizeLessonLine(item.text, typeof item.topic === "string" ? item.topic : undefined);
       if (!norm.text || norm.text.length < 12) continue;
+      if (!safeEntry(norm.topic + " " + norm.text)) continue;
 
       const isDupExisting = opts.existingLessons.some(
         (ex) =>

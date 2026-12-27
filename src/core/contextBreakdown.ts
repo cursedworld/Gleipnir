@@ -27,6 +27,8 @@ export interface ContextBreakdownInput {
   smartContext?: boolean;
   smallModel?: boolean;
   autoLearnEnabled?: boolean;
+  projectFacts?: boolean;
+  projectNotesTokens?: number;
   task?: string;
   mcpSection: string;
   mcpTools: McpEntry[];
@@ -86,6 +88,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     mode: input.mode,
     smallModel: input.smallModel,
     autoLearnEnabled: input.autoLearnEnabled,
+    projectFacts: input.projectFacts && input.autoLearnEnabled !== false,
   });
   const systemPromptTokens = estimateTokens(basePrompt);
 
@@ -102,9 +105,18 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
     ? estimateTokens(`${MCP_HEADER}${section.trim()}`)
     : 0;
 
+  const offlineNotes = {
+    load: async () => ({ enabled: true, notes: [], revision: "" }),
+    save: async () => { throw new Error("Display only"); },
+    check: async () => [],
+  };
   const extraSystemTools: AgentTool[] = [createSkillSearchTool(() => input.skills)];
   extraSystemTools.push(...createMemoryTools({
-    getChatPinned: () => "", setChatPinned: () => {}, autoLearnEnabled: input.autoLearnEnabled !== false, onMemoryChanged: async () => {},
+    getChatPinned: () => "",
+    setChatPinned: () => {},
+    autoLearnEnabled: input.autoLearnEnabled !== false,
+    notes: input.projectFacts ? offlineNotes : undefined,
+    onMemoryChanged: async () => {},
   }));
   if (input.workspacePath) extraSystemTools.push(createIndexTool(), createMapTool(), ...createCodeTools());
   if (input.webSearchEnabled) {
@@ -131,7 +143,7 @@ export function computeContextBreakdown(input: ContextBreakdownInput): ContextBr
   const enabledSkills = input.route ? input.route.items.filter(i=>i.id.startsWith("skill:"))
     .map(({name,tokens})=>({name,tokens})) : formattedSkills.included;
 
-  const memoryTokens = Math.max(0, input.memoryTokens ?? 0);
+  const memoryTokens = Math.max(0, (input.memoryTokens ?? 0) + Math.max(0, input.projectNotesTokens ?? 0));
   const memoryFiles = input.memoryFiles ?? [];
   const staticOverheadTokens =
     mcpToolsTokens +

@@ -128,3 +128,14 @@ it("matches common Russian build terms and skips stale high-priority entries", a
   const result = await selectNotes(io, { ...initial, notes: [...stale, fresh] }, "собери MSI");
   expect(result.selected).toEqual([fresh]);
 });
+
+it("allows re-confirming an unchanged agent note while retrieval is disabled", async () => {
+  const { io, initial } = fixture();
+  const note = await prepare(io, initial, input, "agent");
+  const saved = await commitNote(io, initial, note);
+  const disabledBook = await io.save({ ...saved, enabled: false });
+  const renewed = await prepare(io, disabledBook, input, "agent", note);
+  expect(renewed.id).toBe(note.id);
+  expect(renewed.author).toBe("agent");
+  await expect(prepare(io, disabledBook, { ...input, text: "New fact" }, "agent")).rejects.toThrow("source");
+});

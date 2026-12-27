@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AsyncMutex, LlmClient, createSseAccumulator, processSseDataLine, requestHistory } from "../llm";
+import { AsyncMutex, LlmClient, createSseAccumulator, processSseDataLine, requestHistory, retryDelay } from "../llm";
 import { extractFallbackToolCalls } from "../toolParse";
 import type { HostBridge } from "../bridge";
 
@@ -345,4 +345,22 @@ it("cancels a pending HTTP retry without sending another request",async()=>{
   await expect(client.chatCompletion({model:"fake",baseUrl:"http://fake",messages:[],signal:controller.signal}))
     .rejects.toMatchObject({name:"AbortError"});
   expect(count).toBe(1);
+});
+
+it("strips multiple sequential unsupported fields without losing transient retry budget and parses fractional Retry-After", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const client = new LlmClient(
+    makeFakeBridge(async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length === 1) return new Response("Unknown parameter: 'top_k'", { status: 400 });
+      if (bodies.length === 2) return new Response("Unknown parameter: 'min_p'", { status: 400 });
+      return sseResponse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}', "data: [DONE]"]);
+    }),
+  );
+  const res = await client.chatCompletion({ model: "fake", baseUrl: "http://fake", messages: [], topK: 40, minP: 0.05 });
+  expect(res.content).toBe("ok");
+  expect(bodies).toHaveLength(3);
+  expect(bodies[2].top_k).toBeUndefined();
+  expect(bodies[2].min_p).toBeUndefined();
+  expect(retryDelay(" 2.5 ", 429)).toBe(2500);
 });

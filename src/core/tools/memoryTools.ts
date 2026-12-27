@@ -68,7 +68,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
     };
     const changes = [...delta(a, b, "− "), ...delta(b, a, "+ ")].join("\n");
     if (changes.length > 12000) throw Error("Too many changes. Edit memory manually.");
-    await request(ctx, scope, path + "\n" + changes);
+    await request(ctx, scope, [path, changes].filter(Boolean).join("\n"));
     if (path) {
       await checked(ctx, path);
       await saveMemoryText(ctx.bridge, path, next, old);
@@ -113,7 +113,7 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       required: ["Scope", "Entry"],
     },
     async execute(args, ctx) {
-      if (String(args.Scope).toLowerCase() === "fact" && opts.notes && opts.autoLearnEnabled) {
+      if (String(args.Scope ?? "").trim().toLowerCase() === "fact" && opts.notes && opts.autoLearnEnabled) {
         const book = await opts.notes.load();
         const note = await prepare(
           opts.notes,
@@ -139,7 +139,8 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
       }
       const scope = parseScope(args.Scope);
       if (!scope) {
-        return `Error: Invalid Scope '${String(args.Scope ?? "")}'. Use one of: ${VALID_SCOPES.join(", ")}.`;
+        const allowedScopes = opts.autoLearnEnabled && opts.notes ? [...VALID_SCOPES, "fact"] : VALID_SCOPES;
+        return `Error: Invalid Scope '${String(args.Scope ?? "")}'. Use one of: ${allowedScopes.join(", ")}.`;
       }
       const entry = String(args.Entry ?? "").trim();
       if (!entry) {
@@ -211,7 +212,8 @@ export function createMemoryTools(opts: MemoryToolsOptions): AgentTool[] {
     async execute(args, ctx) {
       const scope = parseScope(args.Scope);
       if (!scope) {
-        return `Error: Invalid Scope '${String(args.Scope ?? "")}'. Use one of: ${VALID_SCOPES.join(", ")}.`;
+        const allowedScopes = opts.autoLearnEnabled && opts.notes ? [...VALID_SCOPES, "fact"] : VALID_SCOPES;
+        return `Error: Invalid Scope '${String(args.Scope ?? "")}'. Use one of: ${allowedScopes.join(", ")}.`;
       }
       const match = String(args.Match ?? "").trim();
       if (!match) {

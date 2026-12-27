@@ -22,6 +22,7 @@ export interface NotesIO {
   load(): Promise<Book>;
   save(book: Book): Promise<Book>;
   check(paths: string[]): Promise<Array<string | null>>;
+  reset?(): Promise<Book>;
 }
 export type Status = "paused" | "expired" | "changed" | "missing" | "current" | "manual";
 const lifetime = 90 * 86400000;
@@ -101,6 +102,10 @@ export function projectNotes(workspace: string): NotesIO {
       return decode(await call<RecordOnDisk>("store", { revision: book.revision, data }));
     },
     check: (paths) => call("check", { paths }),
+    async reset() {
+      const raw = await call<RecordOnDisk>("load");
+      return decode(await call<RecordOnDisk>("store", { revision: raw.revision, data: null }));
+    },
   };
 }
 export async function prepare(
@@ -113,19 +118,20 @@ export async function prepare(
   const fields = clean(input);
   if (!edit && book.notes.length >= 64) throw Error("full");
   if (edit && !book.notes.some((r) => r.id === edit.id)) throw Error("STALE");
-  if (author === "agent" && (!book.enabled || !fields.source)) throw Error("source");
+  if (author === "agent" && ((!edit && !book.enabled) || !fields.source)) throw Error("source");
   const same = book.notes.find((n) => n.id !== edit?.id && n.text.toLowerCase() === fields.text.toLowerCase());
   if (same) throw Error("duplicate");
   const digest = fields.source ? (await io.check([fields.source]))[0] : "";
   if (fields.source && !digest) throw Error("source");
   const now = Date.now();
+  const created = edit?.created ?? now;
   return {
     ...fields,
     id: edit?.id ?? crypto.randomUUID(),
     digest: digest ?? "",
     author,
-    created: edit?.created ?? now,
-    checked: now,
+    created,
+    checked: Math.max(now, created),
     paused: edit?.paused ?? false,
     pinned: edit?.pinned ?? false,
   };

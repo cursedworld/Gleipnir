@@ -69,10 +69,15 @@ export function MemoryUpdate({ item }: { item: Extract<ActionGroup["items"][numb
   const args = parsed.ok ? parsed.value : {};
   const field = (key: string) => {
     const value = args[key] ?? args[key.toLowerCase()];
-    return typeof value === "string" ? value : "";
+    return typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+      ? String(value)
+      : "";
   };
-  const scope = memoryScopes.get(field("Scope").trim().toLowerCase());
+  const scopeKey = field("Scope").trim().toLowerCase();
+  const scope = memoryScopes.get(scopeKey);
   const removed = item.name === "remove_memory";
+  const showTopic = !removed && ["fact", "lesson_project", "lesson_global"].includes(scopeKey);
+  const showSource = !removed && scopeKey === "fact";
   return <div className="activity-row">
     <button type="button" className="activity-toggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
@@ -84,7 +89,7 @@ export function MemoryUpdate({ item }: { item: Extract<ActionGroup["items"][numb
       </svg>
     </button>
     {open && <div className="tool-card-body">
-      <div className="tool-sublabel">{[scope && t(scope), field("Topic"), field("Source")].filter(Boolean).join(" · ")}</div>
+      <div className="tool-sublabel">{[scope && t(scope), showTopic && field("Topic"), showSource && field("Source")].filter(Boolean).join(" · ")}</div>
       <div className="activity-label">{removed ? t("memory.removedMatch", { match: field("Match") }) : field("Entry")}</div>
     </div>}
   </div>;

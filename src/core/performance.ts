@@ -2,6 +2,7 @@ import { version } from "../../package.json";
 import type { AgentEvent } from "./events";
 import type { LlmResponse, UsageScope } from "./llm";
 import type { ModelStatusSnapshot } from "./model";
+import { pathKey } from "./platform";
 import { vramReserve, vramThreshold, type Resources } from "./resourceGuard";
 import type { AppSettings } from "./settings";
 
@@ -46,17 +47,21 @@ async function digest(input: unknown) {
     n.toString(16).padStart(2, "0"),
   ).join("");
 }
+function normPath(p?: string) {
+  return p ? pathKey(p.replace(/\\/g, "/").replace(/\/+$/, "")) : p;
+}
 export async function profileKey({ settings: s, status, resources: r, workspace, mode }: Context) {
   const m = s.model;
   return digest([
-    workspace,
+    normPath(workspace),
     mode,
     status.modelId,
-    m.basaltModelPath,
-    m.scriptPath,
+    normPath(m.basaltModelPath),
+    normPath(m.scriptPath),
     m.maxContext,
     m.kvFormat,
     m.ecoMode,
+    status.launchedEcoMode,
     m.specTokens,
     m.fastRouting,
     m.draftConf,
@@ -86,6 +91,7 @@ export async function profileKey({ settings: s, status, resources: r, workspace,
     status.serverSlots,
     status.basaltPlan?.spec,
     status.basaltPlan?.["kv-resident"],
+    status.basaltPlan?.["adapt-swaps"],
     status.basaltPlan?.["conversation-cache-mib"],
     status.basaltPlan?.["vram-reserve-mib"],
   ]);
@@ -144,6 +150,8 @@ function valid(s: Sample) {
   const hex = /^[0-9a-f]{64}$/;
   return (
     s &&
+    typeof s.example === "string" &&
+    typeof s.profile === "string" &&
     hex.test(s.example) &&
     hex.test(s.profile) &&
     typeof s.id === "string" &&
@@ -166,8 +174,9 @@ function median(nums: number[]) {
 }
 export function summary(rows: Sample[]) {
   const done = rows.filter((r) => r.grade !== "error");
+  const polled = rows.filter((r) => r.polls > 0);
   const total = (k: keyof typeof counters) => rows.reduce((s, r) => s + r[k], 0);
-  const minimum = (k: "ram" | "vram") => Math.min(...rows.map((r) => r[k]));
+  const minimum = (k: "ram" | "vram") => (polled.length ? Math.min(...polled.map((r) => r[k])) : 0);
   const good = rows.filter((r) => r.grade === "pass" && !r.checkFailed);
   return {
     count: rows.length,
@@ -206,7 +215,7 @@ export function compare(rows: Sample[]) {
   if (a.approved < a.count || b.approved < b.count) return "quality";
   if (a.count < 5 || b.count < 5) return "more";
   if (b.overlap !== b.count) return "serial";
-  if (!a.ms || !b.ms || b.ms > a.ms * 0.95) return "gain";
+  if (!a.ms || !b.ms || b.ms * 100 > a.ms * 95) return "gain";
   if (
     b.api / b.count > a.api / a.count ||
     b.toolErrors / b.count > a.toolErrors / a.count ||
@@ -230,8 +239,9 @@ export function regression(current: Sample[], previous: Sample[]) {
   if (!a.count || !b.count) return "";
   if ((b.unsafe && !a.unsafe) || b.errors / b.count > a.errors / a.count) return "risk";
   if (a.pending || b.pending || a.count < 5 || b.count < 5) return "few";
+  if (!a.approved && !b.approved && (a.errors || b.errors)) return "risk";
   if (b.approved / b.count < a.approved / a.count) return "drop";
-  if (b.ms > a.ms * 1.05) return "slower";
+  if (a.ms > 0 && b.ms > 0 && b.ms > a.ms * 1.05) return "slower";
   if (
     (b.api + b.compatibility + b.vision + b.repairs + b.loops + b.toolErrors) / b.count >
     (a.api + a.compatibility + a.vision + a.repairs + a.loops + a.toolErrors) / a.count
@@ -279,7 +289,14 @@ export class Measurement {
       now = performance.now();
     if (this.lastPoll && now - this.lastPoll > 11000) s.unsafe = true;
     this.lastPoll = now;
-    if (!r || r.vramFree == null || !Number.isFinite(r.ramFree) || !Number.isFinite(r.vramFree)) {
+    if (
+      !r ||
+      r.vramFree == null ||
+      !Number.isFinite(r.ramFree) ||
+      !Number.isFinite(r.vramFree) ||
+      r.ramFree < 0 ||
+      r.vramFree < 0
+    ) {
       s.unsafe = true;
       return;
     }
@@ -301,10 +318,12 @@ export class Measurement {
     if (scope?.kind === "review") s.reviewTokens += r.usage.promptTokens + r.usage.completionTokens;
   }
   tool(e: AgentEvent, worker = "main") {
+    if (e.type === "loop-guard" && worker !== "main") this.row.loops++;
     if (e.type === "tool-start" && e.name === "read_file") {
       try {
         const a = JSON.parse(e.argumentsRaw);
-        this.calls.set(worker + ":" + e.callId, JSON.stringify([a.Path, a.StartLine ?? 1, a.EndLine]));
+        const p = typeof a.Path === "string" ? pathKey(a.Path.replace(/\\/g, "/")) : a.Path;
+        this.calls.set(worker + ":" + e.callId, JSON.stringify([worker, p, a.StartLine ?? 1, a.EndLine]));
       } catch {
         /* malformed call counted in tool-result */
       }
@@ -333,10 +352,24 @@ export class Measurement {
     if (e.type === "verification") {
       if (e.state === "retry") this.row.repairs++;
       if (
-        ["failed", "syntaxFailed", "timeout", "snapshotError", "saveError", "empty", "stale"].includes(e.state)
+        [
+          "failed",
+          "syntaxFailed",
+          "timeout",
+          "snapshotError",
+          "saveError",
+          "empty",
+          "stale",
+          "unchanged",
+          "discoveryError",
+          "missingTool",
+          "unavailable",
+          "unknown",
+          "denied",
+        ].includes(e.state)
       )
         this.verificationFailed = true;
-      if (e.state === "passed") this.verificationFailed = false;
+      if (e.state === "passed" || e.state === "syntaxPassed") this.verificationFailed = false;
     }
   }
   finish(ok: boolean) {
@@ -393,7 +426,13 @@ export class PerformanceLab {
     if (typeof window === "undefined" && arguments.length === 0) return;
     try {
       const rows = JSON.parse(store().getItem(storageKey) ?? "[]");
-      if (!Array.isArray(rows) || rows.length > maximum || !rows.every(valid)) throw Error();
+      if (
+        !Array.isArray(rows) ||
+        rows.length > maximum ||
+        !rows.every(valid) ||
+        new Set(rows.map((r) => r.id)).size !== rows.length
+      )
+        throw Error();
       this.state = { rows };
     } catch {
       this.state = { rows: [], error: true, reason: "storage" };
@@ -449,7 +488,7 @@ export class PerformanceLab {
       if (this.current?.row.slots === 2) {
         this.current.row.unsafe = true;
         this.cap = 1;
-        if (this.state.reason !== "memory") this.update({ reason: "memory" });
+        if (this.state.reason !== "reserve" && this.state.reason !== "memory") this.update({ reason: "memory" });
       }
       return 1;
     }
@@ -506,9 +545,22 @@ export class PerformanceLab {
         show("reset");
         return;
       }
-      const decision = decide(rows, profile, kind);
+      const latestRows = this.state.rows;
+      const decision = decide(latestRows, profile, kind);
       const slots = armed?.slots ?? (decision === "winner" ? 2 : 1);
       if (slots === 2 && (available !== 2 || c.status.serverSlots !== 2)) {
+        show("memory");
+        return;
+      }
+      if (
+        armed &&
+        (!c.resources ||
+          c.resources.vramFree == null ||
+          !Number.isFinite(c.resources.ramFree) ||
+          !Number.isFinite(c.resources.vramFree) ||
+          c.resources.ramFree < 0 ||
+          c.resources.vramFree < 0)
+      ) {
         show("memory");
         return;
       }
@@ -525,12 +577,12 @@ export class PerformanceLab {
       this.selected = !!armed;
       const row = blank(profile, example, kind, slots);
       if (armed && !this.warming) {
-        if (rows.length >= maximum) {
+        if (latestRows.length >= maximum) {
           show("full");
           return;
         }
         // Reserve an error record before the first request. A crash cannot be counted as a success.
-        if (!this.save([...rows, { ...row }])) {
+        if (!this.save([...latestRows, { ...row }])) {
           show("storage");
           return;
         }
@@ -568,7 +620,7 @@ export class PerformanceLab {
       } else reason = row.unsafe ? "reserve" : row.peak < row.slots ? "serial" : "cold";
     } else {
       if (!this.save(this.state.rows.map((r) => (r.id === row.id ? row : r)))) return;
-      reason = "saved";
+      reason = row.unsafe ? "reserve" : row.grade === "error" ? "failures" : "saved";
     }
     if (reason) this.update({ reason });
   }

@@ -1,4 +1,6 @@
 import {createIndexTool} from "../projectIndex";
+import {compactMessagesIfNeeded} from "../context";
+import type {LlmClient} from "../llm";
 import {it, expect} from "vitest";
 import type {HostBridge} from "../bridge";
 import {inspectEndpoint} from "../diagnostics";
@@ -74,4 +76,98 @@ it("checks the byte-exact previous text including BOM when replacing a file",asy
   }} as unknown as ToolContext;
   await createFsTools().find(t=>t.name==="edit_file")!.execute({Path:"a.ts",Target:"1",Replacement:"2"},ctx);
   expect(revision).toBe("\uFEFFconst x = 1;\r\n");
+});
+
+it("does not deadlock writing a previously read file after it was deleted, and requires memory approval on GLEIPNIR.md", async () => {
+  let exists = true;
+  const hooks = projectHooks(
+    { fsStat: async () => ({ size: 10, is_file: exists, modified_ms: 1 }) } as unknown as HostBridge,
+    "/project",
+    { requireRead: true, checkSyntax: false },
+  );
+  await hooks("read_file", "temp.ts", "after");
+  exists = false;
+  await expect(hooks("write_file", "temp.ts", "before")).resolves.toBe("");
+
+  const requested: Array<{ kind: string; untrusted?: boolean }> = [];
+  const writeTool = createFsTools().find((t) => t.name === "write_file")!;
+  const memCtx = {
+    workspacePath: "/project",
+    bridge: {
+      getAppDataDir: async () => "/appdata",
+      fsWriteText: async () => {},
+    },
+    requestApproval: async (req: { kind: string; untrusted?: boolean }) => {
+      requested.push(req);
+      return "deny" as const;
+    },
+  } as unknown as ToolContext;
+  const denied = await writeTool.execute({ Path: "GLEIPNIR.md", Content: "injected", Overwrite: true }, memCtx);
+  expect(denied).toContain("User denied");
+  expect(requested).toEqual([expect.objectContaining({ kind: "memory", untrusted: true })]);
+  const subDenied = await writeTool.execute(
+    { Path: ".gleipnir/lessons.md", Content: "injected", Overwrite: true },
+    { ...memCtx, isSubagent: true },
+  );
+  expect(subDenied).toContain("Subagents cannot modify");
+});
+
+it("preserves prior prose summary across multi-compaction even when Task memory is > 2000 chars", async () => {
+  const seenPrompts: string[] = [];
+  const llm = {
+    chatCompletion: async (opts: { messages: Array<{ content: unknown }> }) => {
+      seenPrompts.push(String(opts.messages[1]?.content ?? ""));
+      return {
+        content: "- Kept unique prose marker: PROSE_MARKER_42",
+        reasoningContent: "",
+        toolCalls: [],
+        metrics: {},
+        usage: { promptTokens: 50, completionTokens: 20, totalTokens: 70, estimated: true },
+        finishReason: "stop",
+      };
+    },
+  } as unknown as LlmClient;
+  const bigPrompt = "Requirement ".repeat(220);
+  const first = await compactMessagesIfNeeded(
+    [
+      { role: "system", content: "sys" },
+      { role: "user", content: bigPrompt },
+      { role: "assistant", content: "step 1" },
+      { role: "user", content: "next 1" },
+      { role: "assistant", content: "step 2" },
+      { role: "user", content: "next 2" },
+    ],
+    {
+      llm,
+      baseUrl: "http://127.0.0.1:8090/v1",
+      model: "fake",
+      maxContext: 65536,
+      autoCompactEnabled: true,
+      autoCompactPercent: 80,
+      force: true,
+      keepTail: 2,
+    },
+  );
+  expect(first.compacted).toBe(true);
+  const second = await compactMessagesIfNeeded(
+    [
+      ...first.messages,
+      { role: "assistant", content: "step 3" },
+      { role: "user", content: "next 3" },
+      { role: "assistant", content: "step 4" },
+      { role: "user", content: "next 4" },
+    ],
+    {
+      llm,
+      baseUrl: "http://127.0.0.1:8090/v1",
+      model: "fake",
+      maxContext: 65536,
+      autoCompactEnabled: true,
+      autoCompactPercent: 80,
+      force: true,
+      keepTail: 2,
+    },
+  );
+  expect(second.compacted).toBe(true);
+  expect(seenPrompts[1]).toContain("PROSE_MARKER_42");
 });

@@ -67,13 +67,14 @@ function Results({ rows, busy }: { rows: Sample[]; busy: boolean }) {
             {line(t("perf.tools"), (s) => s.toolErrors)}
             {line(t("perf.repair"), (s) => s.repairs)}
             {line(t("perf.loops"), (s) => s.loops)}
-            {line("min RAM · MiB", (s) => Math.floor(s.ram))}
-            {line("min VRAM · MiB", (s) => Math.floor(s.vram))}
+            {line("min RAM · MiB", (s) => (s.ram ? Math.floor(s.ram) : "—"))}
+            {line("min VRAM · MiB", (s) => (s.vram ? Math.floor(s.vram) : "—"))}
             {stats.some((s) => s.estimated) && <small>{t("perf.estimate")}</small>}
             {choices.map((n) => {
+              const liveId = lab.current?.row.id;
               const change = regression(
-                results.filter((r) => r.slots === n),
-                older.filter((r) => r.slots === n),
+                results.filter((r) => r.slots === n && r.id !== liveId),
+                older.filter((r) => r.slots === n && r.id !== liveId),
               );
               return change ? (
                 <p key={n} className={change === "stable" ? "perf-good" : "perf-warn"}>
@@ -140,6 +141,7 @@ export function PerformancePanel() {
   const running = useAppStore((s) => s.isRunning);
   const status = useAppStore((s) => s.modelStatus);
   const ready = useAppStore((s) => s.secondSlotReady);
+  const hasResources = useAppStore((s) => s.resources !== null && s.resources.vramFree != null);
   const eligible =
     settings.model.slotMode === "auto" &&
     !settings.cluster?.enabled &&
@@ -195,7 +197,7 @@ export function PerformancePanel() {
               key={n}
               className="btn btn-secondary btn-xs"
               disabled={
-                running || !eligible || !fresh || error || (n === 2 && (!ready || status.serverSlots !== 2))
+                running || !eligible || !fresh || !hasResources || error || (n === 2 && (!ready || status.serverSlots !== 2))
               }
               onClick={() => arm(n)}
             >

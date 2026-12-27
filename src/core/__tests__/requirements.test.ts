@@ -169,3 +169,38 @@ it("measures first-pass and repaired outcomes separately with no false success o
   }
   expect({ first, after, falseSuccess }).toEqual({ first: 1, after: 3, falseSuccess: 0 });
 });
+
+it("handles 0-test go test, all-xfailed unittest, verbose titles, cached go test, superseded commands, null exit and approved plans", () => {
+  expect(testResult("testing: warning: no tests to run\nPASS\nok  \tpkg\t0.002s").state).not.toBe("ok");
+  expect(testResult("ok  \tpkg\t0.002s [no tests to run]").state).not.toBe("ok");
+  expect(testResult("Ran 3 tests in 0.001s\n\nOK (expected failures=3)").state).toBe("empty");
+  expect(
+    testResult("✓ requirements.test.ts > rejects 12 passed, 1 failed\nTests 10 passed").state,
+  ).toBe("ok");
+  expect(testResult("ok  \tpkg/foo\t(cached)").state).toBe("ok");
+  expect(category("node --test verify.mjs")).toBe("test");
+  expect(category("npm run check")).toBe("types");
+  expect(category("go test -run=^$")).toBe("other");
+
+  // Running a different passing command of the same kind/scope supersedes the stale earlier command.
+  const e = new Evidence("/repo");
+  const req = new Requirements("Fix src/a.ts and run tests", "/repo");
+  command(e, "npm test", "Exit code: 1\n1 failed", ".", true);
+  e.observe({ type: "file-written", path: "/repo/src/a.ts" });
+  command(e, "npm run test", good, ".");
+  expect(req.report(e, 0).rows.every((r) => r.state === "verified" || r.state === "changed")).toBe(true);
+  expect(e.unsupported("Tests passed")).toEqual([]);
+
+  // Self-subagent file-written invalidates prior checks; null exit_code does not stay pending forever.
+  e.observe({ type: "subagent-event", id: "sub1", event: { type: "file-written", path: "/repo/src/a.ts" } });
+  expect(e.unsupported("Tests passed")).toContain("test");
+  e.observe({ type: "tool-start", callId: "bg1", name: "run_command", argumentsRaw: JSON.stringify({ CommandLine: "npm test" }) });
+  e.observe({ type: "tool-result", callId: "bg1", name: "run_command", output: "TaskId: j1\nStatus: running", isError: false });
+  e.shellFinished({ id: "j1", command: "npm test", cwd: "/repo", state: "done", exit: null } as any);
+  expect(e.snapshot().checks.some((c) => c.state === "pending")).toBe(false);
+
+  // Approved plan markdown is not split into fake requirements.
+  expect(requirements("Fix bug in a.ts\n[Approved plan]\n## Plan\n1. Read a.ts\n```ts\nfoo()\n```")).toEqual([
+    "Fix bug in a.ts",
+  ]);
+});

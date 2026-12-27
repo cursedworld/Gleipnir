@@ -88,7 +88,7 @@ export function createMapTool(): AgentTool {
     parameters: { type: "object", properties: { Path: { type: "string" } } },
     readOnly: true, planAllowed: true,
     async execute(args, ctx) {
-      const path = String(args.Path ?? "").replace(/\\/g, "/");
+      const path = String(args.Path ?? "").replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
       const report = await projectIndex(ctx.workspacePath, path);
       const exact = report.hits.filter(h => workspaceFileKey(ctx.workspacePath,h.path) === workspaceFileKey(ctx.workspacePath,path));
       return JSON.stringify({ partial: report.partial, files: (exact.length ? exact : report.hits).map(h =>

@@ -51,6 +51,8 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
   }
   const entries = kinds.filter((k) => counts[k]).sort((a, b) => counts[b]! - counts[a]!);
   const clear=async()=>{
+    for(const k of kinds) delete counts[k];
+    learned.clear();
     // Delete the legacy fallback first so it cannot resurrect cleared entries.
     for(const path of new Set([prior,file])){
       if(path&&(await bridge.fsStat(path)).exists)await bridge.fsRemoveFile(path);
@@ -111,15 +113,29 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
     },
     async save() {
       if (!learned.size) return;
-      for (const k of learned) counts[k] = Math.min(999, (counts[k] ?? 0) + 1);
-      await bridge.fsWriteText(file, JSON.stringify(counts), true, false, true);
+      const disk: Counts = {};
+      const st = await bridge.fsStat(file).catch(() => ({ exists: false, size: 0 }));
+      if (st.exists && st.size <= 4096) {
+        try {
+          const parsed = JSON.parse((await bridge.fsReadText(file)).content);
+          for (const k of kinds) {
+            if (Number.isSafeInteger(parsed?.[k]) && parsed[k] > 0) disk[k] = Math.min(999, parsed[k]);
+          }
+        } catch { /* ignore unreadable prior file */ }
+      }
+      for (const k of learned) disk[k] = Math.min(999, (disk[k] ?? 0) + 1);
+      for (const k of kinds) {
+        if (disk[k]) counts[k] = disk[k];
+        else delete counts[k];
+      }
+      await bridge.fsWriteText(file, JSON.stringify(disk), true, false, true);
       learned.clear();
     },
     async forget(key:Kind){
-      const next={...counts};
-      delete next[key];
-      if(!Object.keys(next).length)return clear();
-      await bridge.fsWriteText(file,JSON.stringify(next),true,false,true);
+      delete counts[key];
+      learned.delete(key);
+      if(!Object.keys(counts).length)return clear();
+      await bridge.fsWriteText(file,JSON.stringify(counts),true,false,true);
     },
     clear,
   };

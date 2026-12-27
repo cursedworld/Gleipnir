@@ -60,8 +60,10 @@ pub fn search_text_impl(
         .git_exclude(true)
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
-            !(entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                && (name == ".git" || name == "node_modules"))
+            if name == ".git" {
+                return false;
+            }
+            !(entry.file_type().map(|t| t.is_dir()).unwrap_or(false) && name == "node_modules")
         })
         .build();
 
@@ -133,8 +135,10 @@ pub fn find_files_impl(root: &str, glob: &str, max_results: usize) -> Result<Vec
         .git_exclude(true)
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
-            !(entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                && (name == ".git" || name == "node_modules"))
+            if name == ".git" {
+                return false;
+            }
+            !(entry.file_type().map(|t| t.is_dir()).unwrap_or(false) && name == "node_modules")
         })
         .build();
 

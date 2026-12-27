@@ -1,5 +1,6 @@
 import { category, testResult } from "./checks";
 import { linux } from "./platform";
+import { pathKey } from "./platform";
 import type { HostBridge } from "./bridge";
 import type { Change } from "./checkpoints";
 import type { ToolContext } from "./tools/types";
@@ -291,11 +292,13 @@ export function createVerifier(config: Verification, baseUrl: string, observe?: 
       let inconclusive: "empty" | "unknown" | undefined;
       for (const check of checks) {
         const key = JSON.stringify([check.command,check.cwd]);
-        const prefix = check.cwd.replace(/\\/g,"/").slice(ctx.workspacePath.replace(/[\\/]+$/,"").length).replace(/^\/+/, "");
+        const prefix = pathKey(
+          check.cwd.replace(/\\/g, "/").slice(ctx.workspacePath.replace(/[\\/]+$/, "").length).replace(/^\/+/, ""),
+        );
         const scope = stamp(changed.filter(c=>{
-          const path = c.path.replace(/\\/g,"/");
+          const path = pathKey(c.path.replace(/\\/g,"/"));
           return !prefix || path.startsWith(prefix+"/") || !path.includes("/") ||
-            [...links.get(c.path)??[]].some(target=>target.startsWith(prefix+"/")) ||
+            [...links.get(c.path)??[]].some(target=>pathKey(target.replace(/\\/g,"/")).startsWith(prefix+"/")) ||
             prefix.startsWith(path.slice(0,path.lastIndexOf("/"))+"/");
         }));
         if(passed.get(key)===scope) continue;

@@ -663,11 +663,24 @@ pub(crate) fn install_patch(root:&Path,app:&Path,id:&str,path:&str,old:&str,new:
     let _guard=LOCK.lock().map_err(|e|e.to_string())?;
     let store=Store::open(root,app)?;
     let item=store.load(id)?;
-    if item.kind!="agent" || item.after.is_some() || !item.before.get(path).is_some_and(|s|!s.is_empty()) {
+    if item.kind!="agent" || item.after.is_some() || item.before.get(path).is_none_or(|s|s.is_empty()) {
         return Err("A restorable checkpoint is required for this file".into());
     }
     store.blob(item.before.get(path))?.ok_or("Missing checkpoint content")?;
-    crate::fs::write_revision(&store.target(path)?,new.as_bytes(),Some(old))
+    let target = store.target(path)?;
+    #[cfg(windows)]
+    {
+        let canonical = target.canonicalize().map_err(|e| e.to_string())?;
+        let rel = canonical
+            .strip_prefix(&store.root)
+            .map_err(|_| "Case-only rename: restore the original spelling manually first".to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel != path {
+            return Err("Case-only rename: restore the original spelling manually first".into());
+        }
+    }
+    crate::fs::write_revision(&target,new.as_bytes(),Some(old))
 }
 
 #[tauri::command]

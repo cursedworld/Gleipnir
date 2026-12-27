@@ -1,6 +1,6 @@
 import {ProjectNotes} from "./ProjectNotes";
 import { openExperience } from "../core/experience";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { estimateTokens } from "../core/llm";
 import {
@@ -38,6 +38,13 @@ export const MemorySettingsPane: React.FC = () => {
   const bridge = useAppStore(s => s.bridge);
   const [experience, setExperience] = useState<Awaited<ReturnType<typeof openExperience>>>();
   const [experienceError, setExperienceError] = useState(false);
+  const [experienceBusy, setExperienceBusy] = useState(false);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
   useEffect(() => {
     let live = true;
     setExperience(undefined);
@@ -87,7 +94,9 @@ export const MemorySettingsPane: React.FC = () => {
   };
   const flashSaved = (msg: string) => {
     setSavedNotice(msg);
-    setTimeout(() => {
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => {
+      savedTimerRef.current = null;
       setSavedNotice((cur) => (cur === msg ? null : cur));
     }, 2200);
   };
@@ -235,6 +244,7 @@ export const MemorySettingsPane: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              disabled={isRunning}
               onClick={() => guardWrite(handleSaveProject())}
             >
               {t("memory.saveProject")}
@@ -278,6 +288,7 @@ export const MemorySettingsPane: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              disabled={isRunning}
               onClick={() => guardWrite(handleSaveChat())}
             >
               {t("memory.saveChat")}
@@ -292,6 +303,7 @@ export const MemorySettingsPane: React.FC = () => {
             <input
               type="checkbox"
               checked={autoLearnEnabled}
+              disabled={isRunning}
               onChange={(e) => guardWrite(setAutoLearnEnabled(e.target.checked))}
             />
             <span>{t("memory.autoLearnToggle")}</span>
@@ -304,10 +316,26 @@ export const MemorySettingsPane: React.FC = () => {
             <details className="memory-compat-box">
               <summary>{t("experience.title")}</summary>
               {experience.entries.map(item => <div key={item.key}>{t(`experience.${item.key}`)} · {item.count}{" "}
-              <button className="btn btn-secondary btn-xs" type="button" disabled={isRunning}
-                onClick={()=>void experience.forget(item.key).then(()=>openExperience(bridge,activeConversation.workspacePath)).then(setExperience).catch(()=>setExperienceError(true))}>{t("notes.delete")}</button></div>)}
-              <button type="button" className="btn btn-secondary btn-sm"
-                onClick={() => void experience.clear().then(() => setExperience(undefined), () => setExperienceError(true))}>
+              <button className="btn btn-secondary btn-xs" type="button" disabled={isRunning || experienceBusy}
+                onClick={()=>{
+                  if (isRunning || experienceBusy) return;
+                  setExperienceError(false);
+                  setExperienceBusy(true);
+                  void experience.forget(item.key)
+                    .then(()=>openExperience(bridge,activeConversation.workspacePath))
+                    .then(setExperience)
+                    .catch(()=>setExperienceError(true))
+                    .finally(()=>setExperienceBusy(false));
+                }}>{t("notes.delete")}</button></div>)}
+              <button type="button" className="btn btn-secondary btn-sm" disabled={isRunning || experienceBusy}
+                onClick={() => {
+                  if (isRunning || experienceBusy) return;
+                  setExperienceError(false);
+                  setExperienceBusy(true);
+                  void experience.clear()
+                    .then(() => setExperience(undefined), () => setExperienceError(true))
+                    .finally(() => setExperienceBusy(false));
+                }}>
                 {t("experience.clear")}
               </button>
             </details>
@@ -396,6 +424,7 @@ export const MemorySettingsPane: React.FC = () => {
                     <button
                       type="button"
                       className="btn btn-primary btn-xs"
+                      disabled={isRunning}
                       onClick={() => guardWrite(handleSaveCandidates())}
                     >
                       {t("memory.saveSelected")}
@@ -434,7 +463,7 @@ export const MemorySettingsPane: React.FC = () => {
               value={newText}
               onChange={(e) => setNewText(e.target.value)}
             />
-            <button type="submit" className="btn btn-secondary btn-sm" disabled={!newText.trim()}>
+            <button type="submit" className="btn btn-secondary btn-sm" disabled={isRunning || !newText.trim()}>
               +
             </button>
           </form>
@@ -455,6 +484,7 @@ export const MemorySettingsPane: React.FC = () => {
                       type="button"
                       className="icon-btn danger"
                       title={t("app.delete")}
+                      disabled={isRunning}
                       onClick={() => guardWrite(deleteLesson("project", l.rawLine))}
                     >
                       ×
@@ -479,6 +509,7 @@ export const MemorySettingsPane: React.FC = () => {
                       type="button"
                       className="icon-btn danger"
                       title={t("app.delete")}
+                      disabled={isRunning}
                       onClick={() => guardWrite(deleteLesson("global", l.rawLine))}
                     >
                       ×
@@ -516,6 +547,7 @@ export const MemorySettingsPane: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              disabled={isRunning}
               onClick={() => guardWrite(handleSaveGlobal())}
             >
               {t("memory.saveGlobal")}

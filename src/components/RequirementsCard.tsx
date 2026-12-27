@@ -1,9 +1,10 @@
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import type { Checklist } from "../core/requirements";
 
 const icons = { verified: "✓", pending: "…", unchecked: "○", changed: "◇", stale: "↻", failed: "×" };
 
-export function RequirementsCard({ report }: { report: Checklist }) {
+export const RequirementsCard = memo(function RequirementsCard({ report }: { report: Checklist }) {
   const { t } = useTranslation();
   const { rows, review, repairs, revision, limited } = report;
   const done = rows.filter((r) => r.state === "verified").length;
@@ -50,4 +51,4 @@ export function RequirementsCard({ report }: { report: Checklist }) {
       </div>
     </details>
   );
-}
+});

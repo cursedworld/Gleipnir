@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../store/appStore";
 import { loopback } from "../core/selfReview";
@@ -25,7 +25,15 @@ export function ProjectNotes({ workspace }: { workspace: string }) {
   const io = useMemo(() => projectNotes(workspace), [workspace]);
   const [book, setBook] = useState<Book>();
   const [rows, setRows] = useState<Array<{ note: ProjectNote; status: Status }>>([]);
-  const [busy, pending] = useState(false);
+  const [busyCount, setBusyCount] = useState(0);
+  const busy = busyCount > 0;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [revision, reload] = useState(0);
   const [failure, fail] = useState("");
   const [edit, setEdit] = useState<ProjectNote>();
@@ -47,11 +55,11 @@ export function ProjectNotes({ workspace }: { workspace: string }) {
   useEffect(() => {
     let active = true;
     if (!workspace) return;
-    pending(true);
+    setBusyCount((c) => c + 1);
     io.load()
       .then(async (b) => {
         const result = await audit(io, b.notes);
-        if (active) {
+        if (active && mountedRef.current) {
           setBook(b);
           setRows(result);
           fail("");
@@ -60,13 +68,18 @@ export function ProjectNotes({ workspace }: { workspace: string }) {
         }
       })
       .catch((e) => {
-        if (active) {
+        if (active && mountedRef.current) {
           setBook(undefined);
+          setRows([]);
+          setDraft(undefined);
+          setEdit(undefined);
+          show(undefined);
+          ask("");
           fail(explain(e));
         }
       })
       .finally(() => {
-        if (active) pending(false);
+        if (mountedRef.current) setBusyCount((c) => Math.max(0, c - 1));
       });
     return () => {
       active = false;
@@ -75,15 +88,15 @@ export function ProjectNotes({ workspace }: { workspace: string }) {
   if (!workspace) return <div className="memory-hint">{t("notes.project")}</div>;
   async function run(fn: () => Promise<void>) {
     if (disabled) return;
-    pending(true);
+    setBusyCount((c) => c + 1);
     fail("");
     ask("");
     try {
       await fn();
     } catch (e) {
-      fail(explain(e));
+      if (mountedRef.current) fail(explain(e));
     } finally {
-      pending(false);
+      if (mountedRef.current) setBusyCount((c) => Math.max(0, c - 1));
     }
   }
   async function update(next: Book) {
@@ -115,7 +128,39 @@ export function ProjectNotes({ workspace }: { workspace: string }) {
           {label("refresh")}
         </button>
       </div>
-      {failure && <div role="alert">{label(failure)}</div>}
+      {failure && (
+        <div role="alert">
+          {label(failure)}
+          {!book && io.reset && (
+            <div className="notes-actions" style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                disabled={disabled}
+                className="btn btn-secondary btn-xs"
+                onClick={() =>
+                  confirm === "reset"
+                    ? void run(async () => {
+                        const fresh = await io.reset!();
+                        if (mountedRef.current) {
+                          setBook(fresh);
+                          setRows([]);
+                          fail("");
+                        }
+                      })
+                    : ask("reset")
+                }
+              >
+                {label(confirm === "reset" ? "confirmClear" : "clear")}
+              </button>
+              {confirm === "reset" && (
+                <button type="button" className="btn btn-secondary btn-xs" onClick={() => ask("")}>
+                  {t("app.cancel")}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {mark?.error && <div role="alert">{label("io")}</div>}
       {book && (
         <>

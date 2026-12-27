@@ -42,7 +42,7 @@ import {
   type ConversationSummary,
   type UiTimelineItem,
 } from "../core/conversations";
-import { LlmClient, type LlmMetrics, type ChatContentPart, type ChatMessage } from "../core/llm";
+import { estimateTokens, LlmClient, type LlmMetrics, type ChatContentPart, type ChatMessage } from "../core/llm";
 import {
   distillLessonsFromConversation,
   loadMemoryBundle,
@@ -118,7 +118,10 @@ let activeTiming: { chat: string; turn: string; day?: string; model?: string } |
 let settingsUpdateQueue: Promise<void> = Promise.resolve();
 let shellListenersAttached = false;
 llm.onRequestStart=()=>lab.current?.admit()??(()=>{});
-llm.onRetry=cause=>{if(lab.current) lab.current.row[cause]++;};
+llm.onTrialRetry=()=>{
+  const trial=lab.current;
+  return cause=>{if(trial && trial===lab.current) trial.row[cause]++;};
+};
 llm.onUsage = opts => {
   const trial=lab.current;
   // Capture ownership before queuing. A late cancellation belongs to its original chat.
@@ -227,7 +230,7 @@ export function validateEndpoint(model: Pick<AppSettings["model"], "provider" | 
   if (model.provider === "cpu") return cpuPort(model.baseUrl);
   let url: URL | undefined;
   try { url = new URL(model.baseUrl); } catch { /* reported below */ }
-  if (!url || !["http:", "https:"].includes(url.protocol) || url.search || url.hash)
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.search || url.hash || url.username || url.password)
     throw Error("Base URL · http(s)://host:port/v1");
 }
 
@@ -306,7 +309,7 @@ interface AppStoreState {
   settings: AppSettings;
   skills: SkillEntry[];
   memoryBundle: MemoryBundle | null;
-  noteSelection?:{chat:string;workspace:string;ids:string[];error?:boolean};
+  noteSelection?:{chat:string;workspace:string;ids:string[];tokens?:number;error?:boolean};
   mcpConfig: McpConfigFile;
   mcpStatuses: McpServerStatus[];
   mcpTools: Array<{
@@ -445,6 +448,19 @@ function settleInterrupted(chat: ConversationData): ConversationData {
     ...chat,
     uiItems: chat.uiItems.map((item) =>
       item.kind==="user" && item.tasks ? {...item,tasks:interruptTasks(item.tasks)} :
+      item.kind === "requirements"
+        ? {
+            ...item,
+            report: {
+              ...item.report,
+              review: item.report.review === "requested" ? "unavailable" : item.report.review,
+              rows: item.report.rows.map((r) => ({
+                ...r,
+                state: r.state === "pending" ? "unchecked" : r.state,
+                checks: r.checks.map((c) => (c.state === "pending" ? { ...c, state: "stale" } : c)),
+              })),
+            },
+          } :
       item.kind === "subagent" && !item.done
         ? { ...item, done: true, outcome: "interrupted", ended: chat.updatedAt } :
       item.kind === "tool" && !item.done
@@ -516,42 +532,48 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   checkpointBusy: false,
   checkpointId: null,
   checkpointRevision: 0,
-  applyWorkerTree:(workspace,id,token)=>withRunLock(get,set,async controller=>{
-    const chat=get().activeConversation;
-    if(!isTauri() || chat.workspacePath!==workspace || chat.mode==="plan") throw Error("Check project and mode");
-    const history=checkpoints(workspace);
-    const point=await history.create("Git worktree · "+id.slice(0,8),true);
-    const notice=(text:string,isError=false,checkpointId?:string)=>{
-      set(({activeConversation:c})=>({activeConversation:{...c,uiItems:[...c.uiItems,
-        {id:makeId("wt"),kind:"notice",text,isError,checkpointId}]}}));
-    };
-    try {
-      controller.signal.throwIfAborted();
-      const tree=await worktrees(workspace).apply(id,token,point.id);
-      const verify=createVerifier({mode:get().settings.verification==="off"?"off":"check",
-        changed:()=>history.changes(point.id),related:get().settings.smartContext?p=>relatedChecks(workspace,p):undefined},
-        get().settings.model.baseUrl);
-      await verify({
-        mode:"auto",workspacePath:workspace,conversationId:chat.id,artifactsDir:"",bridge,signal:controller.signal,
-        requestApproval:req=>new Promise(resolve=>{
-          if(controller.signal.aborted) return resolve("deny");
-          set({pendingApproval:{request:{...req,id:makeId("wt-check")},resolve}});
-        }),
-        emitEvent:ev=>{
-          if(ev.type==="verification")notice(i18n.t("verification."+ev.state,{n:ev.count,command:ev.command??""}),
-            !["passed","syntaxPassed"].includes(ev.state));
-        },
-        askQuestion:async()=>"",onSteps:()=>{},onPlan:()=>{},onArtifact:()=>{},signalStopAfterTool:()=>{},
-      },false,async()=>{});
-      if(tree.path)notice(i18n.t("trees.installed")+" · "+tree.path,false,point.id);
-    } catch(e) {
-      notice(String(e),true);
-    } finally {
-      const result=await history.finish(point.id);
-      if(result.count) set(s=>({checkpointId:point.id,checkpointRevision:s.checkpointRevision+1}));
-      await saveConversation(bridge,get().activeConversation,true);
-    }
-  }),
+  applyWorkerTree: async (workspace, id, token) => {
+    if (get().isRunning || get().checkpointBusy) throw Error(i18n.t("trees.wait"));
+    let failed: unknown;
+    await withRunLock(get,set,async controller=>{
+      const chat=get().activeConversation;
+      if(!isTauri() || chat.workspacePath!==workspace || chat.mode==="plan") throw Error("Check project and mode");
+      const history=checkpoints(workspace);
+      const point=await history.create("Git worktree · "+id.slice(0,8),true);
+      const notice=(text:string,isError=false,checkpointId?:string)=>{
+        set(({activeConversation:c})=>({activeConversation:{...c,uiItems:[...c.uiItems,
+          {id:makeId("wt"),kind:"notice",text,isError,checkpointId}]}}));
+      };
+      try {
+        controller.signal.throwIfAborted();
+        const tree=await worktrees(workspace).apply(id,token,point.id);
+        const verify=createVerifier({mode:get().settings.verification==="off"?"off":"check",
+          changed:()=>history.changes(point.id),related:get().settings.smartContext?p=>relatedChecks(workspace,p):undefined},
+          get().settings.model.baseUrl);
+        await verify({
+          mode:"auto",workspacePath:workspace,conversationId:chat.id,artifactsDir:"",bridge,signal:controller.signal,
+          requestApproval:req=>new Promise(resolve=>{
+            if(controller.signal.aborted) return resolve("deny");
+            set({pendingApproval:{request:{...req,id:makeId("wt-check")},resolve}});
+          }),
+          emitEvent:ev=>{
+            if(ev.type==="verification")notice(i18n.t("verification."+ev.state,{n:ev.count,command:ev.command??""}),
+              !["passed","syntaxPassed"].includes(ev.state));
+          },
+          askQuestion:async()=>"",onSteps:()=>{},onPlan:()=>{},onArtifact:()=>{},signalStopAfterTool:()=>{},
+        },false,async()=>{});
+        if(tree.path)notice(i18n.t("trees.installed")+" · "+tree.path,false,point.id);
+      } catch(e) {
+        failed = e;
+        notice(String(e),true);
+      } finally {
+        const result=await history.finish(point.id);
+        if(result.count) set(s=>({checkpointId:point.id,checkpointRevision:s.checkpointRevision+1}));
+        await saveConversation(bridge,get().activeConversation,true);
+      }
+    });
+    if (failed !== undefined) throw failed;
+  },
   showCheckpoint: (id, checkpointPath) => set((s) => ({
     checkpointPath,
     rightPanelOpen: true, rightTab: "changes", checkpointId: id,
@@ -1143,7 +1165,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       history && settings.memory.autoLearnEnabled && effectiveMode !== "plan"
         ? openExperience(bridge, convUpdated.workspacePath).catch(() => undefined) : undefined,
       notebook?.load().catch(()=>{
-        set({noteSelection:{chat:conv0.id,workspace:conv0.workspacePath,ids:[],error:true}});
+        if(!controller.signal.aborted&&get().activeConversation.id===conv0.id)
+          set({noteSelection:{chat:conv0.id,workspace:conv0.workspacePath,ids:[],error:true}});
         return undefined;
       }),
       get().reloadSkills(true),
@@ -1702,11 +1725,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             const latest=await notebook.load();
             const {prompt,selected}=await selectNotes(notebook,latest,task,!!settings.model.smallModel||settings.model.maxContext<=8192);
             const ids=selected.map(n=>n.id);
+            const tokens=prompt ? estimateTokens(prompt) : 0;
             if(controller.signal.aborted||get().activeConversation.id!==conv0.id)return "";
-            if(get().noteSelection?.ids.join()!==ids.join()||get().noteSelection?.error)set({noteSelection:{...owner,ids}});
+            const prev=get().noteSelection;
+            if(prev?.ids.join()!==ids.join()||prev?.tokens!==tokens||prev?.error)
+              set({noteSelection:{...owner,ids,tokens}});
             return prompt;
           }catch{
-            set({noteSelection:{...owner,ids:[],error:true}});
+            if(!controller.signal.aborted&&get().activeConversation.id===conv0.id)
+              set({noteSelection:{...owner,ids:[],error:true}});
             return "";
           }
         }:undefined,
@@ -1967,6 +1994,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setContextPreset: async (maxContext) => {
     const cur = get().settings;
+    if (cur.model.maxContext === maxContext) return;
     const next: AppSettings = {
       ...cur,
       model: { ...cur.model, maxContext },
@@ -2355,6 +2383,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   extractLessonsFromActiveChat: async () => {
+    if (get().isRunning) {
+      throw new Error(i18n.t("cpu.endpointBusy"));
+    }
     const status =
       get().modelStatus.state === "ready" && get().modelStatus.modelId
         ? get().modelStatus
@@ -2414,11 +2445,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const needRestart =
         get().modelStatus.state === "ready" && hasEngineSettingsChanged(prev.model, synced.model);
       if (changed) modelManager.resetForEndpointChange();
+      if (
+        changed ||
+        JSON.stringify(prev.model) !== JSON.stringify(synced.model) ||
+        prev.selfReview !== synced.selfReview ||
+        prev.verification !== synced.verification ||
+        prev.smartContext !== synced.smartContext ||
+        prev.worktrees !== synced.worktrees ||
+        prev.executionPolicy !== synced.executionPolicy
+      ) {
+        lab.reset();
+      }
       set((s) => ({
         settings: synced,
         pendingRestartForContext: changed ? false : needRestart || s.pendingRestartForContext,
         ...(changed && {modelStatus:{state:"stopped" as const,modelId:null,error:null,launchedMaxContext:null,launchedEcoMode:null}, monitorMetrics:null}),
       }));
+      set({ generationSlots: llm.slots() });
       currentQueue?.refresh();
       if (changed) await modelManager.checkNow({forceImmediate:true});
     });

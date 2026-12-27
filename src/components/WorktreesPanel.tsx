@@ -141,7 +141,7 @@ export function WorktreesPanel() {
   const [revision, tick] = useState(0);
   const refresh = () => tick((n) => n + 1);
   useEffect(() => {
-    if (!isTauri() || !root) return;
+    if (!isTauri() || !root || running) return;
     let active = true;
     worktrees(root)
       .list()
@@ -173,7 +173,7 @@ export function WorktreesPanel() {
       {error && <p role="alert">{error}</p>}
       {rows.map((row) => (
         <TreeRow
-          key={row.id + ":" + revision + ":" + running}
+          key={row.id}
           row={row}
           workspace={root}
           blocked={running || blocked}

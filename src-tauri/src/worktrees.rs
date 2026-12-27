@@ -75,13 +75,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 fn link(m: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
-            return true;
-        }
-    }
+    // Windows name-surrogate links (including junctions), not cloud placeholders.
     m.is_symlink()
 }
 fn real(path: &Path) -> Result<()> {
@@ -90,14 +84,45 @@ fn real(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn reserved_windows_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
 fn allowed(path: &str) -> bool {
     path.len() <= 512
         && !path.contains(['\\', ':', '\n', '\r', '\0'])
         && path.split('/').all(|p| {
+            let lower = p.to_ascii_lowercase();
             !p.is_empty()
                 && !p.starts_with('.')
                 && !p.ends_with([' ', '.'])
                 && !excluded(p)
+                && !matches!(lower.as_str(), "coverage" | "dist-ssr" | "obj")
+                && !reserved_windows_name(p)
                 && ![
                     "credentials",
                     "secret",
@@ -110,7 +135,7 @@ fn allowed(path: &str) -> bool {
                     ".p12",
                 ]
                 .iter()
-                .any(|s| p.to_ascii_lowercase().contains(s))
+                .any(|s| lower.contains(s))
         })
 }
 fn target(root: &Path, name: &str) -> Result<PathBuf> {
@@ -121,6 +146,19 @@ fn target(root: &Path, name: &str) -> Result<PathBuf> {
     for part in name.split('/') {
         path.push(part);
         real(&path)?;
+    }
+    #[cfg(windows)]
+    {
+        let canonical = dunce::canonicalize(&path).map_err(err)?;
+        let base = dunce::canonicalize(root).map_err(err)?;
+        let rel = canonical
+            .strip_prefix(&base)
+            .map_err(|_| "Path outside root".to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel != name {
+            return Err("Case-only rename: restore the original spelling manually first".into());
+        }
     }
     Ok(path)
 }
@@ -157,13 +195,22 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
             cmd.env_remove(name);
         }
     }
+    #[cfg(windows)]
+    let hooks_path = "core.hooksPath=NUL";
+    #[cfg(not(windows))]
+    let hooks_path = "core.hooksPath=/dev/null";
     let output = cmd
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
         .args([
             "-c",
-            "core.hooksPath=/dev/null",
+            hooks_path,
+            "-c",
+            "core.sshCommand=false",
+            "-c",
+            "credential.helper=",
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -181,7 +228,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     if !output.status.success() {
         return Err(format!(
             "git {} failed: {}",
-            args[0],
+            args.first().copied().unwrap_or(""),
             String::from_utf8_lossy(&output.stderr)
                 .chars()
                 .take(300)
@@ -314,6 +361,8 @@ impl Store {
         let base = line(&self.root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
         let data = git(&self.root, &["ls-tree", "-rz", "--full-tree", &base])?;
         let mut paths = vec![];
+        #[cfg(windows)]
+        let mut seen_lower = BTreeSet::new();
         let (mut bytes, mut skipped) = (0, 0);
         for row in data.split(|b| *b == 0).filter(|r| !r.is_empty()) {
             let Some((mode, path)) = std::str::from_utf8(row)
@@ -327,11 +376,19 @@ impl Store {
                 skipped += 1;
                 continue;
             }
+            #[cfg(windows)]
+            if !seen_lower.insert(path.to_ascii_lowercase()) {
+                skipped += 1;
+                continue;
+            }
             let Ok(file) = target(&self.root, path) else {
                 skipped += 1;
                 continue;
             };
-            let meta = file.metadata().map_err(err)?;
+            let Ok(meta) = file.metadata() else {
+                skipped += 1;
+                continue;
+            };
             if !meta.is_file() || meta.len() > MAX {
                 skipped += 1;
                 continue;
@@ -348,40 +405,41 @@ impl Store {
         enough(bytes + paths.len() as u64 * 4096, space(&self.dir)?)?;
         let id = uuid::Uuid::new_v4().to_string();
         let tree = self.tree(&id);
+        let tree_str = text(&tree)?;
         git(
             &self.root,
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                "--no-checkout",
-                text(&tree)?,
-                &base,
-            ],
+            &["worktree", "add", "--detach", "--no-checkout", "--", tree_str, &base],
         )?;
-        let mut m = Metadata {
-            id,
-            name: name.chars().take(96).collect(),
-            base,
-            bytes: 0,
-            skipped,
-            files: BTreeMap::new(),
-            registration: read(&tree.join(".git"))?,
-            patch: None,
-            staged: false,
-            applied: false,
+        let cleanup = || {
+            let _ = git(&self.root, &["worktree", "remove", "--force", "--", tree_str]);
+            let _ = fs::remove_dir_all(&tree);
+            let _ = fs::remove_file(self.record(&id));
         };
-        // No checkout filters or executable hooks. Mirror current tracked text including unsaved-to-Git edits.
-        self.save(&m)?;
-        git(&tree, &["read-tree", &m.base])?;
-        let build = (|| -> Result<()> {
+        let populated = (|| -> Result<Metadata> {
+            let mut m = Metadata {
+                id: id.clone(),
+                name: name.chars().take(96).collect(),
+                base,
+                bytes: 0,
+                skipped,
+                files: BTreeMap::new(),
+                registration: read(&tree.join(".git"))?,
+                patch: None,
+                staged: false,
+                applied: false,
+            };
+            // No checkout filters or executable hooks. Mirror current tracked text including unsaved-to-Git edits.
+            self.save(&m)?;
+            git(&tree, &["read-tree", &m.base])?;
             for name in paths {
                 let Ok(s) = read(&target(&self.root, name)?) else {
                     m.skipped += 1;
                     continue;
                 };
                 let path = tree.join(name);
-                fs::create_dir_all(path.parent().unwrap()).map_err(err)?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(err)?;
+                }
                 fs::File::create_new(path)
                     .map_err(err)?
                     .write_all(s.as_bytes())
@@ -389,15 +447,19 @@ impl Store {
                 m.bytes += s.len() as u64;
                 m.files.insert(name.into(), hash(s.as_bytes()));
             }
-            Ok(())
+            self.save(&m)?;
+            if m.files.is_empty() {
+                return Err("No eligible tracked text files".into());
+            }
+            Ok(m)
         })();
-        self.save(&m)?;
-        build?;
-        if m.files.is_empty() {
-            self.remove(&m)?;
-            return Err("No eligible tracked text files".into());
+        match populated {
+            Ok(m) => Ok(self.info(&m)),
+            Err(e) => {
+                cleanup();
+                Err(e)
+            }
         }
-        Ok(self.info(&m))
     }
     fn list(&self) -> Result<Vec<Metadata>> {
         let mut result = vec![];
@@ -411,6 +473,7 @@ impl Store {
                 result.push(row);
             }
         }
+        result.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(result)
     }
     fn remove(&self, m: &Metadata) -> Result<()> {
@@ -463,7 +526,10 @@ impl Store {
             return Err("Missing files. Worktree retained.".into());
         }
         // Only this exact registered detached worktree, after checking even ignored files.
-        git(&self.root, &["worktree", "remove", "--force", text(&tree)?])?;
+        git(
+            &self.root,
+            &["worktree", "remove", "--force", "--", text(&tree)?],
+        )?;
         fs::remove_file(self.record(&m.id)).map_err(err)
     }
     fn run(&self, action: Action) -> Result<Value> {
@@ -498,8 +564,15 @@ impl Store {
                     content,
                 });
                 self.save(&m)?;
-                let p = m.patch.as_ref().unwrap();
-                crate::fs::write_revision(&file, p.content.as_bytes(), Some(&p.original))?;
+                let write_res = {
+                    let p = m.patch.as_ref().unwrap();
+                    crate::fs::write_revision(&file, p.content.as_bytes(), Some(&p.original))
+                };
+                if let Err(e) = write_res {
+                    m.patch = None;
+                    let _ = self.save(&m);
+                    return Err(e);
+                }
                 m.staged = true;
                 self.save(&m)?;
                 Ok(self.info(&m))
@@ -622,11 +695,15 @@ fn merge(base: &str, proposal: &str, live: &str) -> Result<String> {
     if live == base {
         return Ok(proposal.into());
     }
+    let a: Vec<_> = base.split_inclusive('\n').collect();
+    let b: Vec<_> = proposal.split_inclusive('\n').collect();
+    let mut current: Vec<_> = live.split_inclusive('\n').collect();
     let (start, end) = span(base, proposal);
     let mut shift = 0isize;
+    // Diff the same '\n'-delimited slices as span() so standalone '\r' cannot shift line indices.
     let changes = similar::TextDiff::configure()
         .timeout(Duration::from_millis(100))
-        .diff_lines(base, live);
+        .diff_slices(&a, &current);
     for op in changes.ops() {
         if op.tag() == similar::DiffTag::Equal {
             continue;
@@ -639,9 +716,6 @@ fn merge(base: &str, proposal: &str, live: &str) -> Result<String> {
             shift += op.new_range().len() as isize - r.len() as isize;
         }
     }
-    let a: Vec<_> = base.split_inclusive('\n').collect();
-    let b: Vec<_> = proposal.split_inclusive('\n').collect();
-    let mut current: Vec<_> = live.split_inclusive('\n').collect();
     let s = start.checked_add_signed(shift).ok_or("Invalid line")?;
     let e = s + end - start;
     if current.get(s..e) != Some(&a[start..end]) {
@@ -675,6 +749,15 @@ mod tests {
             merge("a\nb\nc\n", "a\nx\nc\n", "new\na\nb\nd\n").unwrap(),
             "new\na\nx\nd\n"
         );
+        assert_eq!(
+            merge(
+                "a\rb\rc\nd\ne\n",
+                "a\rb\rc\nd\nINSERT\ne\n",
+                "a\rb\rc\nNEW1\nNEW2\nd\ne\n"
+            )
+            .unwrap(),
+            "a\rb\rc\nNEW1\nNEW2\nd\nINSERT\ne\n"
+        );
         assert!(merge("a\nb", "a\nc", "a\nd").is_err());
         assert!(merge("a\n", "a\nb\n", "a\nc\n").is_err());
         assert!(enough(42, 0).is_err());
@@ -685,6 +768,8 @@ mod tests {
             "C:/test",
             ".env",
             "a\\b",
+            "src/CON.txt",
+            "coverage/report.json",
         ] {
             assert!(!allowed(path));
         }

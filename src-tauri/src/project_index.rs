@@ -390,8 +390,22 @@ impl Index {
         fs::symlink_metadata(self.root.join(name)).is_ok_and(|m| m.is_file() && !link(&m))
     }
 
+    fn resolve_key(&self, name: &str) -> Option<String> {
+        if self.files.contains_key(name) {
+            return Some(name.to_owned());
+        }
+        #[cfg(windows)]
+        {
+            let lower = name.to_lowercase();
+            if let Some((k, _)) = self.files.iter().find(|(_, e)| e.lower_path == lower) {
+                return Some(k.clone());
+            }
+        }
+        None
+    }
+
     fn dependency(&self, file: &str, spec: &str) -> Option<String> {
-        let (dir, _) = file.rsplit_once('/').unwrap_or(("", file));
+        let (dir, filename) = file.rsplit_once('/').unwrap_or(("", file));
         let mut base = dir.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>();
         let mut spec = spec.to_owned();
         if file.ends_with(".rs") {
@@ -401,10 +415,18 @@ impl Index {
                 spec = tail.to_owned();
             } else if let Some(tail) = spec.strip_prefix("self::") {
                 spec = tail.to_owned()
-            } else if !spec.starts_with("super::") {
+            } else if let Some(tail) = spec.strip_prefix("super::") {
+                // In non-mod.rs files (e.g. src/a/b.rs), the first super:: refers to src/a/.
+                let is_mod = matches!(filename, "mod.rs" | "lib.rs" | "main.rs");
+                spec = if is_mod {
+                    format!("../{}", tail.replace("super::", "../"))
+                } else {
+                    tail.replace("super::", "../")
+                };
+            } else {
                 return None;
             }
-            spec = spec.replace("super::", "../").replace("::", "/");
+            spec = spec.replace("::", "/");
         } else if file.ends_with(".py") {
             let dots = spec.chars().take_while(|c| *c == '.').count();
             if dots == 0 {
@@ -429,8 +451,8 @@ impl Index {
         }
         let mut name = base.join("/");
         loop {
-            if self.files.contains_key(&name) {
-                return Some(name);
+            if let Some(found) = self.resolve_key(&name) {
+                return Some(found);
             }
             let suffixes: &[&str] = if file.ends_with(".rs") {
                 &[".rs", "/mod.rs"]
@@ -452,8 +474,8 @@ impl Index {
             };
             for suffix in suffixes {
                 let candidate = format!("{}{}", name.strip_suffix(".js").unwrap_or(&name), suffix);
-                if self.files.contains_key(&candidate) {
-                    return Some(candidate);
+                if let Some(found) = self.resolve_key(&candidate) {
+                    return Some(found);
                 }
             }
             if !file.ends_with(".rs") {
@@ -492,9 +514,11 @@ impl Index {
                 if !changed.contains(path)
                     && entry.symbols.iter().any(|s| {
                         s.dependency
-                            && s.name
-                                .split(['/', ':', '.'])
-                                .any(|n| !n.is_empty() && names.contains(n))
+                            && (s.name.starts_with("super::")
+                                || s.name.chars().all(|c| c == '.' || c == '/')
+                                || s.name
+                                    .split(['/', ':', '.'])
+                                    .any(|n| !n.is_empty() && names.contains(n)))
                     })
                 {
                     changed.insert(path.clone());
@@ -513,7 +537,13 @@ impl Index {
                 }
             }
             let Some(entry) = self.files.get(&path) else {
-                self.graph.remove(&path);
+                if let Some(removed) = self.graph.remove(&path) {
+                    for importer in removed.imported_by {
+                        if let Some(l) = self.graph.get_mut(&importer) {
+                            l.imports.retain(|p| p != &path);
+                        }
+                    }
+                }
                 continue;
             };
             for import in entry.symbols.iter().filter(|s| s.dependency).take(48) {
@@ -540,13 +570,15 @@ impl Index {
 
     fn impact(&self, path: &str, file: &Entry) -> Links {
         let mut links = Links::default();
-        if let Some(base) = self.graph.get(path) {
+        let base = self.graph.get(path);
+        if let Some(base) = base {
             links.imports.extend(base.imports.iter().take(24).cloned());
             links
                 .imported_by
                 .extend(base.imported_by.iter().take(24).cloned());
         }
         // Only resolve ambiguous names when the caller actually imports the module.
+        let mut all_tests = BTreeSet::new();
         for symbol in file.symbols.iter().filter(|s| !s.dependency) {
             let name = symbol.name.to_lowercase();
             let unique = self.definitions.get(&name).is_some_and(|p| p.len() == 1);
@@ -557,10 +589,13 @@ impl Index {
                             .graph
                             .get(p)
                             .is_some_and(|l| l.imports.iter().any(|d| d == path)))
-                    && !links.callers.contains(p)
-                    && links.callers.len() < 24
                 {
-                    links.callers.push(p.clone());
+                    if is_test(p) {
+                        all_tests.insert(p.clone());
+                    }
+                    if !links.callers.contains(p) && links.callers.len() < 24 {
+                        links.callers.push(p.clone());
+                    }
                 }
             }
         }
@@ -568,7 +603,8 @@ impl Index {
             if let Some(defs) = self.definitions.get(name) {
                 for p in defs.iter().take(64) {
                     if p != path
-                        && (defs.len() == 1 || links.imports.contains(p))
+                        && (defs.len() == 1
+                            || base.is_some_and(|b| b.imports.contains(p)))
                         && links.calls.len() < 24
                         && !links.calls.contains(p)
                     {
@@ -577,16 +613,14 @@ impl Index {
                 }
             }
         }
-        links.tests = links
-            .callers
-            .iter()
-            .chain(&links.imported_by)
-            .filter(|p| is_test(p))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .take(12)
-            .collect();
+        if let Some(base) = base {
+            for p in &base.imported_by {
+                if is_test(p) {
+                    all_tests.insert(p.clone());
+                }
+            }
+        }
+        links.tests = all_tests.into_iter().take(12).collect();
         links
     }
 
@@ -755,14 +789,15 @@ impl Index {
             self.refresh_links(changed, &topology);
         }
         let mut terms = Vec::new();
-        let input = query
+        let raw_input = query
             .trim()
             .chars()
             .take(4096)
             .collect::<String>()
-            .replace('\\', "/")
-            .to_lowercase();
-        let input = input.strip_prefix("./").unwrap_or(&input);
+            .replace('\\', "/");
+        let raw_input = raw_input.strip_prefix("./").unwrap_or(&raw_input);
+        let input = raw_input.to_lowercase();
+        let input = input.as_str();
         for term in input.split(|c: char| !c.is_alphanumeric() && c != '_') {
             if term.chars().count() < 2
                 || matches!(
@@ -845,8 +880,13 @@ impl Index {
             .flatten()
             .collect();
         let mut path_callers = BTreeSet::new();
+        let exact_match = cfg!(not(windows)) && self.files.contains_key(raw_input);
         for (path, entry) in &self.files {
-            if entry.lower_path == input {
+            if if exact_match {
+                path == raw_input
+            } else {
+                entry.lower_path == input
+            } {
                 targets.insert(path);
                 path_callers.extend(self.impact(path, entry).callers);
             }
@@ -1246,5 +1286,33 @@ mod tests {
             syms.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
             ["foo", "bar", "OnEnable", "package"]
         );
+    }
+
+    #[test]
+    fn rust_super_and_dot_import_deletion_keep_graph_consistent() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(root.join("src/a")).unwrap();
+        fs::write(root.join("src/d.rs"), "pub fn d() {}").unwrap();
+        fs::write(root.join("src/a/c.rs"), "pub fn c() {}").unwrap();
+        fs::write(
+            root.join("src/a/b.rs"),
+            "use super::c;\nuse super::super::d;\npub fn b() { c(); d(); }",
+        )
+        .unwrap();
+        fs::write(root.join("src/index.ts"), "export const x = 1;").unwrap();
+        fs::write(root.join("src/use.ts"), "import { x } from '.';\nconsole.log(x);").unwrap();
+        let mut index = Index::default();
+        let report = index.query(&root, "src/a/b.rs", false).unwrap();
+        let b = report.hits.iter().find(|h| h.path == "src/a/b.rs").unwrap();
+        assert!(b.links.imports.contains(&"src/a/c.rs".to_string()));
+        assert!(b.links.imports.contains(&"src/d.rs".to_string()));
+        let before = index.query(&root, "src/use.ts", false).unwrap();
+        let u = before.hits.iter().find(|h| h.path == "src/use.ts").unwrap();
+        assert_eq!(u.links.imports, ["src/index.ts"]);
+        fs::remove_file(root.join("src/index.ts")).unwrap();
+        let after = index.query(&root, "src/use.ts", false).unwrap();
+        let u2 = after.hits.iter().find(|h| h.path == "src/use.ts").unwrap();
+        assert!(u2.links.imports.is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
 }
