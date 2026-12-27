@@ -202,6 +202,7 @@ export interface RunAgentOptions {
   onRequest?: () => void;
   onAdmitted?: () => void;
   onWorkerProgress?: WorkerListener;
+  measureTools?: (event:AgentEvent, worker?:string)=>void;
   getMemorySection?: () => Promise<string>;
   extraTools?: AgentTool[];
   toolFilter?: (tool: AgentTool) => boolean;
@@ -258,6 +259,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const send = opts.onEvent ?? (() => {});
   const intelligence = new Intelligence(opts, send);
   const emit = (event: AgentEvent) => {
+    opts.measureTools?.(event,opts.usageWorker?.key);
     intelligence.observe(event);
     send(event);
   };
@@ -336,6 +338,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         smallModel: opts.smallModel,
         worker:{tokens:row.limit.tokens,reads},
         usageWorker: { key: taskKey(row), name: row.name || row.role + " · " + row.id },
+        measureTools:opts.measureTools,
         ...observeWorker(taskKey(row), opts.onWorkerProgress, signal),
         maxSteps:Math.min(maxSteps,row.limit.steps),maxContext:Math.min(maxContext,row.limit.context),
         temperature: opts.temperature, topP: opts.topP, topK: opts.topK, minP: opts.minP,
@@ -515,6 +518,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
             onApprovalRequest: opts.onApprovalRequest,
             onQuestion: async () => "Subagents cannot ask the user; make a reasonable assumption.",
             usageWorker: { key: subId, name: name || role },
+            measureTools:opts.measureTools,
             ...observeWorker(subId, opts.onWorkerProgress, opts.signal,
               (childEv) => emit({ type: "subagent-event", id: subId, event: childEv })),
           }).catch((error) => {

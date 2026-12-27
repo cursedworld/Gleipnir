@@ -1,0 +1,60 @@
+.perf-panel {
+  margin: 2px 0;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--bg-elev);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.perf-panel summary {
+  cursor: pointer;
+  color: var(--text);
+}
+.perf-panel > summary span {
+  float: right;
+  color: var(--accent);
+}
+.perf-panel p,
+.perf-panel small,
+.perf-group summary span {
+  display: block;
+  color: var(--text-muted);
+  margin: 6px 0;
+}
+.perf-group,
+.perf-run,
+.perf-version {
+  border-top: 1px solid var(--border-strong);
+  margin-top: 8px;
+  padding-top: 7px;
+}
+.perf-panel .btn-row {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.perf-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) 1fr 1fr;
+  gap: 5px;
+  padding: 2px 0;
+  color: var(--text-muted);
+}
+.perf-line b,
+.perf-line strong {
+  text-align: right;
+  font-weight: 500;
+  color: var(--text);
+}
+.perf-line strong:first-child {
+  text-align: left;
+}
+.perf-panel .perf-good {
+  color: var(--ok);
+}
+.perf-panel .perf-warn {
+  color: var(--warn);
+}

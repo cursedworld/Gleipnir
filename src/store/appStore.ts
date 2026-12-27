@@ -1,3 +1,4 @@
+import {lab} from "../core/performance";
 import {createVerifier} from "../core/verification";
 import {worktrees} from "../core/worktrees";
 import { ShellInbox, consumeJobs, reconcileJobs } from "../core/shellInbox";
@@ -115,7 +116,10 @@ const usageCompare = new UsageCompare();
 let activeTiming: { chat: string; turn: string; day?: string; model?: string } | undefined;
 let settingsUpdateQueue: Promise<void> = Promise.resolve();
 let shellListenersAttached = false;
+llm.onRequestStart=()=>lab.current?.admit()??(()=>{});
+llm.onRetry=cause=>{if(lab.current) lab.current.row[cause]++;};
 llm.onUsage = opts => {
+  const trial=lab.current;
   // Capture ownership before queuing. A late cancellation belongs to its original chat.
   const chat = useAppStore.getState().activeConversation;
   return response => {
@@ -124,6 +128,7 @@ llm.onUsage = opts => {
       activeTiming.day = localDay(new Date());
       activeTiming.model = opts.model;
     }
+    if(trial && trial===lab.current)trial.usage(response,opts.scope);
     usageCompare.record(opts.baseUrl, response);
     void usageArchive.record(chat, opts.model, response, opts.scope).catch(() => {
       useAppStore.setState({ usageWarning: true });
@@ -155,7 +160,10 @@ export function continueShell(id:string){currentShell?.release(id)}
 export async function writeShell(id:string,input:string){await bridge.shellWriteStdin(id,input+"\n")}
 let currentQueue:TaskQueue|undefined;
 const slots = new SlotGuard();
-llm.slots=()=>slots.slots();
+llm.slots=()=>{
+  const state=useAppStore.getState();
+  return lab.limit(slots.slots(),state.settings.model.slotMode,state.pendingRestartForContext);
+};
 let tuning:AbortController|undefined;
 const modelManager = new ModelManager(bridge, DEFAULT_MODEL_CONFIG);
 const mcpHub = new McpHub(bridge);
@@ -308,6 +316,7 @@ interface AppStoreState {
   mcpPromptSection: string;
   modelStatus: ModelStatusSnapshot;
   generationSlots?: number;
+  secondSlotReady?: boolean;
   cpuTune?:{id:string;trials:CpuTrial[];index:number;running:boolean;best?:string;error?:string};
   optimizeCpu:()=>Promise<void>;
   cancelCpuTune:()=>void;
@@ -464,6 +473,8 @@ async function withRunLock(
       },
     });
   } finally {
+    // Uncaught errors and early exits must also release the per-turn slot cap.
+    lab.finish(false);
     modelManager.setBusy(false);
     const clock = activeTiming;
     activeTiming = undefined;
@@ -489,7 +500,7 @@ async function withRunLock(
     if (!usageArchive.hasPending()) set({ usageWarning: false });
     abortController = null;
     set({
-      isRunning: false, taskStartedAt: undefined, workerProgress: {}, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
+      isRunning: false, generationSlots:llm.slots(), taskStartedAt: undefined, workerProgress: {}, streamingText: "", liveTps: 0, liveGeneratedTokens: 0,
       reviewing: false, phase: null, isCompacting: null, pendingApproval: null, pendingQuestion: null,
     });
   }
@@ -560,11 +571,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (owned && settings.model.provider==="cpu")
         set(s=>({cpuPeakMiB:Math.max(s.cpuPeakMiB??0,resources.ramTotal-resources.ramFree)}));
       const supported=owned && modelStatus.state==="ready" && modelStatus.serverSlots===2 && settings.model.provider==="basalt";
-      slots.sample(resources,settings.model,supported);
+      slots.sample(resources,settings.model,supported,Date.now(),modelStatus.basaltPlan?.["vram-reserve-mib"]??0);
+      lab.memory(resources);
       llm.kvBudget=modelStatus.launchedMaxContext ?? settings.model.maxContext;
       llm.refreshSlots();
       currentQueue?.refresh();
-      set({generationSlots:slots.slots(),slotWarning:slots.constrained});
+      set({generationSlots:llm.slots(),secondSlotReady:slots.slots()===2,slotWarning:slots.constrained});
       const gpu = settings.model.provider !== "cpu" && settings.model.provider !== "openai-compatible" && vramThreshold(settings.model) > 0;
       criticalSamples = owned && criticalMemory(resources, gpu, settings.model.provider==="cpu" ? cpuReserve(settings.model) : 1024) ? criticalSamples + 1 : 0;
       if (criticalSamples >= 2) {
@@ -575,8 +587,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     } catch (error) {
       criticalSamples = 0;
+      lab.memory(null);
       slots.sample(null,get().settings.model,false);
-      set({ resources: null, generationSlots:1, slotWarning:true, guardAlert: String(error) });
+      set({ resources: null, generationSlots:1, secondSlotReady:false, slotWarning:true, guardAlert: String(error) });
     } finally {
       probing = false;
     }
@@ -632,9 +645,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!metricsIntervalId) {
       modelManager.subscribe((status) => {
         llm.cpuWorker=status.state==="ready"?status.cpuWorker:undefined;
+        if(status.state!=="ready")lab.reset();
         if(status.state!=="ready" || status.serverSlots!==2) {
           slots.sample(null,get().settings.model,false);
-          set({generationSlots:1,slotWarning:false});
+          set({generationSlots:1,secondSlotReady:false,slotWarning:false});
         }
         if (status.state !== "ready") {
           set({ modelStatus: status, monitorMetrics: null, responseTiming: undefined, performanceSamples: [], lastTps: 0 });
@@ -1109,6 +1123,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     activeTiming = { chat: convUpdated.id, turn: userItem.id };
     options.onAccepted?.();
     const settings = get().settings;
+    if(settings.model.provider==="basalt"||lab.snapshot().armed){
+      await lab.begin({settings,status,resources:get().resources,task,workspace:conv0.workspacePath,
+        mode:effectiveMode,chat:conv0.id,pending:get().pendingRestartForContext,
+        fresh:!conv0.messages.length&&!continuation&&!planItemId&&!attachments.length&&!prior.jobs.length
+      },slots.slots());
+      set({generationSlots:llm.slots()});
+    }
     const [initialMemory, report, experience] = await Promise.all([
       loadMemoryBundle(bridge, convUpdated.workspacePath, convUpdated.pinnedMemory ?? ""),
       history && settings.smartContext && task
@@ -1201,6 +1222,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     let edits: ReturnType<typeof trackEdits> | undefined;
     const handleEvent = (ev: AgentEvent) => {
+      lab.current?.event(ev);
       experience?.observe(ev);
       switch (ev.type) {
         case "text-delta":
@@ -1577,6 +1599,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       const result = await runAgent({
         turnId:userItem.id,
+        measureTools:lab.current?(event,worker)=>lab.current?.tool(event,worker):undefined,
         cluster:settings.cluster?.enabled ? {
           nodes:settings.cluster.nodes.filter(n=>n.projects[project]),
           liveNodes:()=>{const cfg=get().settings.cluster;return cfg?.enabled?cfg.nodes.filter(n=>n.projects[project]):[];},
@@ -1724,12 +1747,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         onApprovalRequest: (request) =>
           new Promise<ApprovalDecision>((resolve) => {
             if(controller.signal.aborted)return resolve("deny");
-            set({ pendingApproval: { request, resolve } });
+            const resume=lab.current?.pause();
+            set({ pendingApproval: { request, resolve:answer=>{resume?.();resolve(answer);} } });
           }),
         onQuestion: (questions) =>
           new Promise<string>((resolve) => {
             if(controller.signal.aborted)return resolve("Cancelled");
-            set({ pendingQuestion: { questions, resolve } });
+            const resume=lab.current?.pause();
+            set({ pendingQuestion: { questions, resolve:answer=>{resume?.();resolve(answer);} } });
           }),
       });
 
@@ -1782,6 +1807,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     // must never mark already finished work for replay.
     if (history && reviewId && !controller.signal.aborted) {
       set({ reviewing: true, streamingText: "", liveTps: 0 });
+      const reviewStart=performance.now();
       try {
         const report = await selfReview({
           history, id: reviewId, task, data,
@@ -1790,6 +1816,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           maxContext: settings.model.maxContext,
           smallModel: settings.model.smallModel,
         });
+        if(report.status==="failed" && lab.current)lab.current.row.checkFailed=true;
         if (!controller.signal.aborted) {
           const chat = get().activeConversation;
           const reviewed: ConversationData = {
@@ -1801,8 +1828,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       } catch (error) {
         if (!controller.signal.aborted) handleEvent({ type: "error", message: i18n.t("review.error") + " " + String(error) });
       } finally {
+        if(lab.current)lab.current.row.reviewMs=Math.round(performance.now()-reviewStart);
         set({ reviewing: false });
       }
+    }
+    if(lab.current){
+      if(bridge.systemResources)lab.memory(await bridge.systemResources().catch(()=>null));
+      lab.finish(completed&&!reportedError&&!controller.signal.aborted&&get().settings===settings);
     }
     set({ conversations: await listConversations(bridge) });
   }),

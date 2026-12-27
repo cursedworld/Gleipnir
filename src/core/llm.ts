@@ -493,6 +493,8 @@ export class LlmClient {
   kvBudget=Infinity;
   includeUsage = false;
   onUsage?: (opts:LlmCallOptions) => (response:LlmResponse) => void;
+  onRequestStart?:()=>()=>void;
+  onRetry?:(cause:"api"|"compatibility"|"vision")=>void;
   refreshSlots(){this.pool.pump();}
 
   constructor(bridge: HostBridge) {
@@ -506,7 +508,10 @@ export class LlmClient {
     return (worker?this.workerPool:this.pool).run(cost,opts.signal,async ()=>{
       if(worker&&worker!==this.cpuWorker)throw Error("CPU worker stopped");
       opts.onAdmitted?.();
-      return this.chatCompletionUnlocked(worker?{...opts,baseUrl:worker.url,model:worker.model}:opts,false,report);
+      const end=this.onRequestStart?.();
+      try {
+        return await this.chatCompletionUnlocked(worker?{...opts,baseUrl:worker.url,model:worker.model}:opts,false,report);
+      } finally {end?.();}
     });
   }
 
@@ -557,8 +562,10 @@ export class LlmClient {
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
       if (routing !== this.cpuWorker) throw Error("CPU worker configuration changed");
-      if (requestUsage && (res.status === 400 || res.status === 422) && /stream_options|include_usage/i.test(errText))
+      if (requestUsage && (res.status === 400 || res.status === 422) && /stream_options|include_usage/i.test(errText)) {
+        this.onRetry?.("compatibility");
         return this.chatCompletionUnlocked(opts, isVisionRetry, report, false, retries);
+      }
       // Only retry a rejected HTTP request. Never replay a stream or tool execution.
       if (retries > 0 && (res.status === 400 || res.status === 422) &&
           /unsupported|unknown|not (?:allowed|permitted|supported)|unexpected|extra inputs/i.test(errText)) {
@@ -569,18 +576,23 @@ export class LlmClient {
           ["thinking_budget_tokens","reasoningBudgetTokens"]] as const) {
           if (field in body && errText.includes(field)) { delete next[key]; removed = true; }
         }
-        if (removed) return this.chatCompletionUnlocked(next,isVisionRetry,report,requestUsage,0);
+        if (removed) {
+          this.onRetry?.("compatibility");
+          return this.chatCompletionUnlocked(next,isVisionRetry,report,requestUsage,0);
+        }
       }
       if (retries > 0 && [429,500,503].includes(res.status) &&
           !/out of memory|\boom\b|context (?:length|window|size)|too (?:many tokens|long)|parse error|invalid (?:json|arguments)|template error/i.test(errText)) {
         const delay = retryDelay(res.headers?.get("retry-after"),res.status);
         if (delay !== null) {
+          this.onRetry?.("api");
           await waitForRetry(delay,opts.signal);
           if (routing !== this.cpuWorker) throw Error("CPU worker configuration changed");
           return this.chatCompletionUnlocked(opts,isVisionRetry,report,requestUsage,0);
         }
       }
       if (!isVisionRetry && (res.status === 400 || res.status === 422) && hasImageParts(opts.messages)) {
+        this.onRetry?.("vision");
         return this.chatCompletionUnlocked(
           {
             ...opts,

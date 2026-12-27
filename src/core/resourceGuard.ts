@@ -73,12 +73,12 @@ export class SlotGuard {
   private last = 0;
   private configured = false;
   private cooldown = false;
-  sample(resources:Resources|null, limits:MemoryLimits, enabled:boolean, now=Date.now()){
+  sample(resources:Resources|null, limits:MemoryLimits, enabled:boolean, now=Date.now(), launchReserve=0){
     if(!enabled || now-this.last>11000) this.good=0;
     this.configured=enabled;
     const healthy=enabled && resources && resources.vramFree!==null &&
       resources.ramFree >= Math.max(4096,limits.minRamMiB ?? 8192)+2048 &&
-      resources.vramFree >= vramReserve(limits)+256;
+      resources.vramFree >= Math.max(launchReserve,vramReserve(limits))+256;
     if(!healthy) {
       this.good=0;
       this.cooldown=enabled;

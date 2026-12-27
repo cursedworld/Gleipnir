@@ -1,3 +1,4 @@
+import { PerformancePanel } from "./PerformancePanel";
 import { ModelDiagnostics } from "./ModelDiagnostics";
 import { CpuFields, CpuPerformance } from "./CpuPerformance";
 import { linux } from "../core/platform";
@@ -290,6 +291,7 @@ export const ModelTab: React.FC = () => {
             onClick={() => void runAction("switch", () => switchEngine(alternate.id))}>
             {t(modelStatus.state === "ready" ? "basalt.restartWith" : "basalt.switch")} → {alternate.name}
           </button>}
+        {modelSettings.provider==="basalt" && <PerformancePanel/>}
         <ModelDiagnostics key={[activeModelId, modelSettings.baseUrl, modelSettings.maxContext, modelSettings.modelIdOverride].join("|")} />
         {!linux && <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />}
         {modelSettings.provider==="cpu" && <div className="muted" style={{overflowWrap:"anywhere"}}>
