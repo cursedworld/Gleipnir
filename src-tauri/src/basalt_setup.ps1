@@ -3,7 +3,18 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = [IO.Path]::GetFullPath($env:GLEIPNIR_ROOT)
-$release = 'basalt-v0.10.0-ada.1-windows-x64'
+$ampere = $env:GLEIPNIR_ENGINE -eq 'ampere'
+if ($ampere) {
+    $release = 'basalt-v0.11.0-ampere.2-windows-x64'
+    $url = "https://github.com/dunkman/Basalt-Ampere/releases/download/v0.11.0-ampere.2/$release.zip"
+    $digest = '1c7992941a51fec20169ae7c6145455b428bb948e00740a9547174e54fd84638'
+    $size = 91518161
+} else {
+    $release = 'basalt-v0.10.0-ada.1-windows-x64'
+    $url = "https://github.com/KurrynDev13/Basalt-Ada/releases/download/v0.10.0-ada.1/$release.zip"
+    $digest = 'f25b7de09aa33f0262a5f1289ecce45f15c8b356eb55dc7b2e85de613f991104'
+    $size = 85997272
+}
 $engine = Join-Path $root $release
 $packs = Join-Path $root 'models'
 $catalog = $env:GLEIPNIR_PACKS | ConvertFrom-Json
@@ -77,7 +88,7 @@ try {
     if ($action -eq 'install' -or ![IO.File]::Exists("$engine\.venv\Scripts\python.exe") -or ![IO.File]::Exists("$engine\bin\basalt.exe")) {
         Assert-Room 1GB
         $zip = Join-Path $root "$release.zip"
-        Get-VerifiedFile "https://github.com/KurrynDev13/Basalt-Ada/releases/download/v0.10.0-ada.1/$release.zip" $zip 'f25b7de09aa33f0262a5f1289ecce45f15c8b356eb55dc7b2e85de613f991104' 85997272
+        Get-VerifiedFile $url $zip $digest $size
         Install-Tree $zip $engine
         $uv = (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         if (!$uv) {
@@ -94,7 +105,7 @@ try {
     if (![IO.File]::Exists("$engine\.venv\Scripts\python.exe") -or ![IO.File]::Exists("$engine\bin\basalt.exe")) {
         throw "Incomplete installation: $engine"
     }
-    if ($action -eq 'install' -and $env:GLEIPNIR_ADA_SOURCE) {
+    if (!$ampere -and $action -eq 'install' -and $env:GLEIPNIR_ADA_SOURCE) {
         $ada = Join-Path $engine 'bin\basalt-gleipnir-sm89-014.exe'
         $sha = $env:GLEIPNIR_ADA_SHA256
         if ($sha -notmatch '^[0-9a-f]{64}$') { throw 'Missing CUDA build digest' }

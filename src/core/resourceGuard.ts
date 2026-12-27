@@ -1,3 +1,4 @@
+import { engineProblem } from "./basaltEngine";
 import { cpuReserve } from "./cpu";
 export interface Resources {
   cpuPct?: number | null;
@@ -19,6 +20,7 @@ export interface Resources {
 }
 
 export interface MemoryLimits {
+  scriptPath?: string;
   provider?: string;
   cpu?: import("./cpu").CpuOptions;
   minRamMiB?: number;
@@ -47,8 +49,9 @@ export function launchBudget(memory: Resources, limits: MemoryLimits, managed: b
     : Math.max(2048, limits.minRamMiB ?? 8192);
   const gpu = managed && limits.provider !== "cpu" ? vramThreshold(limits) : 0;
   const missing = [];
-  if (limits.provider === "basalt" && memory.computeCapability && memory.computeCapability !== "8.9") {
-    missing.push(`Basalt-Ada requires SM 8.9 (GPU 0: ${memory.computeCapability})`);
+  if (limits.provider === "basalt") {
+    const problem = engineProblem(limits.scriptPath ?? "", memory.computeCapability);
+    if (problem) missing.push(problem);
   }
   if (memory.ramFree < ram) missing.push(`RAM ${memory.ramFree} / ${ram} MiB`);
   if (gpu > 0 && (memory.vramFree === null || memory.vramFree < gpu)) {

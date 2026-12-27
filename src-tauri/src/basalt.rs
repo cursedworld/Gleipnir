@@ -1,4 +1,4 @@
-use base64::Engine;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -28,6 +28,14 @@ pub enum Action {
     Convert,
     Draft,
     Restore,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    #[default]
+    Ada,
+    Ampere,
 }
 
 const PACKS: &str = include_str!("basalt_packs.json");
@@ -122,6 +130,7 @@ pub async fn basalt_setup(
     state: State<'_, Setup>,
     action: Action,
     variant: Option<Variant>,
+    engine: Option<Engine>,
     root: String,
     gguf: Option<String>,
     donor: Option<String>,
@@ -139,7 +148,7 @@ pub async fn basalt_setup(
         });
     }
     let result = tokio::select! {
-        result = run(action, variant.unwrap_or_default(), root, gguf, donor, progress) => result,
+        result = run(action, variant.unwrap_or_default(), engine.unwrap_or_default(), root, gguf, donor, progress) => result,
         _ = &mut rx => Err("Cancelled".into()),
     };
     drop(rx);
@@ -154,6 +163,7 @@ pub async fn basalt_setup(
 async fn run(
     action: Action,
     variant: Variant,
+    engine: Engine,
     root: String,
     gguf: Option<String>,
     donor: Option<String>,
@@ -166,7 +176,31 @@ async fn run(
         Action::Draft => "draft",
         Action::Restore => "restore",
     };
-    let mut cmd = Command::new("powershell.exe");
+    if !cfg!(target_arch = "x86_64") {
+        return Err("Basalt setup requires x86-64".into());
+    }
+    let mut cmd = if cfg!(target_os = "linux") {
+        if !matches!(action, Action::Install) {
+            return Err("Linux: select an existing .basalt model".into());
+        }
+        let mut c = Command::new("/bin/bash");
+        c.env_remove("BASH_ENV").args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            &include_str!("basalt_setup.sh").replace("\r\n", "\n"),
+        ]);
+        c
+    } else {
+        let mut c = Command::new("powershell.exe");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &script(),
+        ]);
+        c
+    };
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     if matches!(action, Action::Pack | Action::Draft | Action::Restore) {
@@ -184,12 +218,13 @@ async fn run(
     }
     let mut child = cmd
         .kill_on_drop(true)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            &script(),
-        ])
+        .env(
+            "GLEIPNIR_ENGINE",
+            match engine {
+                Engine::Ada => "ada",
+                Engine::Ampere => "ampere",
+            },
+        )
         .env("GLEIPNIR_ACTION", op)
         .env("GLEIPNIR_PACKS", PACKS)
         .env("GLEIPNIR_VARIANT", variant.key())

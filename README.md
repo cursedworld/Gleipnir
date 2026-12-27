@@ -2,40 +2,38 @@
 
 Настольный ИИ-агент для разработки под Windows и Linux. Откройте папку проекта, выберите модель и опишите задачу. Gleipnir может найти нужный код, отредактировать файлы и запустить тесты. В чате можно проверить каждую команду, посмотреть изменения по строкам и откатить правки из снимка.
 
-[**Скачать 0.25.2**](https://github.com/cursedworld/Gleipnir/releases/tag/v0.25.2) · [Системные требования](REQUIREMENTS.md) · [Руководство](docs/GUIDE.md) · [План разработки](ROADMAP.md)
+[**Скачать 0.25.3**](https://github.com/cursedworld/Gleipnir/releases/tag/v0.25.3) · [Системные требования](REQUIREMENTS.md) · [Руководство](docs/GUIDE.md) · [План разработки](ROADMAP.md)
 
 ## Установка
 
 Для работы на процессоре достаточно подходящей модели GGUF и свободной оперативной памяти. В установщики входит CPU-движок llama.cpp. **Веса модели скачиваются отдельно.** Если у вас уже работает совместимый сервер, можно подключить его через профиль API.
 
-| Платформа | Пакет 0.25.2 |
+| Платформа | Пакет 0.25.3 |
 | --- | --- |
-| Windows 10/11 x64 | [MSI для Intel и AMD](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/gleipnir_0.25.2_x64_en-US.msi) |
-| Debian 12/13 и Linux Mint 22 x64 | [DEB для amd64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/gleipnir_0.25.2_amd64.deb) |
-| Arch Linux x64 | [Пакет для pacman](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/gleipnir-0.25.2-1-x86_64.pkg.tar.zst) |
-| Windows ARM64 | [MSI для ARM64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/gleipnir_0.25.2_arm64_en-US.msi) · экспериментальный |
-| Debian 13 ARM64 и RISC-V 64 | [DEB для arm64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/gleipnir_0.25.2_arm64.deb) · [DEB для riscv64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/gleipnir_0.25.2_riscv64.deb) · экспериментальные |
+| Windows 10/11 x64 | [MSI для Intel и AMD](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/gleipnir_0.25.3_x64_en-US.msi) |
+| Debian 12/13 и Linux Mint 22 x64 | [DEB для amd64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/gleipnir_0.25.3_amd64.deb) |
+| Arch Linux x64 | [Пакет для pacman](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/gleipnir-0.25.3-1-x86_64.pkg.tar.zst) |
+| Windows ARM64 | [MSI для ARM64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/gleipnir_0.25.3_arm64_en-US.msi) · экспериментальный |
+| Debian 13 ARM64 и RISC-V 64 | [DEB для arm64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/gleipnir_0.25.3_arm64.deb) · [DEB для riscv64](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/gleipnir_0.25.3_riscv64.deb) · экспериментальные |
 
-Сверьте пакет с [SHA256SUMS.txt](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/SHA256SUMS.txt). Перед обновлением закройте Gleipnir. На Windows запустите MSI. На Linux для настольного приложения нужен графический сеанс. В каталоге загрузок выполните команду для своей системы.
+Сверьте пакет с [SHA256SUMS.txt](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/SHA256SUMS.txt). Перед обновлением закройте Gleipnir. На Windows запустите MSI. На Linux для настольного приложения нужен графический сеанс. В каталоге загрузок выполните команду для своей системы.
 
 ```bash
 # Debian и Linux Mint на x64
-sudo apt install ./gleipnir_0.25.2_amd64.deb
+sudo apt install ./gleipnir_0.25.3_amd64.deb
 
 # Arch Linux на x64
-sudo pacman -U ./gleipnir-0.25.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./gleipnir-0.25.3-1-x86_64.pkg.tar.zst
 ```
 
-## Что нового в 0.25.2
+## Что нового в 0.25.3
 
-Исправлены обработка конфликтов в рабочих копиях Git и подсчёт результатов длинных тестовых прогонов. При повторном сжатии контекста сохраняется предыдущее резюме. Для правок файлов памяти встроенными инструментами требуется отдельное подтверждение. Субагенты не могут менять эти файлы через `write_file` и `edit_file`.
-
-[Как работает память проекта](docs/GUIDE.md#опыт-проекта) · [Как сравнить режимы](docs/GUIDE.md#выбор-режима-по-замерам)
+Gleipnir подбирает движок Basalt для NVIDIA по версии SM первой видеокарты. На Windows и Linux x64 для SM 8.6 доступен Basalt-Ampere, для SM 8.9 — Basalt-Ada. Установить движок можно отдельно от весов в панели **Модель**. Подготовленный файл модели можно использовать повторно.
 
 ## Первая задача
 
 1. Откройте папку проекта. Для первого знакомства удобно взять небольшой репозиторий с тестами и чистым рабочим деревом.
-2. Откройте **Модель → + → CPU · GGUF**. Выберите файл с шаблоном чата и поддержкой инструментов. Сохраните профиль и запустите модель. Для NVIDIA RTX 40 см. [настройку Basalt-Ada](docs/GUIDE.md#basalt-ada-и-qwen4-q5).
+2. Откройте **Модель → + → CPU · GGUF**. Выберите файл с шаблоном чата и поддержкой инструментов. Сохраните профиль и запустите модель. Для NVIDIA см. [выбор движка Basalt](docs/GUIDE.md#выбор-движка-basalt).
 3. Начните с запроса без правок, например «Найди, где проверяются входные данные. Покажи связанные тесты и предложи один пропущенный граничный случай».
 4. Проверьте предложенный план и поручите агенту добавить тест. В сводке нажмите на счётчик добавленных и удалённых строк, чтобы открыть diff. Команда `/stats` покажет локальную статистику токенов.
 
@@ -52,7 +50,7 @@ sudo pacman -U ./gleipnir-0.25.2-1-x86_64.pkg.tar.zst
 
 ### Автовыбор
 
-Gleipnir Cluster распределяет задачи субагентов между независимыми исполнителями. Учитываются разрешения проекта, роль, доступные модели, контекст, память и очередь. На каждом узле нужен [Worker](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2/gleipnir-worker_0.25.2.zip) и доступ к API модели. При обновлении замените Worker и перезапустите службу, сохранив конфигурацию и ключи.
+Gleipnir Cluster распределяет задачи субагентов между независимыми исполнителями. Учитываются разрешения проекта, роль, доступные модели, контекст, память и очередь. На каждом узле нужен [Worker](https://github.com/cursedworld/Gleipnir/releases/download/v0.25.3/gleipnir-worker_0.25.3.zip) и доступ к API модели. При обновлении замените Worker и перезапустите службу, сохранив конфигурацию и ключи.
 
 [Ручное подключение](docs/GUIDE.md#ручное-подключение-gleipnir-cluster) · [Настройка выбора модели](docs/GUIDE.md#автовыбор)
 

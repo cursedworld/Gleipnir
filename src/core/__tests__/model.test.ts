@@ -1,3 +1,4 @@
+import { engineKind, engineProblem, gpuEngine, releaseName } from "../basaltEngine";
 import { linux } from "../platform";
 import { describe, expect, it } from "vitest";
 import type { HostBridge } from "../bridge";
@@ -626,6 +627,76 @@ describe("Basalt-Ada Qwen4", () => {
     expect(eco).not.toHaveProperty("conversation-cache-mib");
     Object.assign(memory, { computeCapability: "8.6" });
     expect((await new ModelManager(bridge, config).start()).error).toContain("SM 8.9");
+  });
+
+  it.each([true, false])("switches an Ada profile to an installed SM86 engine without changing the pack (Linux %s)", async unix => {
+    const { bridge, config, memory, files, calls } = fixture();
+    const root = unix ? "/home/user/Models/Basalt-Ada" : "D:/Basalt-Ada";
+    const dir = root + "/" + releaseName("ampere", unix);
+    const exe = dir + "/bin/" + (unix ? "basalt" : "basalt.exe");
+    const py = dir + (unix ? "/.venv/bin/python" : "/.venv/Scripts/python.exe");
+    const saved = root + "/" + releaseName("ada", unix) + "/bin/" + (unix ? "basalt" : ADA_BINARY);
+    const pack = unix ? "/data/models/Qwen4.basalt" : config.basaltModelPath;
+    for (const path of [exe, py, saved, pack]) files.set(path, "");
+    Object.assign(memory, { computeCapability: "8.6" });
+    const options = { ...config, scriptPath: saved, basaltModelPath: pack, slotMode: "two" as const };
+    expect((await new ModelManager(bridge, options).start()).state).toBe("error");
+    expect(calls).toHaveLength(0);
+    files.set(dir + "/.gleipnir-installed", "");
+    const status = await new ModelManager(bridge, options).start();
+    expect(status.state).toBe("starting");
+    expect(status.basaltExecutable).toBe(exe);
+    expect(status.basaltPlan).toMatchObject({ model: pack, drafter: "dflash2", "max-running": 2 });
+    expect(status.basaltPlan?.["expert-profile-save"]).toContain("basalt-ampere-");
+    expect(status.basaltPlan).not.toHaveProperty("adapt-swaps");
+    expect(calls[0][0]).toBe(py);
+    expect(calls[0][1]).toContain(exe);
+    expect(options.scriptPath).toBe(saved);
+  });
+
+  it("uses an installed Ada release for an Ampere profile on GPU 0 SM89", async () => {
+    const { bridge, config, memory, files, calls } = fixture();
+    const dir = "D:\\Models\\Basalt-Ada\\" + BASALT_RELEASE;
+    const exe = dir + "\\bin\\basalt.exe";
+    for (const file of [exe, dir + "\\.gleipnir-installed", dir + "\\.venv\\Scripts\\python.exe"])
+      files.set(file, "");
+    const saved = "D:\\Models\\Basalt-Ada\\" + releaseName("ampere",false) + "\\bin\\basalt.exe";
+    Object.assign(memory, { computeCapability: "8.9" });
+    const status = await new ModelManager(bridge, {...config, scriptPath:saved, basaltLogs:true}).start();
+    expect(status.basaltExecutable).toBe(exe);
+    expect(calls[0][0]).toBe(exe);
+  });
+
+  it("protects Ampere launches with the same VRAM guard, including when engine logs are enabled", async () => {
+    const { bridge, config, memory, files, calls } = fixture();
+    const exe = "E:/" + releaseName("ampere", false) + "/bin/basalt.exe";
+    files.set(exe, "");
+    Object.assign(memory, { computeCapability:"8.6", vramFree: 256 });
+    const options = {...config, scriptPath:exe, basaltLogs:true};
+    expect((await new ModelManager(bridge, options).start()).error).toContain("VRAM");
+    expect(calls).toHaveLength(0);
+    memory.vramFree=9200;
+    expect((await new ModelManager(bridge, options).start()).state).toBe("starting");
+    expect(calls[0]).toEqual([exe, ["serve", "--config", expect.any(String)], false]);
+  });
+
+  it("keeps tuned Ada on SM89 and does not treat SM80 as SM86", async () => {
+    const { bridge, config, memory, files, calls } = fixture();
+    const dir = BASALT_ROOT + "\\" + BASALT_RELEASE;
+    const exe = dir + "\\bin\\" + ADA_BINARY;
+    files.set(exe,"");
+    Object.assign(memory, { computeCapability: "8.9" });
+    const status = await new ModelManager(bridge,{...config, scriptPath:exe, basaltLogs:true}).start();
+    expect(status.basaltExecutable).toBe(exe);
+    expect(calls[0][0]).toBe(exe);
+    const sm86 = "D:\\" + releaseName("ampere",false) + "\\bin\\basalt.exe";
+    expect(engineKind(sm86)).toBe("ampere");
+    expect(engineProblem(sm86, "8.0")).toContain("SM80");
+    expect(engineProblem(sm86, "8.9")).toContain("Install Basalt-Ada");
+    expect(engineProblem("/srv/basalt-ampere-sm80/bin/basalt","8.0")).toBe("");
+    expect(engineProblem(sm86,null)).toContain("nvidia-smi");
+    expect(gpuEngine("12.0")).toBeUndefined();
+    expect(engineProblem(exe,"12.0")).toContain("CPU");
   });
 
   it("keeps official and previous engines available alongside the tuned Ada build", async () => {

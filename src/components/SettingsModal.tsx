@@ -539,7 +539,7 @@ export const SettingsModal: React.FC = () => {
                   </label>
                 </div>
               )}
-              {!cpu && <><div className="settings-group-title">{basalt ? "Basalt-Ada · Qwen4" : t("settings.groupStrataEngine")}</div>
+              {!cpu && <><div className="settings-group-title">{basalt ? "Basalt · Qwen4" : t("settings.groupStrataEngine")}</div>
               <div className="form-row-3">
                 <label className="form-field">
                   <span>{t("settings.thinkingEffort")}</span>

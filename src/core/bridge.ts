@@ -62,6 +62,7 @@ export type UnlistenFn = () => void;
 
 export type DraftStatus = "original" | "draft" | "pending" | "other";
 export interface BasaltSetup {
+  engine?: "ada" | "ampere";
   root: string;
   action: "install" | "pack" | "convert" | "draft" | "restore";
   variant?: "q5" | "swift";

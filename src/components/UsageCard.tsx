@@ -181,14 +181,14 @@ function ServerCheck({ru}:{ru:boolean}) {
     finally { setBusy(false); }
   };
   return <details className="stats-block">
-    <summary>{ru?"Сверка с Basalt-Ada":"Compare with Basalt-Ada"}</summary>
+    <summary>{ru?"Сверка с Basalt":"Compare with Basalt"}</summary>
     <p>{ru?"На свободном сервере зафиксируй старт, выполни задачу и снова открой /stats → Сверить. Сравниваются все запросы к серверу за интервал, включая другие клиенты.":"Set a baseline on an idle server, run a task, then reopen /stats and compare. Includes all clients of this server."}</p>
     <div className="stats-actions">
       <button disabled={!ready||busy} onClick={()=>void compare(true)}>{ru?"Задать старт":"Set baseline"}</button>
       <button disabled={!ready||busy||!baseline} onClick={()=>void compare(false)}>{ru?"Сверить":"Compare"}</button>
     </div>
     {baseline && !sample && <small>{ru?"Старт":"Baseline"} · {new Date(baseline).toLocaleString()}</small>}
-    {!ready && <small>{ru?"Нужен запущенный Basalt-Ada без активной задачи.":"Requires an idle running Basalt-Ada server."}</small>}
+    {!ready && <small>{ru?"Нужен запущенный Basalt без активной задачи.":"Requires an idle running Basalt server."}</small>}
     {error && <small>{ru?"Нет метрик или счётчики сброшены. Задай старт заново.":"Metrics unavailable or reset. Set a new baseline."}</small>}
     {sample && <div className="usage-totals">
       <div><strong>{new Date(sample.time).toLocaleTimeString()}</strong>Gleipnir / Basalt</div>

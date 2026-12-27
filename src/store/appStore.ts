@@ -1,3 +1,4 @@
+import { gpuEngine } from "../core/basaltEngine";
 import {projectNotes, selectNotes} from "../core/projectNotes";
 import {lab} from "../core/performance";
 import {createVerifier} from "../core/verification";
@@ -2048,9 +2049,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setupBasalt: async (options) => {
     if (!bridge.basaltSetup || get().setup.running || get().isRunning ||
         ["starting", "ready"].includes(get().modelStatus.state)) return;
-    set({ setup: { running: true, action: options.action, message: "Basalt-Ada" } });
+    set({ setup: { running: true, action: options.action, message: options.engine === "ampere" ? "Basalt-Ampere" : "Basalt-Ada" } });
     let active = true;
     try {
+      if (options.engine && bridge.systemResources) {
+        const resources = await bridge.systemResources();
+        set({ resources });
+        if (gpuEngine(resources.computeCapability) !== options.engine)
+          throw new Error("GPU 0 SM " + (resources.computeCapability ?? "?") + " — check nvidia-smi and retry Basalt setup.");
+      }
       const { exe, pack } = await bridge.basaltSetup(options, message =>
         active && set({ setup: { message, action: options.action, running: true } }));
       if (pack) {

@@ -4,7 +4,8 @@ import { linux, pathKey } from "./platform";
 import packs from "../../src-tauri/src/basalt_packs.json";
 import type { HostBridge } from "./bridge";
 import { DEFAULT_MODEL_CONFIG } from "./model";
-import { ADA_BINARY } from "./basalt";
+import { engineKind, engineName, gpuEngine, installedEngines } from "./basaltEngine";
+export { BASALT_RELEASE, installedEngines } from "./basaltEngine";
 
 export type ApprovalPolicy = "ask" | "auto";
 export type ExecutionPolicy = "review" | "auto" | "turbo";
@@ -126,12 +127,12 @@ export const MODEL_TEMPLATES: ModelTemplate[] = [
   },
   {
     id: "basalt",
-    label: "Basalt-Ada · Qwen4 DFlash2",
+    label: "Basalt · Qwen4 DFlash2",
     provider: "basalt",
     defaults: {
       ...STRATA_TEMPLATE.defaults,
       provider: "basalt",
-      name: "Qwen4-35B-A3B · Basalt-Ada",
+      name: "Qwen4-35B-A3B · Basalt",
       baseUrl: "http://127.0.0.1:8090/v1",
       scriptArgs: [],
       basaltModelPath: "",
@@ -584,25 +585,6 @@ function normalizeThinkingEffort(raw: unknown, fallback: ThinkingEffort): Thinki
   return fallback;
 }
 
-export const BASALT_RELEASE = "basalt-v0.10.0-ada.1-windows-x64";
-const LEGACY_RELEASE = "basalt-v0.9.0-ada.1-windows-x64";
-
-export async function installedEngines(bridge: HostBridge, root: string) {
-  const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
-  const engines: { name: string; exe: string }[] = [];
-  for (const release of [BASALT_RELEASE, LEGACY_RELEASE]) {
-    const dir = joinPath(root, release);
-    if (!await exists(joinPath(dir, ".gleipnir-installed")) ||
-        !await exists(joinPath(dir, ".venv", "Scripts", "python.exe"))) continue;
-    const exe = joinPath(dir, "bin", "basalt.exe");
-    if (!await exists(exe)) continue;
-    engines.push({ name: release === BASALT_RELEASE ? "Basalt-Ada 0.10.0" : "Basalt-Ada 0.9.0", exe });
-    const ada = joinPath(dir, "bin", ADA_BINARY);
-    if (release === BASALT_RELEASE && await exists(ada))
-      engines.push({name: "Gleipnir CUDA · 4070 SUPER · SM 8.9", exe: ada});
-  }
-  return engines;
-}
 export const BASALT_PACK = packs.q5.file;
 export const SWIFT_PACK = packs.swift.file;
 
@@ -625,7 +607,7 @@ export function basaltProfile(exe: string, pack: string, current: AppSettings["m
       idleUnloadS: current.idleUnloadS,
       lazyLoad: current.lazyLoad,
     }),
-    name: swift ? "Swift Heretic Q5 · Basalt-Ada" : `${basenameOfPath(pack).replace(/\.basalt$/i, "")} · Basalt-Ada`,
+    name: (swift ? "Swift Heretic Q5" : basenameOfPath(pack).replace(/\.basalt$/i, "")) + " · " + engineName(engineKind(exe)),
     scriptPath: exe,
     basaltModelPath: pack,
     maxContext: current.maxContext,
@@ -648,7 +630,11 @@ async function discoverBasalt(bridge: HostBridge, settings: AppSettings, home: s
   const packPath = settings.model.basaltModelPath || settings.models.find(m => m.basaltModelPath)?.basaltModelPath;
   const root = basaltRoot(home, packPath);
   if (!root) return settings;
-  const exe = (await installedEngines(bridge, root))[0]?.exe;
+  const engines = await installedEngines(bridge, root);
+  if (!engines.length) return settings;
+  const sm = (await bridge.systemResources?.().catch(() => undefined))?.computeCapability;
+  const wanted = sm === undefined ? "ada" : gpuEngine(sm);
+  const exe = engines.find(e => engineKind(e.exe) === wanted)?.exe;
   const pack = joinPath(root, "models", BASALT_PACK);
   const exists = async (p: string) => (await bridge.fsStat(p).catch(() => null))?.is_file;
   if (!exe) return settings;

@@ -1,3 +1,5 @@
+import { engineKind, engineName, gpuEngine, installationRoot } from "../core/basaltEngine";
+import { linux } from "../core/platform";
 import { basaltRoot, currentHome } from "../core/userPaths";
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -23,7 +25,11 @@ export function useDraftStatus(pack?: string) {
   return result && result.pack === pack ? result.status : "other";
 }
 
-export function BasaltSetupPanel({ locked }: { locked: boolean }) {
+export function BasaltSetupPanel({ locked, onEngine }: { locked: boolean; onEngine: (exe: string) => void }) {
+  const sm = useAppStore(s => s.resources?.computeCapability);
+  const gpu = useAppStore(s => s.resources?.gpuName);
+  const detected = gpuEngine(sm);
+  const engine = detected === "sm80" ? undefined : detected;
   const { t } = useTranslation();
   const setup = useAppStore(s => s.setup);
   const prepare = useAppStore(s => s.setupBasalt);
@@ -44,17 +50,23 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
     void currentHome(bridge).then(dir => { if (active) setHome(dir); });
     return () => { active = false; };
   }, [bridge]);
-  const root = chosenRoot ?? basaltRoot(home, selected);
+  const profileRoot = profile?.provider === "basalt" ? installationRoot(profile.scriptPath) : undefined;
+  const managed = [installationRoot(setup.exe ?? ""), profileRoot].find(dir => dir && /[\\/]Basalt-Ada$/i.test(dir));
+  const root = chosenRoot ?? managed ?? basaltRoot(home, selected);
   const filename = variant === "swift" ? SWIFT_PACK : BASALT_PACK;
-  const status = useDraftStatus(root ? `${root}\\models\\${filename}` : undefined);
+  const status = useDraftStatus(!linux && root ? `${root}\\models\\${filename}` : undefined);
   useEffect(() => {
     let active = true;
     setEngines([]);
-    if (root && profile?.provider === "basalt" && !setup.running)
-      void installedEngines(bridge, root).then(list => { if (active) setEngines(list); });
+    if (root && !setup.running && engine)
+      void installedEngines(bridge, root).then(list => {
+        if (active) setEngines(list.filter(e => engineKind(e.exe) === engine));
+      });
     return () => { active = false; };
-  }, [bridge, root, setup.running, profile?.provider]);
+  }, [bridge, root, setup.running, engine]);
   const current = engines.find(e => samePack(profile?.scriptPath, e.exe));
+  const suggested = current?.exe ?? engines[0]?.exe ?? "";
+  useEffect(() => { onEngine(suggested); }, [suggested, onEngine]);
   useEffect(() => {
     setChoice(undefined);
     setRoot(undefined);
@@ -62,7 +74,7 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
   const changing = setup.action === "draft" || setup.action === "restore";
   const [gguf, setGguf] = useState("");
   const [donor, setDonor] = useState("");
-  const disabled = setup.running || locked || !root;
+  const disabled = setup.running || locked || !root || !engine;
   const choose = async (ext?: string) => {
     let path: string | string[] | null = null;
     try {
@@ -76,13 +88,17 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
     else if (ext) setDonor(path);
     else {
       const clean = path.replace(/[\\/]+$/, "");
-      setRoot(/\\Basalt-Ada$/i.test(clean) ? clean : clean + "\\Basalt-Ada");
+      setRoot(/[\\/]Basalt-Ada$/i.test(clean) ? clean : clean + (linux ? "/" : "\\") + "Basalt-Ada");
     }
   };
   return <details className="basalt-box">
-    <summary>{t("basalt.setup")}{setup.running && " …"}</summary>
+    <summary>{t("basalt.setup")}{engine && " · " + engineName(engine)}{setup.running && " …"}</summary>
     <div className="basalt-actions">
-      <div className="muted">{t("basalt.need")}</div>
+      <strong>{gpu || "GPU 0"} · SM {sm ?? "?"}</strong>
+      <div className="muted">{engine
+        ? t(linux ? "basalt.needLinux" : "basalt.need")
+        : t(detected === "sm80" ? "basalt.custom80" : "basalt.unsupported")}</div>
+      {engine && <div className="muted">{t(suggested ? "basalt.found" : "basalt.missing", {engine:engineName(engine)})}</div>}
       {profile?.provider === "basalt" && engines.length > 0 && <label className="form-field">
         <span>{t("basalt.engine")}</span>
         <select className="text-input" disabled={disabled} value={current?.exe ?? ""}
@@ -97,29 +113,31 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
       </label>}
       <button className="btn btn-secondary btn-xs basalt-path" disabled={setup.running || locked}
         title={t("basalt.folder")} onClick={() => void choose()}>{root || t("basalt.folder")} …</button>
-      <select className="text-input" aria-label={t("basalt.variant")} value={variant}
+      {!linux && <select className="text-input" aria-label={t("basalt.variant")} value={variant}
         disabled={disabled} onChange={e => setChoice(e.target.value === "swift" ? "swift" : "q5")}>
         <option value="q5">Qwen4-35B · UD-Q5_K_XL</option>
         <option value="swift">Swift Heretic · UD-Q5_K_XL</option>
-      </select>
+      </select>}
       <div className="mcp-preset-row">
         <button className="btn btn-secondary btn-xs" disabled={disabled}
-          onClick={() => void prepare({ root, action: "install" })}>{t("basalt.install")}</button>
-        <button className="btn btn-primary btn-xs" disabled={disabled || status === "pending"}
-          onClick={() => void prepare({ root, variant, action: "pack" })}>
-          {t(status !== "other" ? "basalt.verify" : variant === "swift" ? "basalt.downloadSwift" : "basalt.download")}
+          onClick={() => void prepare({ root, engine, action: "install" })}>
+          {t("basalt.install")} {engine === "ampere" ? "Ampere 0.11" : engine ? "Ada 0.10" : ""}
         </button>
+        {!linux && <button className="btn btn-primary btn-xs" disabled={disabled || status === "pending"}
+          onClick={() => void prepare({ root, engine, variant, action: "pack" })}>
+          {t(status !== "other" ? "basalt.verify" : variant === "swift" ? "basalt.downloadSwift" : "basalt.download")}
+        </button>}
       </div>
       {status !== "other" && <div className="basalt-actions">
         <strong>Draft Vocabulary · {variant === "swift" ? "Swift Heretic Q5" : "Qwen4 Q5"}</strong>
         <div className="muted">{t(status === "pending" ? "basalt.interrupted" :
           status === "draft" ? "basalt.prepared" : "basalt.draftInfo")}</div>
         <button className="btn btn-secondary btn-xs" disabled={disabled}
-          onClick={() => void prepare({ root, variant, action: status === "original" ? "draft" : "restore" })}>
+          onClick={() => void prepare({ root, engine, variant, action: status === "original" ? "draft" : "restore" })}>
           {t(status === "original" ? "basalt.draft" : "basalt.restore")}
         </button>
       </div>}
-      <details>
+      {!linux && <details>
         <summary>{t("basalt.convert")}</summary>
         <div className="basalt-actions">
           <div className="muted">{t("basalt.convertInfo")}</div>
@@ -128,9 +146,9 @@ export function BasaltSetupPanel({ locked }: { locked: boolean }) {
           <button className="btn btn-secondary btn-xs basalt-path" disabled={disabled}
             onClick={() => void choose("basalt")}>{donor || t("basalt.donor")}</button>
           <button className="btn btn-primary btn-xs" disabled={disabled || !gguf || !donor}
-            onClick={() => void prepare({ root, action: "convert", gguf, donor })}>{t("basalt.convert")}</button>
+            onClick={() => void prepare({ root, engine, action: "convert", gguf, donor })}>{t("basalt.convert")}</button>
         </div>
-      </details>
+      </details>}
       {locked && <div className="muted">{t("basalt.stopFirst")}</div>}
       {setup.running && <><progress aria-label={t("basalt.setup")} />
         {changing ? <div className="muted">{t("basalt.updating")}</div> :

@@ -1,10 +1,8 @@
 import type { ModelConfig } from "./model";
 import { vramReserve, type Resources } from "./resourceGuard";
 
-export const ADA_BINARY = "basalt-gleipnir-sm89-014.exe";
-export function isTunedAda(path: string) {
-  return path.endsWith("/basalt-v0.10.0-gleipnir-sm89-linux-x64/bin/basalt") || path.replace(/\\/g, "/").toLowerCase().endsWith("/" + ADA_BINARY);
-}
+import { engineKind, isTunedAda } from "./basaltEngine";
+export { ADA_BINARY, isTunedAda } from "./basaltEngine";
 
 // Server config v2, one Qwen4-35B-A3B pack. The engine verifies all proposals
 // (including prompt lookups) and manages the adaptive expert tier itself.
@@ -15,22 +13,22 @@ export function basaltConfig(
   if (endpoint.protocol !== "http:" || endpoint.hostname !== "127.0.0.1" ||
       !/^\/v1\/?$/.test(endpoint.pathname) || endpoint.username || endpoint.password ||
       endpoint.search || endpoint.hash || !Number(endpoint.port)) {
-    throw new Error("Basalt-Ada: http://127.0.0.1:<port>/v1");
+    throw new Error("Basalt: http://127.0.0.1:<port>/v1");
   }
   const model = config.basaltModelPath?.trim() ?? "";
   const unix = config.scriptPath.startsWith("/") && model.startsWith("/") && model.endsWith(".basalt");
   if (!unix && (!/^[a-z]:[\\/].+\.exe$/i.test(config.scriptPath) || !/^[a-z]:[\\/].+\.basalt$/i.test(model))) {
-    throw new Error("Basalt-Ada: select the Basalt executable and a Qwen4 DFlash2 .basalt pack");
+    throw new Error("Basalt: select the Basalt executable and a Qwen4 DFlash2 .basalt pack");
   }
   const kv = config.kvFormat ?? "k8v4";
-  if (!["int8", "k8v4", "fp16"].includes(kv)) throw new Error(`Basalt-Ada: unsupported KV ${kv}`);
+  if (!["int8", "k8v4", "fp16"].includes(kv)) throw new Error(`Basalt: unsupported KV ${kv}`);
   const context = config.maxContext ?? 65536;
   if (!Number.isSafeInteger(context) || context < 1024 || context > 1048576) {
-    throw new Error("Basalt-Ada: invalid max-context");
+    throw new Error("Basalt: invalid max-context");
   }
   const ramReserve = Math.max(4096, config.minRamMiB ?? 8192);
   if (!memory || memory.ramFree < ramReserve + 2048) {
-    throw new Error(`Memory guard — Basalt-Ada: RAM < ${ramReserve + 2048} MiB`);
+    throw new Error(`Memory guard — Basalt: RAM < ${ramReserve + 2048} MiB`);
   }
   // Reserve room for the dense trunk, switching buffers and the most
   // frequently used experts before spending VRAM on a long KV cache.
@@ -47,14 +45,14 @@ export function basaltConfig(
   // Leave room for expert routing on low-headroom cards, preserving Off.
   const tuned = isTunedAda(config.scriptPath);
   const requested = config.specTokens ?? 8;
-  if (!Number.isSafeInteger(requested) || requested < 0) throw new Error("Basalt-Ada: invalid spec");
+  if (!Number.isSafeInteger(requested) || requested < 0) throw new Error("Basalt: invalid spec");
   const constrained = eco || available < 5120;
   const ceiling = constrained ? 4 : available < 7168 ? 6 : 8;
   const spec = requested === 0 ? 0 : Math.min(ceiling, Math.max(2, Math.floor(requested)));
   const freeHost = spare - (stream ? hostMiB : 0);
   // Resident memory is per slot. Budget for a second window plus staging.
   const secondWindow = Math.ceil((stream ? hotTokens : context) * bytesPerToken / 1048576);
-  const supported = tuned || /basalt-v0\.10\.[^\\/]+[\\/]bin[\\/]basalt(?:\.exe)?$/i.test(config.scriptPath);
+  const supported = tuned || engineKind(config.scriptPath) === "ampere" || /basalt-v0\.10\.[^\\/]+[\\/]bin[\\/]basalt(?:\.exe)?$/i.test(config.scriptPath);
   const two = supported && !eco && context >= 16384 && freeHost >= 6144 + hostMiB &&
     available >= 7168 + secondWindow && (config.slotMode === "two" ||
     (config.slotMode === "auto" && freeHost>=10240 && available>=9216+secondWindow));

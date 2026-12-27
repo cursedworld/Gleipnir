@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { computeVramPlan } from "../core/model";
-import { isTunedAda } from "../core/basalt";
+import { engineLabel, engineProblem, gpuEngine } from "../core/basaltEngine";
 import {
   CONTEXT_PRESETS,
   formatContextPreset,
@@ -58,6 +58,12 @@ export const ModelTab: React.FC = () => {
   const [mProvider, setMProvider] = useState<LocalModelProvider>("strata");
   const [mBaseUrl, setMBaseUrl] = useState("http://127.0.0.1:8088/v1");
   const [mScriptPath, setMScriptPath] = useState("");
+  const sm = useAppStore(s => s.resources?.computeCapability);
+  const [suggestedEngine, suggestEngine] = useState("");
+  useEffect(() => {
+    if (formOpen && mProvider === "basalt" && !mScriptPath && suggestedEngine)
+      setMScriptPath(suggestedEngine);
+  }, [formOpen, mProvider, mScriptPath, suggestedEngine]);
   const [mPack, setMPack] = useState("");
   const [mArgsText, setMArgsText] = useState("--server-only");
   const [mModelIdOverride, setMModelIdOverride] = useState("");
@@ -122,7 +128,7 @@ export const ModelTab: React.FC = () => {
     setMProvider(tpl.defaults.provider);
     setCpu(tpl.defaults.cpu??{threads:0,numa:"auto"});
     setMBaseUrl(tpl.defaults.baseUrl);
-    setMScriptPath(tpl.provider === "basalt" && setup.exe ? setup.exe : tpl.defaults.scriptPath);
+    setMScriptPath(tpl.provider === "basalt" ? suggestedEngine : tpl.defaults.scriptPath);
     setMPack(tpl.defaults.basaltModelPath ?? "");
     setMArgsText(tpl.defaults.scriptArgs.join(" "));
     setMModelIdOverride(tpl.defaults.modelIdOverride ?? "");
@@ -293,7 +299,7 @@ export const ModelTab: React.FC = () => {
           </button>}
         {modelSettings.provider==="basalt" && <PerformancePanel/>}
         <ModelDiagnostics key={[activeModelId, modelSettings.baseUrl, modelSettings.maxContext, modelSettings.modelIdOverride].join("|")} />
-        {!linux && <BasaltSetupPanel locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />}
+        <BasaltSetupPanel onEngine={suggestEngine} locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />
         {modelSettings.provider==="cpu" && <div className="muted" style={{overflowWrap:"anywhere"}}>
           {hardware && <>{t("cpu.hardware",{...hardware})} · {cpuLabel(hardware)}<br/></>}
           {modelSettings.scriptPath || t("cpu.select")}
@@ -346,7 +352,7 @@ export const ModelTab: React.FC = () => {
                     } else setMProvider(next);
                   }}
                 >
-                  <option value="basalt">Basalt-Ada · Qwen4</option>
+                  <option value="basalt">Basalt · Qwen4</option>
                   <option value="cpu">CPU · llama.cpp (GGUF)</option>
                   {!linux && <option value="strata">Strata (Qwen4 / .cmd)</option>}
                   <option value="openai-compatible">OpenAI-compatible (llama.cpp / Ollama / LM Studio)</option>
@@ -364,7 +370,7 @@ export const ModelTab: React.FC = () => {
             </label>
 
             <label className="form-field">
-              <span>{mProvider==="cpu" ? "GGUF" : mProvider === "basalt" ? (linux ? "bin/basalt" : "basalt.exe") : t("models.scriptOptional")}</span>
+              <span>{mProvider==="cpu" ? "GGUF" : mProvider === "basalt" ? t("basalt.executable", {file: linux ? "bin/basalt" : "basalt.exe"}) : t("models.scriptOptional")}</span>
               <div className="input-with-btn">
                 <input
                   className="text-input mono"
@@ -383,6 +389,15 @@ export const ModelTab: React.FC = () => {
               </div>
             </label>
 
+            {mProvider === "basalt" && <div className="muted">
+              {mScriptPath && !engineProblem(mScriptPath, sm)
+                ? engineLabel(mScriptPath) + " · " + t("basalt.choosePack")
+                : gpuEngine(sm) === "sm80" ? t("basalt.custom80") : t("basalt.chooseEngine")}
+              {suggestedEngine && suggestedEngine !== mScriptPath &&
+                <button type="button" className="btn btn-secondary btn-xs" onClick={() => setMScriptPath(suggestedEngine)}>
+                  {t("basalt.useAuto")} · {engineLabel(suggestedEngine)}
+                </button>}
+            </div>}
             <div className="form-row-2">
               <label className="form-field">
                 {mProvider==="cpu" ? <>
@@ -542,7 +557,7 @@ export const ModelTab: React.FC = () => {
             <div className="vram-plan-title">{t("models.endpoint")}</div>
             <div className="vram-plan-text">
               {modelSettings.provider === "basalt" && <div>
-                {isTunedAda(modelSettings.scriptPath) ? "Gleipnir CUDA · SM 8.9" : "Basalt-Ada"} · {modelStatus.basaltPlan?.kv ?? modelSettings.kvFormat}
+                {engineLabel(modelStatus.basaltExecutable ?? modelSettings.scriptPath)} · {modelStatus.basaltPlan?.kv ?? modelSettings.kvFormat}
                 {" · "}DFlash2 ×{draftTokens}
                 {draftStatus === "draft" && draftTokens >= 2 && " · Draft Vocabulary 24k"}
                 {modelStatus.basaltPlan && <div>

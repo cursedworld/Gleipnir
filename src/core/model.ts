@@ -1,3 +1,4 @@
+import { engineKind, resolveEngine } from "./basaltEngine";
 import { cpuLaunch, cpuPort, workerUrl, type CpuBinding } from "./cpu";
 import { basaltConfig, type BasaltPlan } from "./basalt";
 import { launchBudget, vramReserve, type MemoryLimits } from "./resourceGuard";
@@ -19,6 +20,7 @@ export interface ModelStatusSnapshot {
   launchedMaxContext: number | null;
   launchedEcoMode: boolean | null;
   basaltPlan?: BasaltPlan;
+  basaltExecutable?: string;
   serverSlots?: number;
   cpuWorker?: { base:string; url:string; model:string };
 }
@@ -593,7 +595,7 @@ export class ModelManager {
             error: null,
             launchedMaxContext: this.snapshot.launchedMaxContext,
             launchedEcoMode: this.snapshot.launchedEcoMode,
-            basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots, cpuWorker:this.snapshot.cpuWorker,
+            basaltPlan: this.snapshot.basaltPlan, basaltExecutable: this.snapshot.basaltExecutable, serverSlots: this.snapshot.serverSlots, cpuWorker:this.snapshot.cpuWorker,
           });
           return this.getSnapshot();
         }
@@ -630,7 +632,7 @@ export class ModelManager {
           error: null,
           launchedMaxContext: this.snapshot.launchedMaxContext,
           launchedEcoMode: this.snapshot.launchedEcoMode,
-          basaltPlan: this.snapshot.basaltPlan, serverSlots: this.snapshot.serverSlots, cpuWorker:this.snapshot.cpuWorker,
+          basaltPlan: this.snapshot.basaltPlan, basaltExecutable: this.snapshot.basaltExecutable, serverSlots: this.snapshot.serverSlots, cpuWorker:this.snapshot.cpuWorker,
         });
       }
     } else if (this.snapshot.state === "ready" && !opts?.forceImmediate) {
@@ -735,7 +737,11 @@ export class ModelManager {
       const managed = provider !== "openai-compatible";
       const resources = this.bridge.systemResources && (managed || launchScript.trim())
         ? await this.bridge.systemResources() : null;
-      const budget = resources && launchBudget(resources, config, managed);
+      if (provider === "basalt") {
+        launchScript = await resolveEngine(this.bridge, launchScript, resources?.computeCapability);
+      }
+      const effective = provider === "basalt" ? { ...config, scriptPath: launchScript } : config;
+      const budget = resources && launchBudget(resources, effective, managed);
       if (budget?.blocked) throw new Error(`Memory guard — ${budget.blocked}`);
       const reduce = budget?.reduce ?? false;
       if (epoch !== this.epoch || config !== this.config || this.transitioning) return this.getSnapshot();
@@ -802,16 +808,18 @@ export class ModelManager {
         const packKey = new TextEncoder().encode(normalizedPack);
         const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", packKey));
         const id = Array.from(hash.slice(0, 8), b => b.toString(16).padStart(2, "0")).join("");
-        const plan = basaltConfig(config, resources, joinWin(profiles, `basalt-${id}.prof`), reduce);
+        const kind = engineKind(launchScript);
+        const prefix = kind === "ada" ? "basalt" : "basalt-" + kind;
+        const plan = basaltConfig(effective, resources, joinWin(profiles, `${prefix}-${id}.prof`), reduce);
         for (const file of [launchScript, plan.models[0].model]) {
           if (!(await this.bridge.fsStat(file)).is_file) throw new Error(`File not found: ${file}`);
         }
         if (await this.bridge.basaltDraftStatus?.(plan.models[0].model) === "pending") {
-          throw new Error("Basalt-Ada: unfinished Draft Vocabulary update. Restore Q5 in Model → Basalt-Ada.");
+          throw new Error("Basalt: unfinished Draft Vocabulary update. Restore Q5 in Model → Basalt.");
         }
         await this.bridge.fsWriteText(path, JSON.stringify(plan, null, 2), true, false);
         if (epoch !== this.epoch || this.startingSince === null || this.transitioning) return this.getSnapshot();
-        this.emit({ ...this.snapshot, basaltPlan: plan.models[0], serverSlots: plan.models[0]["max-running"] ?? 1 });
+        this.emit({ ...this.snapshot, basaltPlan: plan.models[0], basaltExecutable: launchScript, serverSlots: plan.models[0]["max-running"] ?? 1 });
         if (config.basaltLogs === true) {
           launchArgs = ["serve", "--config", path];
         } else {
@@ -819,7 +827,7 @@ export class ModelManager {
           const python = root.startsWith("/") ? joinWin(root, ".venv", "bin", "python")
             : joinWin(root, ".venv", "Scripts", "python.exe");
           if (root === launchScript || !(await this.bridge.fsStat(python)).is_file) {
-            throw new Error("Basalt-Ada: logging disabled requires the bundled engine and .venv.");
+            throw new Error("Basalt: logging disabled requires the bundled engine and .venv.");
           }
           launchArgs = ["-I", "-B", "-X", "utf8", "-c", QUIET_BASALT, launchScript, path];
           launchScript = python;

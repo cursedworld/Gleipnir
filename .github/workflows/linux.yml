@@ -23,7 +23,7 @@ jobs:
           node-version: 22
       - run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends git libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf openssl libssl-dev libgomp1 libxdo-dev
+          apt-get install -y --no-install-recommends curl git libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf openssl libssl-dev libgomp1 libxdo-dev
           npm ci
           python3 scripts/pack_cpu.py
           (cd src-tauri && python3 -m unittest test_basalt_draft)
@@ -37,6 +37,16 @@ jobs:
           name: gleipnir-worker
           path: src-tauri/target/worker-bundle/
           if-no-files-found: error
+      - name: Install and recheck Basalt-Ampere without running the engine
+        run: |
+          export GLEIPNIR_ROOT="$(mktemp -d)/Local models/Basalt-Ada"
+          export GLEIPNIR_ENGINE=ampere
+          bash src-tauri/src/basalt_setup.sh
+          bash src-tauri/src/basalt_setup.sh
+          dir="$GLEIPNIR_ROOT/basalt-v0.11.0-ampere.2-linux-x64"
+          test -x "$dir/bin/basalt"
+          test -x "$dir/.venv/bin/python"
+          test -f "$dir/.gleipnir-installed"
       - run: npm test -- --maxWorkers=2
       - uses: actions/cache/restore@v4
         id: cargo-cache

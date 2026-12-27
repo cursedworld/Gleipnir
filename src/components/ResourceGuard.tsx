@@ -1,3 +1,4 @@
+import { resolveEngine } from "../core/basaltEngine";
 import { cpuBudget, cpuReserve } from "../core/cpu";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,7 +14,19 @@ export function ResourceGuard() {
   const alert = useAppStore((s) => s.guardAlert);
   const active = status.state === "ready" || status.state === "starting";
   const managed = model.provider === "basalt" || model.provider === "strata";
-  const budget = resources && launchBudget(resources, model, managed);
+  const bridge = useAppStore(s => s.bridge);
+  const installing = useAppStore(s => s.setup.running);
+  const sm = resources?.computeCapability;
+  const [resolved, setResolved] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    setResolved(undefined);
+    if (model.provider === "basalt" && !installing)
+      void resolveEngine(bridge, model.scriptPath, sm).then(path => { if (live) setResolved(path); });
+    return () => { live = false; };
+  }, [bridge, model.provider, model.scriptPath, sm, installing]);
+  const scriptPath = status.basaltExecutable ?? resolved ?? model.scriptPath;
+  const budget = resources && launchBudget(resources, {...model, scriptPath}, managed);
   const cpu = model.provider==="cpu";
   const [kvBytes,setKvBytes] = useState<number|null>();
   const [size,setSize] = useState<number>();
