@@ -223,6 +223,7 @@ describe("chat lifecycle with offline SSE fixtures", () => {
   it("captures one native checkpoint before the first mutation and closes it on model error", async () => {
     vi.stubGlobal("isTauri", true);
     const invoke = vi.fn(async (_cmd: string, payload: { action: { kind: string } }) => {
+      if (_cmd === "project_notes") return {revision:"",data:null};
       if (_cmd === "project_index") return { files: 0, hits: [] };
       if (payload.action.kind === "create") {
         expect(files.has("C:/ws/one")).toBe(false);
@@ -235,7 +236,7 @@ describe("chat lifecycle with offline SSE fixtures", () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
     try {
       await get().sendMessage("just chat");
-      expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["project_index"]);
+      expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["project_index","project_notes"]);
       vi.mocked(bridge.fetch)
         .mockResolvedValueOnce(sse(call("write_file", { Path: "one", Content: "ok" }) +
           call("write_file", { Path: "two", Content: "ok" })))
@@ -306,7 +307,7 @@ describe("chat lifecycle with offline SSE fixtures", () => {
 
   it("ranks files against the original task after recovery", async () => {
     vi.stubGlobal("isTauri", true);
-    const invoke = vi.fn(async () => ({ hits: [] }));
+    const invoke = vi.fn(async (cmd:string,..._args:unknown[]) => cmd==="project_notes"?{revision:"",data:null}:{hits:[]});
     vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
     try {
       vi.mocked(bridge.fetch).mockRejectedValueOnce(new Error("offline"));
@@ -314,8 +315,10 @@ describe("chat lifecycle with offline SSE fixtures", () => {
       await get().selectChat(get().activeConversation.id);
       await get().sendMessage("resume", [], { resume: true });
       await get().sendMessage("continue", [], { continuation: true });
-      expect(invoke).toHaveBeenCalledTimes(3);
-      expect(invoke).toHaveBeenLastCalledWith("project_index", expect.objectContaining({ query: "fix Renderer" }), undefined);
+      const indexes=invoke.mock.calls.filter(([cmd])=>cmd==="project_index");
+      expect(indexes).toHaveLength(3);
+      expect(indexes[2][1]).toMatchObject({query:"fix Renderer"});
+      expect(invoke.mock.calls.filter(([cmd])=>cmd==="project_notes")).toHaveLength(3);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -580,4 +583,50 @@ it("stores an inactive chat exit once, restores it only to its owner and never r
   expect(JSON.stringify(get().activeConversation.messages).match(/inactive123/g)).toHaveLength(1);
   expect((await loadConversation(bridge,chat.id))?.shellJobs?.[0].delivered).toBe(true);
   expect(start).not.toHaveBeenCalled();
+});
+
+it.each(["current","stale","disabled","external"])("selects project notes just for the local request (%s)",async scenario=>{
+ vi.stubGlobal("isTauri",true);
+ const marker="unique-note-content";
+ const data=JSON.stringify({schema:1,enabled:scenario!=="disabled",notes:[{
+   id:crypto.randomUUID(),topic:"renderer",text:marker,source:"src/a.ts",digest:"a".repeat(64),
+   created:Date.now(),checked:Date.now(),author:"user",paused:false,pinned:false
+ }]});
+ const invoke=vi.fn(async (command:string,payload:{action:{kind:string}})=>{
+  if(command==="project_notes"){
+    if(payload.action.kind==="check")return [(scenario==="stale"?"b":"a").repeat(64)];
+    return {revision:"r",data};
+  }
+  return {hits:[]};
+ });
+ vi.stubGlobal("window",{__TAURI_INTERNALS__:{invoke}});
+ const settings=get().settings;
+ useAppStore.setState({settings:{...settings,model:{...settings.model,
+   baseUrl:scenario==="external"?"https://example.invalid/v1":"http://127.0.0.1:8000/v1"}}});
+ try {
+  await get().sendMessage("Inspect renderer");
+  const bodies=vi.mocked(bridge.fetch).mock.calls.map(([,init])=>String(init?.body));
+  expect(bodies.length).toBeGreaterThan(0);
+  expect(bodies.some(body=>body.includes(marker))).toBe(scenario==="current");
+  expect(JSON.stringify(get().activeConversation)).not.toContain(marker);
+  expect([...files.values()].join("")).not.toContain(marker);
+  if(scenario==="external")expect(invoke.mock.calls.some(([name])=>name==="project_notes")).toBe(false);
+ }finally{vi.unstubAllGlobals();}
+});
+
+it("requires per-change memory consent even in Turbo",async()=>{
+ useAppStore.setState({settings:{...get().settings,executionPolicy:"turbo"}});
+ vi.mocked(bridge.fetch)
+   .mockResolvedValueOnce(sse(call("save_memory",{Scope:"chat",Entry:"Avoid magic numbers"})))
+   .mockResolvedValueOnce(sse("done"));
+ const run=get().sendMessage("remember a chat preference");
+ try {
+  await vi.waitFor(()=>expect(get().pendingApproval?.request.kind).toBe("memory"));
+  expect(get().pendingApproval?.request.detail).toContain("Avoid magic numbers");
+  expect(get().activeConversation.pinnedMemory??"").toBe("");
+ }finally{
+  get().resolveApproval("deny");
+  await run;
+ }
+ expect(get().activeConversation.pinnedMemory??"").toBe("");
 });

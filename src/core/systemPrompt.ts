@@ -91,7 +91,7 @@ export function buildSystemPrompt(opts: SystemPromptOptions): string {
         ? "- Use `save_memory` ONLY for durable, high-signal facts: (1) explicit user requests ('запомни...', 'always do...'), (2) user corrections, or (3) verified non-obvious mistake -> working fix discoveries (`lesson_project` or `lesson_global`)."
         : "- Use `save_memory` (`project`, `global`, `chat`) only when the user explicitly asks to remember a rule or preference (autonomous lesson saving is currently disabled).",
       "- Keep every saved memory/lesson to ONE concise actionable sentence (<= 200 chars). NEVER save one-off task logs, file lists, temporary paths, or unverified guesses.",
-      "- If an existing memory entry or lesson is contradicted or obsolete, update it with `ReplaceMatch` or remove it via `remove_memory`.",
+      "- Never bypass memory approval through file or shell tools. Wait for approval. If an existing memory entry or lesson is contradicted or obsolete, propose an update with `ReplaceMatch` or remove it via `remove_memory`.",
     ].join("\n"),
   ];
 

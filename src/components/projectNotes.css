@@ -1,0 +1,54 @@
+.notes-pane {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.notes-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.notes-actions > strong {
+  margin-right: auto;
+}
+.notes-actions > .text-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.notes-card,
+.notes-editor {
+  display: grid;
+  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  border-radius: 10px;
+  padding: 12px;
+}
+.notes-card p {
+  margin: 0;
+  line-height: 1.5;
+}
+.notes-card code,
+.notes-card span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.notes-card .notes-picked {
+  color: var(--accent);
+}
+.notes-card .notes-current {
+  color: var(--ok);
+}
+.notes-pane [role="alert"],
+.notes-card :is(.notes-changed, .notes-expired, .notes-missing) {
+  color: var(--warn);
+}
+.notes-editor label {
+  display: grid;
+  gap: 5px;
+}
+.notes-editor textarea {
+  resize: vertical;
+  min-height: 70px;
+}

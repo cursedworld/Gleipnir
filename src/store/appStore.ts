@@ -1,3 +1,4 @@
+import {projectNotes, selectNotes} from "../core/projectNotes";
 import {lab} from "../core/performance";
 import {createVerifier} from "../core/verification";
 import {worktrees} from "../core/worktrees";
@@ -20,7 +21,7 @@ import { openExperience } from "../core/experience";
 import { createCodeTools } from "../core/tools/codeTools";
 import { isTauri } from "@tauri-apps/api/core";
 import { createMapTool, createIndexTool, formatIndex, projectIndex, relatedChecks } from "../core/projectIndex";
-import { selfReview } from "../core/selfReview";
+import { loopback,selfReview } from "../core/selfReview";
 import { trackEdits, type TurnActivity } from "../core/activity";
 import { checkpoints } from "../core/checkpoints";
 import { criticalMemory, vramThreshold, type Resources } from "../core/resourceGuard";
@@ -46,7 +47,7 @@ import {
   distillLessonsFromConversation,
   loadMemoryBundle,
   saveMemoryText,
-  serializeLessonsMarkdown,
+  reviseLessons,
   upsertLessonEntries,
   type DistilledLesson,
   type MemoryBundle,
@@ -305,6 +306,7 @@ interface AppStoreState {
   settings: AppSettings;
   skills: SkillEntry[];
   memoryBundle: MemoryBundle | null;
+  noteSelection?:{chat:string;workspace:string;ids:string[];error?:boolean};
   mcpConfig: McpConfigFile;
   mcpStatuses: McpServerStatus[];
   mcpTools: Array<{
@@ -432,6 +434,7 @@ type AppStore = StoreApi<AppStoreState>;
 async function writableMemory(state: AppStoreState): Promise<MemoryBundle> {
   const chat = state.activeConversation;
   const bundle = state.memoryBundle ?? await loadMemoryBundle(bridge, chat.workspacePath, chat.pinnedMemory);
+  if(bundle.workspace!==chat.workspacePath)throw Error("Project changed. Reload memory.");
   if (bundle.readErrors.length) throw new Error(bundle.readErrors.join("\n"));
   return bundle;
 }
@@ -1130,19 +1133,27 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       },slots.slots());
       set({generationSlots:llm.slots()});
     }
-    const [initialMemory, report, experience] = await Promise.all([
+    const notebook=history&&loopback(settings.model.baseUrl)?projectNotes(conv0.workspacePath):undefined;
+    set({noteSelection:undefined});
+    const [initialMemory, report, experience,book] = await Promise.all([
       loadMemoryBundle(bridge, convUpdated.workspacePath, convUpdated.pinnedMemory ?? ""),
       history && settings.smartContext && task
         ? projectIndex(convUpdated.workspacePath, task.slice(0, 4096)).catch(() => undefined)
         : undefined,
       history && settings.memory.autoLearnEnabled && effectiveMode !== "plan"
         ? openExperience(bridge, convUpdated.workspacePath).catch(() => undefined) : undefined,
+      notebook?.load().catch(()=>{
+        set({noteSelection:{chat:conv0.id,workspace:conv0.workspacePath,ids:[],error:true}});
+        return undefined;
+      }),
       get().reloadSkills(true),
     ]);
     set({ memoryBundle: initialMemory });
 
     const extraTools = [
       ...createMemoryTools({
+        ru:settings.language==="ru",
+        notes:book?.enabled&&settings.memory.autoLearnEnabled?notebook:undefined,
         getChatPinned: () => get().activeConversation.pinnedMemory ?? "",
         setChatPinned: (pinnedText) => {
           set((s) => ({
@@ -1683,6 +1694,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         environment,
         memorySection: [initialMemory.promptSection, experience?.prompt].filter(Boolean).join("\n") || undefined,
         autoLearnEnabled: settings.memory.autoLearnEnabled,
+        getProjectNotes:book?.enabled&&notebook?async()=>{
+          if(controller.signal.aborted||get().activeConversation.id!==conv0.id)return "";
+          const owner={chat:conv0.id,workspace:conv0.workspacePath};
+          try{
+            const latest=await notebook.load();
+            const {prompt,selected}=await selectNotes(notebook,latest,task,!!settings.model.smallModel||settings.model.maxContext<=8192);
+            const ids=selected.map(n=>n.id);
+            if(controller.signal.aborted||get().activeConversation.id!==conv0.id)return "";
+            if(get().noteSelection?.ids.join()!==ids.join()||get().noteSelection?.error)set({noteSelection:{...owner,ids}});
+            return prompt;
+          }catch{
+            set({noteSelection:{...owner,ids:[],error:true}});
+            return "";
+          }
+        }:undefined,
         getMemorySection: async () => {
           const fresh = await loadMemoryBundle(
             bridge,
@@ -2267,13 +2293,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   saveProjectMemory: async (content) => {
     const bundle = await writableMemory(get());
     if (!bundle.projectPath) return;
-    await saveMemoryText(bridge, bundle.projectPath, content);
+    const existing=(await bridge.fsStat(bundle.projectPath)).exists?(await bridge.fsReadText(bundle.projectPath)).content:"";
+    if(existing.trim()!==bundle.projectContent.trim())throw Error("Project memory changed. Reload before saving.");
+    await saveMemoryText(bridge, bundle.projectPath, content,existing);
     await get().reloadMemory();
   },
 
   saveGlobalMemory: async (content) => {
     const bundle = await writableMemory(get());
-    await saveMemoryText(bridge, bundle.globalPath, content);
+    await saveMemoryText(bridge, bundle.globalPath, content,bundle.globalContent);
     await get().reloadMemory();
   },
 
@@ -2299,8 +2327,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const targetPath = scope === "project" ? bundle.projectLessonsPath : bundle.globalLessonsPath;
     if (!targetPath) return;
     const res = upsertLessonEntries(existing, clean, scope, topic);
-    const heading = scope === "project" ? "Project Learned Lessons" : "Global Learned Lessons";
-    await saveMemoryText(bridge, targetPath, serializeLessonsMarkdown(res.entries, heading));
+    const raw=(scope==="project"?bundle.projectLessonsRaw:bundle.globalLessonsRaw)??"";
+    await saveMemoryText(bridge,targetPath,reviseLessons(raw,res.entries,scope),raw);
     await get().reloadMemory();
   },
 
@@ -2310,8 +2338,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const targetPath = scope === "project" ? bundle.projectLessonsPath : bundle.globalLessonsPath;
     if (!targetPath) return;
     const kept = existing.filter((l) => l.rawLine !== rawLine);
-    const heading = scope === "project" ? "Project Learned Lessons" : "Global Learned Lessons";
-    await saveMemoryText(bridge, targetPath, serializeLessonsMarkdown(kept, heading));
+    const raw=(scope==="project"?bundle.projectLessonsRaw:bundle.globalLessonsRaw)??"";
+    await saveMemoryText(bridge,targetPath,reviseLessons(raw,kept,scope),raw);
     await get().reloadMemory();
   },
 

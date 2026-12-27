@@ -8,7 +8,7 @@ export type ApprovalDecision = "allow" | "deny" | "allow-always";
 
 export interface ApprovalRequest {
   id: string;
-  kind: "command" | "write-outside" | "lsp" | "verification" | "patch" | "mcp";
+  kind: "command" | "write-outside" | "lsp" | "verification" | "patch" | "memory" | "mcp";
   title: string;
   detail: string;
   scopeKey?: string;
@@ -36,6 +36,7 @@ export interface ArtifactInfo {
 
 export interface ToolContext {
   shellInbox?: import("../shellInbox").ShellInbox;
+  noteRevision?: (path:string)=>Promise<string>|undefined;
   observeRead?: (path: string, text: string, bom?:boolean) => void;
   bridge: HostBridge;
   workspacePath: string;

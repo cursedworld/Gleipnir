@@ -29,12 +29,12 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
   const appData = await bridge.getAppDataDir();
   const file = await experiencePath(appData, workspace);
   const counts: Counts = {};
+  const legacy=legacyWorkspacePath(workspace,appData);
+  const prior=legacy?await experiencePath(appData,legacy):undefined;
   let source = file;
   let stat = await bridge.fsStat(file);
   if (!stat.exists) {
-    const legacy = legacyWorkspacePath(workspace, appData);
-    if (legacy) {
-      const prior = await experiencePath(appData, legacy);
+    if (prior) {
       const priorStat = await bridge.fsStat(prior);
       if (priorStat.exists) {
         source = prior;
@@ -50,6 +50,12 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
     }
   }
   const entries = kinds.filter((k) => counts[k]).sort((a, b) => counts[b]! - counts[a]!);
+  const clear=async()=>{
+    // Delete the legacy fallback first so it cannot resurrect cleared entries.
+    for(const path of new Set([prior,file])){
+      if(path&&(await bridge.fsStat(path)).exists)await bridge.fsRemoveFile(path);
+    }
+  };
   const learned = new Set<Kind>();
   const pending = new Map<string, Kind>();
   const keys = new Map<string, string>();
@@ -65,7 +71,8 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
     observe(event: AgentEvent) {
       if (event.type === "verification") {
         if (event.state === "retry") pending.set("verification", "check");
-        if (event.state === "passed" && pending.has("verification")) learned.add("check");
+        if (event.state === "passed" && pending.delete("verification")) learned.add("check");
+        if(event.state==="failed"||event.state==="timeout") learned.delete("check");
       }
       if (event.type === "tool-start") {
         try {
@@ -78,7 +85,11 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
       if (event.type !== "tool-result") return;
       const key = keys.get(event.callId);
       keys.delete(event.callId);
-      if (!key || /^user denied\b/i.test(event.output.slice(0, 100))) return;
+      if (!key) return;
+      if (/^(?:error:\s*)?user denied\b/i.test(event.output.slice(0, 100))) {
+        pending.delete(key);
+        return;
+      }
       const previous = pending.get(key);
       if (!event.isError) {
         if (previous && previous !== "syntax") learned.add(previous);
@@ -104,9 +115,12 @@ export async function openExperience(bridge: HostBridge, workspace: string) {
       await bridge.fsWriteText(file, JSON.stringify(counts), true, false, true);
       learned.clear();
     },
-    async clear() {
-      await bridge.fsRemoveFile(file).catch(() => {});
-      if (source !== file) await bridge.fsRemoveFile(source).catch(() => {});
+    async forget(key:Kind){
+      const next={...counts};
+      delete next[key];
+      if(!Object.keys(next).length)return clear();
+      await bridge.fsWriteText(file,JSON.stringify(next),true,false,true);
     },
+    clear,
   };
 }

@@ -39,6 +39,9 @@ export interface MemoryBundle {
   chatPinned: string;
   globalLessonsPath: string;
   globalLessons: LessonEntry[];
+  projectLessonsRaw?:string;
+  globalLessonsRaw?:string;
+  workspace?:string;
   projectLessonsPath: string;
   projectLessons: LessonEntry[];
   files: MemoryFileInfo[];
@@ -147,6 +150,26 @@ export function parseLessonsMarkdown(raw: string, scope: "project" | "global"): 
     });
   }
   return entries;
+}
+
+// Keep comments, custom headings and free-form instructions when changing a lesson list.
+export function reviseLessons(raw:string, next:LessonEntry[],scope:"project"|"global"){
+  if(!raw.trim())return serializeLessonsMarkdown(next,scope==="project"?"Project Learned Lessons":"Global Learned Lessons");
+  const eol=raw.includes("\r\n")?"\r\n":"\n";
+  const pending=next.slice();
+  const kept=raw.split(/\r?\n/).filter(line=>{
+    const old=parseLessonsMarkdown(line,scope)[0];
+    if(!old)return true;
+    const i=pending.findIndex(n=>n.rawLine===old.rawLine);
+    if(i<0)return false;
+    pending.splice(i,1);
+    return true;
+  });
+  if(pending.length){
+    if(kept[kept.length-1]==="")kept.pop();
+    kept.push(...pending.map(n=>n.rawLine),"");
+  }
+  return kept.join(eol);
 }
 
 export function serializeLessonsMarkdown(entries: LessonEntry[], heading: string): string {
@@ -365,11 +388,23 @@ export async function saveMemoryText(
   bridge: HostBridge,
   filePath: string,
   content: string,
+  expected?: string,
 ): Promise<void> {
   if (!filePath.trim()) return;
   if (/(^|[\\/])GLEIPNIR\.md$/i.test(filePath) &&
       (new TextEncoder().encode(content).length > 256*1024 || content.includes("\0")))
     throw Error("Invalid or oversized GLEIPNIR.md");
+  if(expected!==undefined){
+    const stat=await bridge.fsStat(filePath);
+    if(!stat.exists){
+      if(expected!=="")throw Error("Memory file removed. Reload before saving.");
+      return bridge.fsWriteText(filePath,content,false,false,false);
+    }
+    const live=await bridge.fsReadText(filePath);
+    if(live.content!==expected)throw Error("Memory changed. Reload before saving.");
+    const bom=live.has_bom?"\uFEFF":"";
+    return bridge.fsWriteText(filePath,bom+content,true,false,true,undefined,bom+expected);
+  }
   await bridge.fsWriteText(filePath, content, true, false, true);
 }
 
@@ -384,6 +419,8 @@ export async function loadMemoryBundle(
   const readErrors: string[] = [];
   const readOptionalText = async (path: string) => {
     try {
+      const root=path===paths.globalPath||path===paths.globalLessonsPath?appDataDir:workspacePath;
+      if(path&&bridge.insideWorkspace&&!await bridge.insideWorkspace(root,path))throw Error("Memory outside its root");
       return await readMemoryText(bridge, path);
     } catch (error) {
       readErrors.push(`${path} — ${String(error)}`);
@@ -491,6 +528,7 @@ export async function loadMemoryBundle(
 
   return {
     readErrors,
+    workspace:workspacePath,projectLessonsRaw,globalLessonsRaw,
     globalPath: paths.globalPath,
     globalContent,
     projectPath: paths.projectPath,

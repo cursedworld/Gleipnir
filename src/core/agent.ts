@@ -204,6 +204,8 @@ export interface RunAgentOptions {
   onWorkerProgress?: WorkerListener;
   measureTools?: (event:AgentEvent, worker?:string)=>void;
   getMemorySection?: () => Promise<string>;
+  // Per-request context only. Do not put project notes in history or compacted summaries.
+  getProjectNotes?: () => Promise<string>;
   extraTools?: AgentTool[];
   toolFilter?: (tool: AgentTool) => boolean;
   isSubagent?: boolean;
@@ -430,10 +432,19 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let finalText = "";
   let stepsUsed = 0;
 
+  // Bind a proposed project fact to bytes actually read during this turn.
+  const noteReads=new Map<string,Promise<string>>();
   const toolCtx: ToolContext = {
+    noteRevision: path=>noteReads.get(pathKey(opts.workspacePath,path)),
     shellInbox:inbox,
     observeRead: (path,text,bom)=>{
       route?.onRead(path,text);
+      if(opts.getProjectNotes&&text.length<=512*1024){
+        const bytes=new TextEncoder().encode((bom?"\uFEFF":"")+text);
+        noteReads.set(pathKey(opts.workspacePath,path),crypto.subtle.digest("SHA-256",bytes)
+          .then(digest=>Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join(""))
+          .catch(()=>""));
+      }
       if(opts.worker) {
         if(text.length<=128*1024) opts.worker.reads.set(pathKey(opts.workspacePath,path),(bom?"\uFEFF":"")+text);
       } else opts.dataReview?.observe(path,text);
@@ -558,7 +569,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           return truncateToolResult(aggRes.content, SUBAGENT_RESULT_MAX_CHARS);
         },
     requestApproval: async (req) => {
-      if (req.kind !== "mcp" && !req.untrusted && opts.executionPolicy === "turbo") {
+      if (req.kind !== "mcp" && req.kind!=="memory" && !req.untrusted && opts.executionPolicy === "turbo") {
         return "allow";
       }
       if (opts.executionPolicy === "auto") {
@@ -711,7 +722,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
       if (opts.signal?.aborted) break;
       // Retire the previous streaming peak when the projected request shrinks.
-      const projected = select(messages);
+      const notes=await opts.getProjectNotes?.().catch(()=>"");
+      const projectRequest=()=>{
+        if(!notes || messages[0]?.role!=="system" || typeof messages[0].content!=="string")return select(messages);
+        return select([{...messages[0],content:messages[0].content+notes},...messages.slice(1)]);
+      };
+      const projected = projectRequest();
       if (projected.saved > 0 && projected.used < monotonicFloorTokens) {
         monotonicFloorTokens = 0;
       }
@@ -763,7 +779,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         await opts.onCheckpoint?.([...messages]);
       }
 
-      const request = compacted.compacted ? select(messages) : projected;
+      const request = compacted.compacted ? projectRequest() : projected;
       const heuristicBeforeCall = request.used;
       emit({ type: "context-selection", saved: request.saved, files: request.files,
         fragments: opts.projectContext?.split("\n").slice(0, request.files)
@@ -1044,7 +1060,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
               output = truncateToolResult(norm.text, Math.min(toolResultCap, room));
               toolImages = norm.images;
               // These tools also report failures as plain text rather than exceptions.
-              if (tc.name === "manage_task") {
+              if(tc.name==="save_memory"||tc.name==="remove_memory"){
+                isError=/^(?:Error:|User denied |Auto-learning is disabled)/.test(output);
+              } else if (tc.name === "manage_task") {
                 isError = /^Error:/.test(output) || /^TaskId: [^\n]+\nRunning: false\nExit code: (?!0\b)/.test(output);
               } else if (tc.name === "run_command") {
                 isError = /^(?:Exit code: (?!0\b)|Error:|User denied )/.test(output);

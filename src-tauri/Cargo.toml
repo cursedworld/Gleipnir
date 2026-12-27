@@ -1,6 +1,6 @@
 [package]
 name = "gleipnir"
-version = "0.24.0"
+version = "0.25.0"
 license = "Apache-2.0"
 description = "Local coding agent with CPU and GPU inference"
 authors = ["Gleipnir <cursedworld@users.noreply.github.com>"]

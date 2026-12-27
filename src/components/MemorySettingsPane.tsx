@@ -1,3 +1,4 @@
+import {ProjectNotes} from "./ProjectNotes";
 import { openExperience } from "../core/experience";
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,7 +12,7 @@ import {
 } from "../core/memory";
 import { useAppStore } from "../store/appStore";
 
-type MemorySubTab = "project" | "chat" | "lessons" | "global";
+type MemorySubTab = "notes" | "project" | "chat" | "lessons" | "global";
 
 interface CandidateRow extends DistilledLesson {
   selected: boolean;
@@ -53,6 +54,7 @@ export const MemorySettingsPane: React.FC = () => {
   const [projectDraft, setProjectDraft] = useState("");
   const [chatDraft, setChatDraft] = useState("");
   const [globalDraft, setGlobalDraft] = useState("");
+  const [writeError,setWriteError]=useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   // Manual lesson form
@@ -79,6 +81,10 @@ export const MemorySettingsPane: React.FC = () => {
     if (memoryBundle) setChatDraft(memoryBundle.chatPinned);
   }, [memoryBundle?.chatPinned]);
 
+  const guardWrite=(promise:Promise<void>)=>{
+    setWriteError("");
+    void promise.catch(e=>setWriteError(String(e)));
+  };
   const flashSaved = (msg: string) => {
     setSavedNotice(msg);
     setTimeout(() => {
@@ -141,6 +147,7 @@ export const MemorySettingsPane: React.FC = () => {
       <div className="memory-pane">
         <pre role="alert">{memoryBundle?.readErrors.join("\n")}</pre>
         <button className="btn" onClick={() => void reloadMemory()}>{t("app.refresh")}</button>
+        {memoryBundle?.readErrors.length?<ProjectNotes key={activeConversation.workspacePath} workspace={activeConversation.workspacePath}/>:null}
       </div>
     );
   }
@@ -166,6 +173,7 @@ export const MemorySettingsPane: React.FC = () => {
       </div>
 
       <div className="memory-subtabs">
+        <button type="button" className={"preset-pill "+(subTab==="notes"?"active":"")} onClick={()=>setSubTab("notes")}>{t("notes.title")}</button>
         <button
           type="button"
           className={`preset-pill ${subTab === "project" ? "active" : ""}`}
@@ -197,6 +205,8 @@ export const MemorySettingsPane: React.FC = () => {
         </button>
       </div>
 
+      {subTab==="notes"&&<ProjectNotes key={activeConversation.workspacePath} workspace={activeConversation.workspacePath}/>}
+      {writeError&&<div role="alert">{writeError} <button type="button" className="btn btn-secondary btn-xs" onClick={()=>{setWriteError("");void reloadMemory();}}>{t("app.refresh")}</button></div>}
       {savedNotice && <div className="memory-toast">{savedNotice}</div>}
 
       {subTab === "project" && (
@@ -225,7 +235,7 @@ export const MemorySettingsPane: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => void handleSaveProject()}
+              onClick={() => guardWrite(handleSaveProject())}
             >
               {t("memory.saveProject")}
             </button>
@@ -268,7 +278,7 @@ export const MemorySettingsPane: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => void handleSaveChat()}
+              onClick={() => guardWrite(handleSaveChat())}
             >
               {t("memory.saveChat")}
             </button>
@@ -282,7 +292,7 @@ export const MemorySettingsPane: React.FC = () => {
             <input
               type="checkbox"
               checked={autoLearnEnabled}
-              onChange={(e) => void setAutoLearnEnabled(e.target.checked)}
+              onChange={(e) => guardWrite(setAutoLearnEnabled(e.target.checked))}
             />
             <span>{t("memory.autoLearnToggle")}</span>
           </label>
@@ -293,7 +303,9 @@ export const MemorySettingsPane: React.FC = () => {
           {experience && experience.entries.length > 0 && (
             <details className="memory-compat-box">
               <summary>{t("experience.title")}</summary>
-              {experience.entries.map(item => <div key={item.key}>{t(`experience.${item.key}`)} · {item.count}</div>)}
+              {experience.entries.map(item => <div key={item.key}>{t(`experience.${item.key}`)} · {item.count}{" "}
+              <button className="btn btn-secondary btn-xs" type="button" disabled={isRunning}
+                onClick={()=>void experience.forget(item.key).then(()=>openExperience(bridge,activeConversation.workspacePath)).then(setExperience).catch(()=>setExperienceError(true))}>{t("notes.delete")}</button></div>)}
               <button type="button" className="btn btn-secondary btn-sm"
                 onClick={() => void experience.clear().then(() => setExperience(undefined), () => setExperienceError(true))}>
                 {t("experience.clear")}
@@ -384,7 +396,7 @@ export const MemorySettingsPane: React.FC = () => {
                     <button
                       type="button"
                       className="btn btn-primary btn-xs"
-                      onClick={() => void handleSaveCandidates()}
+                      onClick={() => guardWrite(handleSaveCandidates())}
                     >
                       {t("memory.saveSelected")}
                     </button>
@@ -401,7 +413,7 @@ export const MemorySettingsPane: React.FC = () => {
             </div>
           )}
 
-          <form className="memory-add-lesson" onSubmit={(e) => void handleAddLesson(e)}>
+          <form className="memory-add-lesson" onSubmit={(e) => guardWrite(handleAddLesson(e))}>
             <select
               className="text-input memory-scope-select"
               value={newScope}
@@ -443,7 +455,7 @@ export const MemorySettingsPane: React.FC = () => {
                       type="button"
                       className="icon-btn danger"
                       title={t("app.delete")}
-                      onClick={() => void deleteLesson("project", l.rawLine)}
+                      onClick={() => guardWrite(deleteLesson("project", l.rawLine))}
                     >
                       ×
                     </button>
@@ -467,7 +479,7 @@ export const MemorySettingsPane: React.FC = () => {
                       type="button"
                       className="icon-btn danger"
                       title={t("app.delete")}
-                      onClick={() => void deleteLesson("global", l.rawLine)}
+                      onClick={() => guardWrite(deleteLesson("global", l.rawLine))}
                     >
                       ×
                     </button>
@@ -504,7 +516,7 @@ export const MemorySettingsPane: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => void handleSaveGlobal()}
+              onClick={() => guardWrite(handleSaveGlobal())}
             >
               {t("memory.saveGlobal")}
             </button>

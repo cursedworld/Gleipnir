@@ -365,3 +365,44 @@ it("checks existing files and applies subtree rules before mutation", async () =
   expect(await hooks("edit_file","src/a.ts","after")).toContain("line 4");
   await expect(hooks("edit_file","src/a.ts","before")).rejects.toThrow("Read this existing");
 });
+
+it("previews app memory mutations and rechecks the approved revision",async()=>{
+ const path="E:/ws/GLEIPNIR.md";
+ const {bridge,files}=createInMemoryBridge({[path]:"- Build one\n- Build two\n- Other\n"});
+ const tools=createMemoryTools({getChatPinned:()=>"",setChatPinned:vi.fn(),autoLearnEnabled:true,onMemoryChanged:vi.fn()});
+ const ctx={bridge,workspacePath:"E:/ws",mode:"auto",requestApproval:vi.fn(async()=> "deny")} as unknown as ToolContext;
+ await expect(tools[1].execute({Scope:"project",Match:"Build"},ctx)).rejects.toThrow(/denied/);
+ expect(ctx.requestApproval).toHaveBeenCalledWith(expect.objectContaining({kind:"memory",untrusted:true,
+   detail:expect.stringContaining("− - Build one\n− - Build two")}));
+ expect(files.get(path.toLowerCase())).toContain("Build two");
+ ctx.requestApproval=async()=>{files.set(path.toLowerCase(),"new user text");return "allow";};
+ await expect(tools[0].execute({Scope:"project",Entry:"Remember this"},ctx)).rejects.toThrow("changed");
+ expect(files.get(path.toLowerCase())).toBe("new user text");
+});
+it("keeps comments in old lesson files and rejects outside paths",async()=>{
+ const path="e:/ws/.gleipnir/lessons.md";
+ const {bridge,files}=createInMemoryBridge({[path]:"# Notes\n\nPersonal text\n<!--keep-->\n- First\n"});
+ const [save]=createMemoryTools({getChatPinned:()=>"",setChatPinned:vi.fn(),autoLearnEnabled:true,onMemoryChanged:vi.fn()});
+ const ctx={bridge,workspacePath:"E:/ws",mode:"auto",requestApproval:async()=> "allow"} as unknown as ToolContext;
+ await save.execute({Scope:"lesson_project",Entry:"Check output",Topic:"test"},ctx);
+ expect(files.get(path)).toContain("Personal text\n<!--keep-->");
+ bridge.insideWorkspace=async()=>false;
+ await expect(save.execute({Scope:"project",Entry:"Note"},ctx)).rejects.toThrow("outside");
+});
+it("reports unsuccessful clearing and allows forgetting individual recoveries",async()=>{
+ const {bridge,files}=createInMemoryBridge();
+ const book=await openExperience(bridge,"E:/ws");
+ for(const name of ["edit_file","edit_symbol"]){
+  for(const isError of [true,false]){
+   book.observe({type:"tool-start",name,callId:"x",argumentsRaw:'{"Path":"a"}'});
+   book.observe({type:"tool-result",name,callId:"x",isError,output:"result"});
+  }
+ }
+ await book.save();
+ const saved=await openExperience(bridge,"E:/ws");
+ await saved.forget("edit");
+ expect((await openExperience(bridge,"E:/ws")).entries).toEqual([{key:"symbol",count:1}]);
+ bridge.fsRemoveFile=async()=>{throw Error("cannot remove");};
+ await expect(saved.clear()).rejects.toThrow("cannot remove");
+ expect(files.size).toBe(1);
+});
