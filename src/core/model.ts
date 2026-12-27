@@ -79,6 +79,7 @@ export interface ModelConfig extends Partial<StrataLaunchSettings>, MemoryLimits
   baseUrl: string;
   basaltModelPath?: string;
   cpu?: import("./cpu").CpuOptions;
+  speedProfile?: boolean;
   fastRouting?: boolean;
   slotMode?: import("./resourceGuard").SlotMode;
   scriptPath: string;
@@ -738,7 +739,7 @@ export class ModelManager {
       const resources = this.bridge.systemResources && (managed || launchScript.trim())
         ? await this.bridge.systemResources() : null;
       if (provider === "basalt") {
-        launchScript = await resolveEngine(this.bridge, launchScript, resources?.computeCapability);
+        launchScript = await resolveEngine(this.bridge, launchScript, resources?.computeCapability, config.speedProfile);
       }
       const effective = provider === "basalt" ? { ...config, scriptPath: launchScript } : config;
       const budget = resources && launchBudget(resources, effective, managed);
@@ -810,7 +811,8 @@ export class ModelManager {
         const id = Array.from(hash.slice(0, 8), b => b.toString(16).padStart(2, "0")).join("");
         const kind = engineKind(launchScript);
         const prefix = kind === "ada" ? "basalt" : "basalt-" + kind;
-        const plan = basaltConfig(effective, resources, joinWin(profiles, `${prefix}-${id}.prof`), reduce);
+        const cpu = config.speedProfile ? await this.bridge.cpuInfo?.().catch(() => undefined) : undefined;
+        const plan = basaltConfig(effective, resources, joinWin(profiles, `${prefix}-${id}.prof`), reduce, cpu);
         for (const file of [launchScript, plan.models[0].model]) {
           if (!(await this.bridge.fsStat(file)).is_file) throw new Error(`File not found: ${file}`);
         }

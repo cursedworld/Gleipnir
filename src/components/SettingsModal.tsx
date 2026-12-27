@@ -228,7 +228,15 @@ export const SettingsModal: React.FC = () => {
                 </label>
                 <small className="muted">{t("settings.smallModelHint")}</small>
               </div>
-              {basalt && <SlotSelector value={draft.model.slotMode ?? "single"}
+              {basalt && <div className="form-field">
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={draft.model.speedProfile === true}
+                    onChange={e => setDraft({ ...draft, model: { ...draft.model, speedProfile: e.target.checked } })} />
+                  <span>{t("basalt.speedProfile")}</span>
+                </label>
+                <small className="muted">{t("basalt.speedHint")}</small>
+              </div>}
+              {basalt && !draft.model.speedProfile && <SlotSelector value={draft.model.slotMode ?? "single"}
                 onChange={slotMode=>setDraft(prev=>({...prev,model:{...prev.model,slotMode}}))} />}
               <label className="form-field">
                 <span>{t("settings.baseUrl")}</span>
@@ -515,7 +523,7 @@ export const SettingsModal: React.FC = () => {
                 </label>}
               </div>
 
-              {basalt && <label className="checkbox-row">
+              {basalt && !draft.model.speedProfile && <label className="checkbox-row">
                 <input type="checkbox" checked={!!draft.model.fastRouting}
                   onChange={e => setDraft({ ...draft, model: { ...draft.model, fastRouting: e.target.checked } })} />
                 <span>{t("basalt.fastRouting")}</span>

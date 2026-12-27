@@ -14,7 +14,7 @@
 Для Windows и Linux x64 нужны драйвер NVIDIA с поддержкой CUDA 13, CUDA 13 с cuBLAS, `nvidia-smi` и SSD. Для установки на Linux нужны Bash, curl, tar и sha256sum. При отсутствии `uv` установщик загрузит его с проверкой контрольной суммы. Нужен доступ к сети для загрузки движка и зависимостей Python.
 
 - SM 8.6 — [Basalt-Ampere 0.11.0-ampere.2 для Windows](https://github.com/dunkman/Basalt-Ampere/releases/download/v0.11.0-ampere.2/basalt-v0.11.0-ampere.2-windows-x64.zip) или [Linux](https://github.com/dunkman/Basalt-Ampere/releases/download/v0.11.0-ampere.2/basalt-v0.11.0-ampere.2-linux-x64.tar.gz).
-- SM 8.9 — [Basalt-Ada для Windows](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.10.0-ada.1) или архив Gleipnir CUDA SM89 для Linux из релиза Gleipnir.
+- SM 8.9 — [Basalt-Ada для Windows](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.10.0-ada.1) или [Gleipnir CUDA 0.26 для Linux x64](https://github.com/cursedworld/Gleipnir/releases/download/v0.26.0/basalt-v0.10.0-gleipnir-sm89-026-linux-x64.tar.gz). Для Windows x64 оптимизированный файл входит в MSI. После обновления нажмите **Установить Ada 0.10** в папке текущего движка.
 - SM 8.0 требует [собственной сборки Ampere](https://github.com/dunkman/Basalt-Ampere/releases/tag/v0.11.0-ampere.2).
 
 Движок и веса загружаются отдельно. Для автоматической установки откройте **Модель → Установка Basalt и импорт**. Для готового пакета Qwen4 с DFlash2 укажите файл `.basalt` в профиле.
@@ -32,7 +32,7 @@ Windows и Linux используют встроенный llama.cpp b13586. Д�
 
 Для этой опции нужен [Git](https://git-scm.com/downloads) 2.31+ в PATH приложения и корень локального репозитория с первым коммитом. На Debian и Mint установите `sudo apt install git`, на Arch — `sudo pacman -S git`. Перезапустите Gleipnir после установки. Заложите до 64 МиБ текстовых файлов на редактора, место под индекс и служебные данные, а также 64 МиБ запаса на диске данных приложения. [Ограничения и очистка](docs/GUIDE.md#изолированные-правки-субагентов).
 
-## Обновление до 0.25.3
+## Обновление до 0.26.0
 
 Замените Worker и перезапустите его службу, сохранив конфигурацию и ключи. Проверьте, что выбранный ID есть в списке моделей локального API. Статус связи с Worker и состояние API проверяются отдельно. Для медленных CPU увеличьте тайм-аут в Cluster до 600 секунд при необходимости. Служба Worker не запускает отдельный сервер модели.
 

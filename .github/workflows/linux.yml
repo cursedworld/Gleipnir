@@ -1,6 +1,11 @@
 name: Linux desktop
 on:
   workflow_dispatch:
+    inputs:
+      cuda_sha256:
+        description: "SHA256 of the Linux CUDA archive built for this commit (empty for legacy Ada)"
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
@@ -9,6 +14,7 @@ jobs:
     container: rust:bookworm
     timeout-minutes: 50
     env:
+      GLEIPNIR_LINUX_ADA_SHA256: ${{ inputs.cuda_sha256 }}
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'

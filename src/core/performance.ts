@@ -63,6 +63,7 @@ export async function profileKey({ settings: s, status, resources: r, workspace,
     m.ecoMode,
     status.launchedEcoMode,
     m.specTokens,
+    m.speedProfile === true,
     m.fastRouting,
     m.draftConf,
     m.learnExperts,
@@ -517,7 +518,7 @@ export class PerformanceLab {
       show("outside");
       return;
     }
-    if (m.slotMode !== "auto") {
+    if (m.speedProfile || m.slotMode !== "auto") {
       show(armed ? "rejected" : "fixed");
       return;
     }

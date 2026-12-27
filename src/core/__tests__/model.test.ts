@@ -713,6 +713,62 @@ describe("Basalt-Ada Qwen4", () => {
     expect(calls).toEqual([]);
   });
 
+  it("selects CUDA 0.26 for speed without rewriting the 0.14 profile or bypassing the guard", async () => {
+    const {bridge, config, memory, files, calls} = fixture();
+    const dir = "D:/Basalt-Ada/" + BASALT_RELEASE;
+    const saved = dir + "/bin/basalt-gleipnir-sm89-014.exe";
+    const latest = dir + "/bin/" + ADA_BINARY;
+    for (const path of [dir+"/bin/basalt.exe", dir+"/.gleipnir-installed", dir+"/.venv/Scripts/python.exe",saved,latest])
+      files.set(path, "");
+    Object.assign(memory,{computeCapability:"8.9"});
+    Object.assign(bridge,{cpuInfo:async()=>({cores:6,logical:12,sockets:1})});
+    const m = {...config,scriptPath:saved,speedProfile:true,slotMode:"two" as const,fastRouting:true,ecoMode:false};
+    const snap = await new ModelManager(bridge,m).start();
+    expect(snap.basaltExecutable).toBe(latest);
+    expect(snap.basaltPlan?.["pool-workers"]).toBe(5);
+    expect(snap.serverSlots).toBe(1);
+    expect(snap.basaltPlan).not.toHaveProperty("route-tail-skip");
+    expect(m.scriptPath).toBe(saved);
+    expect((await new ModelManager(bridge,{...m,speedProfile:false}).start()).basaltExecutable).toBe(saved);
+    memory.vramFree=300;
+    expect((await new ModelManager(bridge,m).start()).error).toContain("VRAM");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("keeps the previous Linux CUDA directory usable and detects the new one beside it", async () => {
+    const {bridge,config,memory,files}=fixture();
+    const root="/home/guest/Models/Basalt-Ada/";
+    const old=root+"basalt-v0.10.0-gleipnir-sm89-linux-x64/bin/basalt";
+    const dir=root+releaseName("ada",true);
+    const pack="/data/q5.basalt";
+    const m={...config,scriptPath:old,basaltModelPath:pack,speedProfile:true,basaltLogs:true};
+    Object.assign(memory,{computeCapability:"8.9"});
+    for (const p of [pack,old,dir+"/.venv/bin/python",dir+"/bin/basalt"]) files.set(p,"");
+    expect((await new ModelManager(bridge,m).start()).basaltExecutable).toBe(old);
+    files.set(dir+"/.gleipnir-installed","");
+    expect((await new ModelManager(bridge,m).start()).basaltExecutable).toBe(dir+"/bin/basalt");
+  });
+
+  it("budgets elastic KV for an i5 and switches to streaming before consuming the expert budget", () => {
+    const {config,memory}=fixture();
+    const hardware = {...memory,computeCapability:"8.9",vramFree:10401,ramFree:15050};
+    const m = {...config,scriptPath:"E:/bin/"+ADA_BINARY,speedProfile:true,slotMode:"auto" as const,
+      maxContext:262144,kvFormat:"k8v4" as const,customVramReserveMib:500,ecoMode:false,fastRouting:true};
+    const cpu = {cores:6,logical:12,sockets:1};
+    const plan = basaltConfig(m,hardware,"profile",false,cpu).models[0];
+    expect(plan).toMatchObject({"max-context":262144,kv:"k8v4","adapt-swaps":24,
+      "vram-reserve-mib":500,"ram-reserve-mib":4096,"pool-workers":5,"ple-row-cache":2097152});
+    expect(plan).not.toHaveProperty("kv-resident");
+    expect(plan).not.toHaveProperty("route-tail-skip");
+    const busy = basaltConfig(m,{...hardware,vramFree:8900,pcieWidth:8},"profile",false).models[0];
+    expect(busy).toMatchObject({"kv-resident":32768,"adapt-swaps":12,"max-context":262144});
+    expect(busy).not.toHaveProperty("pool-workers");
+    const eco = basaltConfig({...m,specTokens:0},hardware,"profile",true,cpu).models[0];
+    expect(eco).toMatchObject({spec:0,"suffix-draft":0,"adapt-swaps":8});
+    expect(eco).not.toHaveProperty("pool-workers");
+    expect(eco).not.toHaveProperty("ple-inflight");
+  });
+
   it("limits expert transfers independently from the KV reserve and keeps speculation off when requested", () => {
     const {config,memory} = fixture();
     const run = (free: number, specTokens = 8) => basaltConfig({...config,scriptPath:"E:/bin/"+ADA_BINARY,specTokens},

@@ -1,3 +1,4 @@
+import { BasaltSpeed } from "./BasaltSpeed";
 import { PerformancePanel } from "./PerformancePanel";
 import { ModelDiagnostics } from "./ModelDiagnostics";
 import { CpuFields, CpuPerformance } from "./CpuPerformance";
@@ -237,7 +238,7 @@ export const ModelTab: React.FC = () => {
 
   return (
     <div className="model-tab">
-      {modelSettings.provider==="basalt" && modelSettings.slotMode && modelSettings.slotMode!=="single" &&
+      {modelSettings.provider==="basalt" && !modelSettings.speedProfile && modelSettings.slotMode && modelSettings.slotMode!=="single" &&
         <div className="info-card">
           {t("workers.slots")} · {generationSlots}/{modelStatus.serverSlots??1}
           <small style={{display:"block"}}>{slotWarning?t("workers.warning"):t("workers.hint")}</small>
@@ -297,7 +298,7 @@ export const ModelTab: React.FC = () => {
             onClick={() => void runAction("switch", () => switchEngine(alternate.id))}>
             {t(modelStatus.state === "ready" ? "basalt.restartWith" : "basalt.switch")} → {alternate.name}
           </button>}
-        {modelSettings.provider==="basalt" && <PerformancePanel/>}
+        {modelSettings.provider==="basalt" && <><BasaltSpeed/>{!modelSettings.speedProfile && <PerformancePanel/>}</>}
         <ModelDiagnostics key={[activeModelId, modelSettings.baseUrl, modelSettings.maxContext, modelSettings.modelIdOverride].join("|")} />
         <BasaltSetupPanel onEngine={suggestEngine} locked={!!busyAction || isRunning || ["starting", "ready"].includes(modelStatus.state)} />
         {modelSettings.provider==="cpu" && <div className="muted" style={{overflowWrap:"anywhere"}}>

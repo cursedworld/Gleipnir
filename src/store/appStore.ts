@@ -43,7 +43,7 @@ import {
   type ConversationSummary,
   type UiTimelineItem,
 } from "../core/conversations";
-import { estimateTokens, LlmClient, type LlmMetrics, type ChatContentPart, type ChatMessage } from "../core/llm";
+import { estimateTokens, LlmClient, type ChatContentPart, type ChatMessage } from "../core/llm";
 import {
   distillLessonsFromConversation,
   loadMemoryBundle,
@@ -197,6 +197,7 @@ function syncModelManagerConfig(m: AppSettings["model"]): void {
     modelIdOverride: m.modelIdOverride,
     baseUrl: m.baseUrl,
     basaltModelPath: m.basaltModelPath,
+    speedProfile: m.speedProfile,
     fastRouting: m.fastRouting,
     slotMode: m.slotMode,
     scriptPath: m.scriptPath,
@@ -245,6 +246,7 @@ function hasEngineSettingsChanged(a: AppSettings["model"], b: AppSettings["model
     (a.provider === "basalt" && a.basaltLogs !== b.basaltLogs) ||
     a.basaltModelPath !== b.basaltModelPath ||
     a.fastRouting !== b.fastRouting ||
+    a.speedProfile !== b.speedProfile ||
     a.slotMode !== b.slotMode ||
     a.scriptPath !== b.scriptPath ||
     (a.provider === "basalt" && a.minRamMiB !== b.minRamMiB) ||
@@ -332,7 +334,7 @@ interface AppStoreState {
   lastTps: number;
   responseTiming?: { prepMs: number; firstTokenMs?: number; textMs?: number; cached?: number };
   cpuPeakMiB?: number;
-  performanceSamples: LlmMetrics[];
+  performanceSamples: import("../core/basaltSpeed").SpeedSample[];
   liveTps: number;
   liveGeneratedTokens: number;
   lastContextTokens: number;
@@ -1525,7 +1527,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             lastTps: ev.metrics.decodeTps,
             monitorMetrics: s.settings.model.provider === "basalt" && s.monitorMetrics
               ? recordResponse(s.monitorMetrics, ev.usage, ev.metrics) : s.monitorMetrics,
-            performanceSamples: [...s.performanceSamples, ev.metrics].slice(-12),
+            performanceSamples: [...s.performanceSamples, {
+              ...ev.metrics, generated: ev.usage.completionTokens, promptSize: ev.usage.promptTokens,
+              hardware: s.resources ?? undefined,
+            }].slice(-12),
             lastContextTokens: ev.estimatedContextTokens,
           }));
           if (ev.metrics.visionFallback && !visionNoticeEmitted) {

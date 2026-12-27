@@ -143,7 +143,7 @@ export function PerformancePanel() {
   const ready = useAppStore((s) => s.secondSlotReady);
   const hasResources = useAppStore((s) => s.resources !== null && s.resources.vramFree != null);
   const eligible =
-    settings.model.slotMode === "auto" &&
+    !settings.model.speedProfile && settings.model.slotMode === "auto" &&
     !settings.cluster?.enabled &&
     status.state === "ready" &&
     !!status.launchedMaxContext &&

@@ -8,7 +8,7 @@ try {
     if ($LASTEXITCODE) { throw 'CPU staging failed' }
     $dir = 'src-tauri/target/ada-package'
     [void](New-Item -ItemType Directory -Force $dir)
-    $file = 'basalt-gleipnir-sm89-014.exe'
+    $file = 'basalt-gleipnir-sm89-026.exe'
     Copy-Item -LiteralPath $source -Destination "$dir/$file" -Force
     $env:GLEIPNIR_ADA_SHA256 = (Get-FileHash "$dir/$file" -Algorithm SHA256).Hash
     # Merge with the normal resources so a plain Tauri dev build needs no CUDA toolkit.

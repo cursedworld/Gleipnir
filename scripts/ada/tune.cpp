@@ -42,7 +42,7 @@ void measure(int k, int m, int n, cudaStream_t s) {
         };
         launch();
         check(cudaStreamSynchronize(s));
-        check(cudaMemset(b.y_wide,0xff,bytes));
+        check(cudaMemsetAsync(b.y_wide,0xff,bytes,s));
         cudaGraph_t graph{};
         check(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
         launch();
@@ -52,7 +52,10 @@ void measure(int k, int m, int n, cudaStream_t s) {
         check(cudaGraphLaunch(exec[tc],s));
         check(cudaStreamSynchronize(s));
         check(cudaMemcpy(got.data(),b.y_wide,bytes,cudaMemcpyDeviceToHost));
-        if (memcmp(got.data(),ref.data(),bytes)) throw std::runtime_error("Q5_K parity failed");
+        if (memcmp(got.data(),ref.data(),bytes)) {
+            std::fprintf(stderr, "Q5_K mismatch k=%d m=%d n=%d MMA=%d\n", k,m,n,tc);
+            throw std::runtime_error("Q5_K parity failed");
+        }
     }
     cudaEvent_t a{}, z{};
     check(cudaEventCreate(&a));
@@ -83,8 +86,10 @@ int main() try {
     cudaStream_t s{};
     check(cudaStreamCreateWithFlags(&s,cudaStreamNonBlocking));
     K::native_mmvq_set_multi_exact(true);
-    for (Shape h : {Shape{2048,512}, {512,2048}, {2048,2048}, {2048,4096}, {4096,2048}, {2048,8192}, {2048,65536}})
-        for (int n=4;n<=8;++n) measure(h.n_in,h.n_out,n,s);
+    for (Shape h : {Shape{2048,512}, {512,2048}, {2048,2048}, {2048,4096}, {4096,2048}, {2048,8192}, {2048,65536},
+                    {2048,1024}, {2048,3072}, {2048,6144}, {2048,16384}, {2048,24000}, {2048,32768},
+                    {512,512}, {4096,4096}})
+        for (int n=3;n<=8;++n) measure(h.n_in,h.n_out,n,s);
     check(cudaStreamDestroy(s));
     return 0;
 } catch(const std::exception& e) {

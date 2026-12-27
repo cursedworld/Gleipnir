@@ -22,9 +22,9 @@ export function ResourceGuard() {
     let live = true;
     setResolved(undefined);
     if (model.provider === "basalt" && !installing)
-      void resolveEngine(bridge, model.scriptPath, sm).then(path => { if (live) setResolved(path); });
+      void resolveEngine(bridge, model.scriptPath, sm, model.speedProfile).then(path => { if (live) setResolved(path); });
     return () => { live = false; };
-  }, [bridge, model.provider, model.scriptPath, sm, installing]);
+  }, [bridge, model.provider, model.scriptPath, sm, model.speedProfile, installing]);
   const scriptPath = status.basaltExecutable ?? resolved ?? model.scriptPath;
   const budget = resources && launchBudget(resources, {...model, scriptPath}, managed);
   const cpu = model.provider==="cpu";

@@ -10,9 +10,15 @@ case "$GLEIPNIR_ENGINE" in
     url=https://github.com/dunkman/Basalt-Ampere/releases/download/v0.11.0-ampere.2
     sha=478b5d7ea9297a4dfe5d0e8d5ae286961fc1cf497cfa50ff0f82103a18b8b525 ;;
   ada)
-    release=basalt-v0.10.0-gleipnir-sm89-linux-x64
-    url=https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2
-    sha=56ae7d1365f2b60988452dcf4fd1777141b3e7535c69dc08f24e93ca8a89cbe7 ;;
+    if [[ ${GLEIPNIR_LINUX_ADA_SHA256:-} =~ ^[0-9a-f]{64}$ ]]; then
+      release=basalt-v0.10.0-gleipnir-sm89-026-linux-x64
+      url=https://github.com/cursedworld/Gleipnir/releases/download/v0.26.0
+      sha=$GLEIPNIR_LINUX_ADA_SHA256
+    else
+      release=basalt-v0.10.0-gleipnir-sm89-linux-x64
+      url=https://github.com/cursedworld/Gleipnir/releases/download/v0.25.2
+      sha=56ae7d1365f2b60988452dcf4fd1777141b3e7535c69dc08f24e93ca8a89cbe7
+    fi ;;
   *) exit 2 ;;
 esac
 for tool in curl tar sha256sum; do

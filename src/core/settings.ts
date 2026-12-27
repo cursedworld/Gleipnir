@@ -42,6 +42,7 @@ export interface LocalModelProfile {
   scriptPath: string;
   basaltModelPath?: string;
   cpu?: import("./cpu").CpuOptions;
+  speedProfile?: boolean;
   fastRouting?: boolean;
   slotMode?: import("./resourceGuard").SlotMode;
   scriptArgs: string[];
@@ -257,8 +258,9 @@ export interface AppSettings {
     scriptPath: string;
     basaltModelPath?: string;
   cpu?: import("./cpu").CpuOptions;
+    speedProfile?: boolean;
     fastRouting?: boolean;
-  slotMode?: import("./resourceGuard").SlotMode;
+    slotMode?: import("./resourceGuard").SlotMode;
     scriptArgs: string[];
     writeLogs?: boolean;
     basaltLogs?: boolean;
@@ -362,6 +364,7 @@ export function profileFromModelSettings(
     baseUrl: m.baseUrl,
     basaltModelPath: m.basaltModelPath,
     cpu: m.cpu,
+    speedProfile: m.speedProfile,
     fastRouting: m.fastRouting,
     slotMode: m.slotMode ?? "single",
     scriptPath: m.scriptPath,
@@ -405,6 +408,7 @@ export function applyProfileToModelSettings(
     baseUrl: profile.baseUrl,
     basaltModelPath: profile.basaltModelPath,
     cpu: profile.cpu,
+    speedProfile: profile.speedProfile,
     fastRouting: profile.fastRouting,
     slotMode: profile.slotMode ?? "single",
     scriptPath: profile.scriptPath,
@@ -601,6 +605,7 @@ export function basaltProfile(exe: string, pack: string, current: AppSettings["m
     ...template,
     ...(swift && current.provider === "basalt" && {
       ecoMode: current.ecoMode,
+      speedProfile: current.speedProfile,
       fastRouting: current.fastRouting,
       specTokens: current.specTokens,
       kvFormat: current.kvFormat,
@@ -784,6 +789,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
             scriptArgs: Array.isArray(p.scriptArgs) ? p.scriptArgs.filter((a): a is string => typeof a === "string") : [],
             provider: p.provider ?? "strata",
             slotMode: validSlotMode(p.slotMode),
+            speedProfile: p.speedProfile === true,
             fastRouting: p.fastRouting === true,
             thinkingEffort: normalizeThinkingEffort(p.thinkingEffort, defaults.model.thinkingEffort),
             cpu: sanitizeCpu(p.cpu),
@@ -908,7 +914,7 @@ export async function loadSettings(bridge: HostBridge): Promise<AppSettings> {
       worktrees: parsed.worktrees === true,
       verification: parsed.verification === "off" || parsed.verification === "check" ? parsed.verification : defaults.verification,
       requirePlanApproval: parsed.requirePlanApproval ?? defaults.requirePlanApproval,
-      model: { ...mergedModel, slotMode: validSlotMode(mergedModel.slotMode) },
+      model: { ...mergedModel, speedProfile: mergedModel.speedProfile === true, slotMode: validSlotMode(mergedModel.slotMode) },
       models: rawModels,
       activeModelId,
       cluster: rawCluster,

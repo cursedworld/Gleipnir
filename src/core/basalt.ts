@@ -1,3 +1,4 @@
+import type { CpuInfo } from "./cpu";
 import type { ModelConfig } from "./model";
 import { vramReserve, type Resources } from "./resourceGuard";
 
@@ -8,6 +9,7 @@ export { ADA_BINARY, isTunedAda } from "./basaltEngine";
 // (including prompt lookups) and manages the adaptive expert tier itself.
 export function basaltConfig(
   config: ModelConfig, memory: Resources | null, expertProfile: string, reduce: boolean,
+  cpu?: Pick<CpuInfo, "cores" | "logical" | "sockets">,
 ) {
   const endpoint = new URL(config.baseUrl);
   if (endpoint.protocol !== "http:" || endpoint.hostname !== "127.0.0.1" ||
@@ -39,7 +41,13 @@ export function basaltConfig(
   const hostMiB = Math.ceil(context * bytesPerToken / 1048576);
   const spare = memory.ramFree - ramReserve;
   const hotTokens = available < 8192 ? 20480 : available < 12288 ? 32768 : 65536;
-  const stream = !eco && kv !== "fp16" && context > hotTokens && available > 0 &&
+  // One stream, full routing and unchanged KV precision. Never cut the user's
+  // context to meet a speed target. Without kv-resident Basalt can lend idle
+  // KV pages to hot experts and reclaim them as the conversation grows.
+  const speed = config.speedProfile === true;
+  const elasticFits = speed && memory.computeCapability === "8.9" &&
+    available >= 7424 + hostMiB && spare >= 6144;
+  const stream = !elasticFits && !eco && kv !== "fp16" && context > hotTokens && available > 0 &&
     memory.vramTotal != null && memory.vramTotal <= 16384 && spare >= 8192 + hostMiB;
   // Basalt's native policy chooses a window per verify pass within this ceiling.
   // Leave room for expert routing on low-headroom cards, preserving Off.
@@ -53,13 +61,18 @@ export function basaltConfig(
   // Resident memory is per slot. Budget for a second window plus staging.
   const secondWindow = Math.ceil((stream ? hotTokens : context) * bytesPerToken / 1048576);
   const supported = tuned || engineKind(config.scriptPath) === "ampere" || /basalt-v0\.10\.[^\\/]+[\\/]bin[\\/]basalt(?:\.exe)?$/i.test(config.scriptPath);
-  const two = supported && !eco && context >= 16384 && freeHost >= 6144 + hostMiB &&
+  const two = !speed && supported && !eco && context >= 16384 && freeHost >= 6144 + hostMiB &&
     available >= 7168 + secondWindow && (config.slotMode === "two" ||
     (config.slotMode === "auto" && freeHost>=10240 && available>=9216+secondWindow));
   const cache = !eco && freeHost >= 12288 ? 256 : 0;
   // The hot expert tier still uses the engine's measured fit. Bound host
   // staging and PCIe churn separately, including long-context KV spill.
-  const swaps = constrained || freeHost < 6144 ? 8 : freeHost < 10240 || available < 7168 ? 16 : 32;
+  const workers = speed && !eco && cpu?.sockets === 1 && Number.isSafeInteger(cpu.cores) &&
+    cpu.cores >= 4 && cpu.logical >= cpu.cores && cpu.cores <= 12
+    ? cpu.cores - (cpu.cores >= 8 ? 2 : 1) : undefined;
+  const limitedBus = memory.pcieWidth != null && memory.pcieWidth > 0 && memory.pcieWidth < 16;
+  const baseSwaps = constrained || freeHost < 6144 ? 8 : freeHost < 10240 || available < 7168 ? 16 : 32;
+  const swaps = speed ? Math.min(baseSwaps, limitedBus ? 12 : available < 11264 ? 24 : 32) : baseSwaps;
   return {
     version: 2,
     server: { host: "127.0.0.1", port: Number(endpoint.port), ...(config.lazyLoad && { lazy: true }) },
@@ -73,12 +86,17 @@ export function basaltConfig(
       ...(cache && { "conversation-cache-mib": cache }),
       "adapt-every": 1,
       ...(tuned && { "adapt-swaps": swaps }),
-      ...(config.fastRouting && { "route-tail-skip": true }),
+      ...(!speed && config.fastRouting && { "route-tail-skip": true }),
       "ram-reserve-mib": ramReserve,
       "vram-reserve-mib": reserve,
       "expert-cache": "auto",
       "expert-profile-save": expertProfile,
       "ple-io": "direct",
+      ...(workers && { "pool-workers": workers }),
+      ...(speed && !eco && {
+        "ple-inflight": freeHost < 8192 ? 128 : 256,
+        "ple-row-cache": freeHost < 6144 ? 524288 : freeHost >= 10240 ? 2097152 : 1048576,
+      }),
       drafter: "dflash2",
       spec,
       "suffix-draft": spec === 0 ? 0 : 3,

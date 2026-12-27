@@ -1,8 +1,10 @@
 import type { HostBridge } from "./bridge";
 
-export const ADA_BINARY = "basalt-gleipnir-sm89-014.exe";
+export const ADA_BINARY = "basalt-gleipnir-sm89-026.exe";
+export const LEGACY_ADA_BINARY = "basalt-gleipnir-sm89-014.exe";
 export const BASALT_RELEASE = "basalt-v0.10.0-ada.1-windows-x64";
-export const ADA_LINUX = "basalt-v0.10.0-gleipnir-sm89-linux-x64";
+export const ADA_LINUX = "basalt-v0.10.0-gleipnir-sm89-026-linux-x64";
+export const LEGACY_ADA_LINUX = "basalt-v0.10.0-gleipnir-sm89-linux-x64";
 export const AMPERE_VERSION = "0.11.0-ampere.2";
 export type BasaltEngine = "ada" | "ampere" | "sm80";
 
@@ -26,12 +28,18 @@ export function engineKind(path: string): BasaltEngine {
   return /^basalt-(?:v[\d.]+-)?ampere(?:[.-]|$)/i.test(folder) ? "ampere" : "ada";
 }
 
-export function isTunedAda(path: string) {
+export function isAda26(path: string) {
   return path.endsWith("/" + ADA_LINUX + "/bin/basalt") ||
     path.replace(/\\/g, "/").toLowerCase().endsWith("/" + ADA_BINARY);
 }
 
+export function isTunedAda(path: string) {
+  return isAda26(path) || path.endsWith("/" + LEGACY_ADA_LINUX + "/bin/basalt") ||
+    path.replace(/\\/g, "/").toLowerCase().endsWith("/" + LEGACY_ADA_BINARY);
+}
+
 export function engineLabel(path: string) {
+  if (isAda26(path)) return "Gleipnir CUDA 0.26 · SM 8.9";
   return isTunedAda(path) ? "Gleipnir CUDA · SM 8.9" : engineName(engineKind(path));
 }
 
@@ -47,7 +55,7 @@ function join(root: string, ...parts: string[]) {
 // Only consider installations next to the configured executable. Never use a
 // model's location as a search path for executable files.
 export function installationRoot(exe: string): string | undefined {
-  const match = /^(.*)[\\/]basalt-v[\w.-]+[\\/]bin[\\/]basalt(?:-gleipnir-sm89-014)?(?:\.exe)?$/i.exec(exe);
+  const match = /^(.*)[\\/]basalt-v[\w.-]+[\\/]bin[\\/]basalt(?:-gleipnir-sm89-(?:014|026))?(?:\.exe)?$/i.exec(exe);
   return match?.[1] || undefined;
 }
 
@@ -57,7 +65,8 @@ export async function installedEngines(bridge: HostBridge, root: string) {
   if (!root) return engines;
   const unix = root.startsWith("/");
   const releases = [releaseName("ada", unix), releaseName("ampere", unix)];
-  if (!unix) releases.push("basalt-v0.9.0-ada.1-windows-x64");
+  if (unix) releases.push(LEGACY_ADA_LINUX);
+  else releases.push("basalt-v0.9.0-ada.1-windows-x64");
   for (const release of releases) {
     const dir = join(root, release);
     const exe = join(dir, "bin", unix ? "basalt" : "basalt.exe");
@@ -66,9 +75,12 @@ export async function installedEngines(bridge: HostBridge, root: string) {
         !await exists(exe)) continue;
     const version = engineKind(exe) === "ampere" ? AMPERE_VERSION : release === BASALT_RELEASE ? "0.10.0" : "0.9.0";
     engines.push({ name: isTunedAda(exe) ? engineLabel(exe) : engineLabel(exe) + " " + version, exe });
-    const ada = join(dir, "bin", ADA_BINARY);
-    if (release === BASALT_RELEASE && await exists(ada))
-      engines.push({name: "Gleipnir CUDA · 4070 SUPER · SM 8.9", exe: ada});
+    if (release === BASALT_RELEASE) {
+      for (const file of [ADA_BINARY, LEGACY_ADA_BINARY]) {
+        const ada = join(dir, "bin", file);
+        if (await exists(ada)) engines.push({name: engineLabel(ada), exe: ada});
+      }
+    }
   }
   return engines;
 }
@@ -83,10 +95,13 @@ export function engineProblem(path: string, sm?: string | null) {
   return `${engineLabel(path)} requires SM ${required}. GPU 0: ${sm}. Install ${engineName(expected)}.`;
 }
 
-export async function resolveEngine(bridge: HostBridge, path: string, sm?: string | null) {
+export async function resolveEngine(bridge: HostBridge, path: string, sm?: string | null, speed = false) {
   const wanted = gpuEngine(sm);
   const root = installationRoot(path);
-  if (!wanted || !root || engineKind(path) === wanted) return path;
+  const upgrade = speed && wanted === "ada" && !isAda26(path) && !!root && /[\\/]Basalt-Ada$/i.test(root);
+  if (!wanted || !root || (!upgrade && engineKind(path) === wanted)) return path;
   const options = await installedEngines(bridge, root);
-  return options.find(e => engineKind(e.exe) === wanted)?.exe ?? path;
+  const tuned = upgrade && options.find(e => isAda26(e.exe));
+  if (tuned) return tuned.exe;
+  return engineKind(path) === wanted ? path : options.find(e => engineKind(e.exe) === wanted)?.exe ?? path;
 }

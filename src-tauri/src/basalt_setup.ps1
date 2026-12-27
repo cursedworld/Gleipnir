@@ -106,7 +106,7 @@ try {
         throw "Incomplete installation: $engine"
     }
     if (!$ampere -and $action -eq 'install' -and $env:GLEIPNIR_ADA_SOURCE) {
-        $ada = Join-Path $engine 'bin\basalt-gleipnir-sm89-014.exe'
+        $ada = Join-Path $engine 'bin\basalt-gleipnir-sm89-026.exe'
         $sha = $env:GLEIPNIR_ADA_SHA256
         if ($sha -notmatch '^[0-9a-f]{64}$') { throw 'Missing CUDA build digest' }
         if ([IO.File]::Exists($ada)) {

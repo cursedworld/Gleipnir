@@ -184,6 +184,10 @@ async fn run(
             return Err("Linux: select an existing .basalt model".into());
         }
         let mut c = Command::new("/bin/bash");
+        c.env(
+            "GLEIPNIR_LINUX_ADA_SHA256",
+            option_env!("GLEIPNIR_LINUX_ADA_SHA256").unwrap_or(""),
+        );
         c.env_remove("BASH_ENV").args([
             "--noprofile",
             "--norc",
@@ -212,7 +216,7 @@ async fn run(
         let payload = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("ada")
-            .join("basalt-gleipnir-sm89-014.exe");
+            .join("basalt-gleipnir-sm89-026.exe");
         cmd.env("GLEIPNIR_ADA_SOURCE", payload)
             .env("GLEIPNIR_ADA_SHA256", digest);
     }
